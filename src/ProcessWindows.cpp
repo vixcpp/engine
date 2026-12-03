@@ -57,7 +57,7 @@ namespace vix::engine::process
           nullptr);
 
       if (size <= 0)
-        return std::string(value.begin(), value.end());
+        return {};
 
       std::string out(static_cast<std::size_t>(size), '\0');
       WideCharToMultiByte(
