@@ -257,14 +257,24 @@ int main(int argc, char **argv)
         }
         return true;
       }
-    } stopSink;
+    };
+    for (const bool useProbe : {false, true})
+    {
+    StopSink stopSink;
     std::atomic<bool> stopRequested{false};
     p::Observation stopped;
     std::thread stoppedObserver([&]
     {
       p::ObservationOptions options;
       options.sink={&stopSink,&StopSink::write};
-      options.stopRequested=&stopRequested;
+      if (useProbe)
+      {
+        options.stopContext = &stopRequested;
+        options.pollStop = [](void *context) noexcept {
+          return static_cast<std::atomic<bool> *>(context)->load(std::memory_order_acquire);
+        };
+      }
+      else options.stopRequested=&stopRequested;
       stopped=p::observe(self(executable,"block"), options);
     });
     {
@@ -278,6 +288,8 @@ int main(int argc, char **argv)
               !stopped.captureComplete && stopped.stdoutEvidence=="READY\n" &&
               stopped.exitCode!=0, "interrupt did not retire observation");
     }
+
+    } // both borrowed cancellation forms retire the same observation
 
     struct BackpressureSink
     {

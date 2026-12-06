@@ -583,8 +583,9 @@ namespace vix::engine::process
         }
       }
       const auto now = std::chrono::steady_clock::now();
-      if (!childExited && options.stopRequested &&
-          options.stopRequested->load(std::memory_order_acquire) && !result.interrupted)
+      if (!childExited && !result.interrupted &&
+          ((options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
+           (options.pollStop && options.pollStop(options.stopContext))))
       {
         result.interrupted = true;
         result.captureComplete = false;

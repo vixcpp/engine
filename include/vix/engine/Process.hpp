@@ -82,6 +82,11 @@ namespace vix::engine::process
     // Borrowed for the duration of observe(). The caller must keep the flag
     // alive until observe() returns; a true value requests interruption.
     const std::atomic<bool> *stopRequested{nullptr};
+    // Optional borrowed cancellation adapter, polled only on the observe caller
+    // thread. Must return promptly, must not throw, and outlive observe(). This
+    // bridges existing caller cancellation/deadline state without a worker.
+    void *stopContext{nullptr};
+    bool (*pollStop)(void *) noexcept{nullptr};
     // After the direct child exits, inherited pipes may remain open in a
     // descendant. Retire observation after this grace, marking it incomplete.
     std::chrono::milliseconds postExitDrainGrace{1000};

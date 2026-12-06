@@ -448,8 +448,8 @@ namespace vix::engine::process
     DWORD waited = WAIT_TIMEOUT;
     while ((waited = WaitForSingleObject(info.hProcess, 50)) == WAIT_TIMEOUT)
     {
-      if (options.stopRequested &&
-          options.stopRequested->load(std::memory_order_acquire))
+      if ((options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
+          (options.pollStop && options.pollStop(options.stopContext)))
       {
         result.interrupted = true;
         result.captureComplete = false;
