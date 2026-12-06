@@ -6,8 +6,15 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <exception>
+#include <functional>
+#include <mutex>
 #include <sstream>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 namespace vix::engine::process
@@ -301,6 +308,179 @@ namespace vix::engine::process
 
     result.exitCode = normalize_exit_code(static_cast<int>(exitCode));
     result.producedOutput = !result.output.empty();
+    return result;
+  }
+
+  Observation observe(const Command &command, ObservationOptions options)
+  {
+    Observation result;
+    if (!command.valid())
+    {
+      result.errorMessage = "Empty process command.";
+      return result;
+    }
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE outRead = nullptr, outWrite = nullptr;
+    HANDLE errRead = nullptr, errWrite = nullptr;
+    auto close_if = [](HANDLE handle) noexcept { if (handle) CloseHandle(handle); };
+    if (!CreatePipe(&outRead, &outWrite, &sa, 0))
+    {
+      result.errorMessage = last_error_message("stdout pipe failed");
+      return result;
+    }
+    if (!command.mergeStdErr && !CreatePipe(&errRead, &errWrite, &sa, 0))
+    {
+      result.errorMessage = last_error_message("stderr pipe failed");
+      close_if(outRead); close_if(outWrite);
+      return result;
+    }
+    if (!SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0) ||
+        (errRead && !SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0)))
+    {
+      result.errorMessage = last_error_message("pipe inheritance setup failed");
+      close_if(outRead); close_if(outWrite); close_if(errRead); close_if(errWrite);
+      return result;
+    }
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = outWrite;
+    startup.hStdError = command.mergeStdErr ? outWrite : errWrite;
+    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION info{};
+    std::wstring line = command_line(command.argv);
+    std::wstring cwd = command.workingDirectory.empty() ? std::wstring() : command.workingDirectory.wstring();
+    std::wstring env = build_environment_block(command);
+    const bool customEnvironment = !command.inheritEnvironment || !command.environment.empty();
+    if (customEnvironment && env.empty()) env.assign(2, L'\0');
+    const BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
+      customEnvironment ? CREATE_UNICODE_ENVIRONMENT : 0,
+      customEnvironment ? env.data() : nullptr, cwd.empty() ? nullptr : cwd.c_str(),
+      &startup, &info);
+    const DWORD createError = started ? 0 : GetLastError();
+    close_if(outWrite); close_if(errWrite);
+    if (!started)
+    {
+      SetLastError(createError);
+      result.errorMessage = last_error_message("CreateProcessW failed");
+      close_if(outRead); close_if(errRead);
+      return result;
+    }
+    result.started = true;
+    result.processId = static_cast<unsigned long long>(info.dwProcessId);
+    const std::size_t limit = std::min(options.retainedBytes,
+                                        static_cast<std::size_t>(16 * 1024 * 1024));
+    std::mutex evidenceMutex;
+    std::mutex sinkMutex;
+    std::atomic<bool> captureComplete{true};
+    std::atomic<bool> evidenceComplete{true};
+    std::atomic<bool> sinkClosed{false};
+    std::size_t retained = 0;
+    auto drain = [&](HANDLE source, OutputStream stream, std::string &evidence,
+                     std::size_t &total)
+    {
+      std::array<char, 65536> buffer{};
+      DWORD got = 0;
+      BOOL readOk = FALSE;
+      while ((readOk = ReadFile(source, buffer.data(), static_cast<DWORD>(buffer.size()), &got, nullptr)) && got)
+      {
+        const auto count = static_cast<std::size_t>(got);
+        if (count > static_cast<std::size_t>(-1) - total)
+        { total = static_cast<std::size_t>(-1); captureComplete.store(false); }
+        else total += count;
+        if (options.sink.write && !sinkClosed.load())
+        {
+          std::lock_guard<std::mutex> guard(sinkMutex);
+          if (!sinkClosed.load() && !options.sink.write(options.sink.context, stream,
+                                                         std::string_view(buffer.data(), count)))
+            sinkClosed.store(true);
+        }
+        std::lock_guard<std::mutex> guard(evidenceMutex);
+        const std::size_t keep = std::min(count, limit > retained ? limit - retained : 0);
+        try
+        {
+          evidence.append(buffer.data(), keep);
+          retained += keep;
+        }
+        catch (...)
+        {
+          captureComplete.store(false);
+          evidenceComplete.store(false);
+        }
+        if (keep != count) evidenceComplete.store(false);
+      }
+      if (!readOk && GetLastError() != ERROR_BROKEN_PIPE)
+        captureComplete.store(false);
+      close_if(source);
+    };
+    std::thread stdoutThread;
+    std::thread stderrThread;
+    try
+    {
+      stdoutThread = std::thread(drain, outRead, OutputStream::stdout_stream,
+                                 std::ref(result.stdoutEvidence), std::ref(result.stdoutBytes));
+      if (errRead)
+        stderrThread = std::thread(drain, errRead, OutputStream::stderr_stream,
+                                   std::ref(result.stderrEvidence), std::ref(result.stderrBytes));
+    }
+    catch (const std::exception &error)
+    {
+      TerminateProcess(info.hProcess, 127);
+      if (stdoutThread.joinable())
+      { CancelSynchronousIo(stdoutThread.native_handle()); stdoutThread.join(); }
+      else close_if(outRead);
+      if (stderrThread.joinable())
+      { CancelSynchronousIo(stderrThread.native_handle()); stderrThread.join(); }
+      else close_if(errRead);
+      WaitForSingleObject(info.hProcess, INFINITE);
+      close_if(info.hProcess); close_if(info.hThread);
+      result.captureComplete = false;
+      result.evidenceComplete = false;
+      result.exitCode = 127;
+      result.errorMessage = std::string("output reader creation failed: ") + error.what();
+      return result;
+    }
+    DWORD waited = WAIT_TIMEOUT;
+    while ((waited = WaitForSingleObject(info.hProcess, 50)) == WAIT_TIMEOUT)
+    {
+      if (options.stop.stop_requested())
+      {
+        result.interrupted = true;
+        result.captureComplete = false;
+        TerminateProcess(info.hProcess, 130);
+      }
+    }
+    const auto grace = std::max(options.postExitDrainGrace,
+                                std::chrono::milliseconds::zero());
+    const auto endDrain = std::chrono::steady_clock::now() + grace;
+    auto finish_reader = [&](std::thread &reader)
+    {
+      if (!reader.joinable()) return;
+      const auto now = std::chrono::steady_clock::now();
+      const auto remaining = now < endDrain ?
+        std::chrono::duration_cast<std::chrono::milliseconds>(endDrain - now).count() : 0;
+      const auto waitMs = static_cast<DWORD>(std::min<long long>(remaining, 0x7fffffff));
+      if (WaitForSingleObject(reader.native_handle(), waitMs) != WAIT_OBJECT_0)
+      {
+        result.captureComplete = false;
+        evidenceComplete.store(false);
+        result.descendantPipeRetained = true;
+        CancelSynchronousIo(reader.native_handle());
+      }
+      reader.join();
+    };
+    finish_reader(stdoutThread);
+    finish_reader(stderrThread);
+    DWORD exitCode = 127;
+    if (waited != WAIT_OBJECT_0 || !GetExitCodeProcess(info.hProcess, &exitCode))
+      result.captureComplete = false;
+    result.exitCode = static_cast<int>(exitCode);
+    result.captureComplete = result.captureComplete && captureComplete.load();
+    result.evidenceComplete = result.evidenceComplete && evidenceComplete.load();
+    result.sinkClosed = sinkClosed.load();
+    close_if(info.hProcess); close_if(info.hThread);
     return result;
   }
 } // namespace vix::engine::process

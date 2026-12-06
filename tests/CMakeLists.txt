@@ -34,6 +34,13 @@ add_executable(vix_engine_process_tests
 target_link_libraries(vix_engine_process_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_process_tests COMMAND vix_engine_process_tests)
 
+add_executable(vix_engine_process_observation_tests
+  ProcessObservationTests.cpp
+)
+target_link_libraries(vix_engine_process_observation_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_process_observation_tests
+  COMMAND vix_engine_process_observation_tests)
+
 add_executable(vix_engine_object_cache_tests
   ObjectCacheTests.cpp
 )

@@ -7,7 +7,11 @@
 #define VIX_ENGINE_PROCESS_HPP
 
 #include <filesystem>
+#include <cstddef>
+#include <chrono>
+#include <stop_token>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -60,6 +64,49 @@ namespace vix::engine::process
      */
     bool success() const;
   };
+
+  enum class OutputStream { stdout_stream, stderr_stream };
+
+  // The callback must return promptly and must not throw. false means its
+  // destination closed; the provider continues draining the child pipes.
+  struct OutputSink
+  {
+    void *context{nullptr};
+    bool (*write)(void *, OutputStream, std::string_view) noexcept{nullptr};
+  };
+
+  struct ObservationOptions
+  {
+    std::size_t retainedBytes{16 * 1024 * 1024};
+    OutputSink sink{};
+    std::stop_token stop{};
+    // After the direct child exits, inherited pipes may remain open in a
+    // descendant. Retire observation after this grace, marking it incomplete.
+    std::chrono::milliseconds postExitDrainGrace{1000};
+  };
+
+  struct Observation
+  {
+    bool started{false};
+    unsigned long long processId{0};
+    int exitCode{127};
+    int terminatingSignal{0}; // POSIX only; zero on Windows
+    std::string errorMessage;
+    std::string stdoutEvidence;
+    std::string stderrEvidence;
+    std::size_t stdoutBytes{0};
+    std::size_t stderrBytes{0};
+    bool evidenceComplete{true};
+    bool captureComplete{true};
+    bool sinkClosed{false};
+    bool interrupted{false};
+    bool descendantPipeRetained{false};
+  };
+
+  // Opt-in stream observation for future CLI routes. Existing execute()
+  // retains its established merged-output semantics.
+  [[nodiscard]] Observation observe(const Command &command,
+                                    ObservationOptions options = {});
 
   /**
    * @brief Execute a structured command and capture output.

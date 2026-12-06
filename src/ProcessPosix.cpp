@@ -3,11 +3,14 @@
 #ifndef _WIN32
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <csignal>
 #include <cstddef>
 #include <cstring>
 #include <fcntl.h>
 #include <map>
+#include <poll.h>
 #include <sstream>
 #include <string>
 #include <sys/select.h>
@@ -416,6 +419,259 @@ namespace vix::engine::process
       result.exitCode = 127;
     }
 
+    return result;
+  }
+
+  Observation observe(const Command &command, ObservationOptions options)
+  {
+    Observation result;
+    if (!command.valid())
+    {
+      result.errorMessage = "Empty process command.";
+      return result;
+    }
+
+    // Prepare all allocation-dependent launch state before fork. Only
+    // descriptor operations, chdir and execve run in the child.
+    auto environment = build_environment_strings(command);
+    std::vector<char *> envp;
+    envp.reserve(environment.size() + 1);
+    for (auto &entry : environment) envp.push_back(entry.data());
+    envp.push_back(nullptr);
+    std::vector<char *> argv;
+    argv.reserve(command.argv.size() + 1);
+    for (const auto &arg : command.argv) argv.push_back(const_cast<char *>(arg.c_str()));
+    argv.push_back(nullptr);
+    std::vector<std::string> candidates;
+    if (command.argv.front().find('/') != std::string::npos)
+      candidates.push_back(command.argv.front());
+    else
+    {
+      const char *path = find_environment_value(environment, "PATH");
+      std::string searchPath = path ? path :
+        command.inheritEnvironment && command.environment.empty() ? "/bin:/usr/bin" : "";
+      if (searchPath.empty()) candidates.push_back(command.argv.front());
+      else
+      {
+        std::size_t begin = 0;
+        while (begin <= searchPath.size())
+        {
+          const auto end = searchPath.find(':', begin);
+          const auto dir = searchPath.substr(begin,
+            end == std::string::npos ? std::string::npos : end - begin);
+          candidates.push_back((dir.empty() ? "." : dir) + "/" + command.argv.front());
+          if (end == std::string::npos) break;
+          begin = end + 1;
+        }
+      }
+    }
+
+    int outPipe[2]{-1, -1};
+    int errPipe[2]{-1, -1};
+    int startupPipe[2]{-1, -1};
+    auto close_all = [&]() noexcept
+    {
+      for (int fd : outPipe) close_fd(fd);
+      for (int fd : errPipe) close_fd(fd);
+      for (int fd : startupPipe) close_fd(fd);
+    };
+    if (::pipe(outPipe) != 0 ||
+        (!command.mergeStdErr && ::pipe(errPipe) != 0) ||
+        ::pipe(startupPipe) != 0 || !set_close_on_exec(startupPipe[1]))
+    {
+      result.errorMessage = errno_message("process pipe setup failed", errno);
+      close_all();
+      return result;
+    }
+
+    const pid_t child = ::fork();
+    if (child < 0)
+    {
+      result.errorMessage = errno_message("fork failed", errno);
+      close_all();
+      return result;
+    }
+    if (child == 0)
+    {
+      close_fd(outPipe[0]); close_fd(errPipe[0]); close_fd(startupPipe[0]);
+      if (::dup2(outPipe[1], STDOUT_FILENO) < 0 ||
+          ::dup2(command.mergeStdErr ? outPipe[1] : errPipe[1], STDERR_FILENO) < 0)
+      {
+        write_child_error_code_or_exit(startupPipe[1], errno);
+        _exit(127);
+      }
+      close_fd(outPipe[1]); close_fd(errPipe[1]);
+      if (!command.workingDirectory.empty() &&
+          ::chdir(command.workingDirectory.c_str()) != 0)
+      {
+        write_child_error_code_or_exit(startupPipe[1], errno);
+        _exit(127);
+      }
+      int finalError = ENOENT;
+      bool sawPermissionDenied = false;
+      for (const auto &candidate : candidates)
+      {
+        ::execve(candidate.c_str(), argv.data(), envp.data());
+        if (errno == EACCES) sawPermissionDenied = true;
+        finalError = errno;
+      }
+      if (sawPermissionDenied && (finalError == ENOENT || finalError == ENOTDIR))
+        finalError = EACCES;
+      write_child_error_code_or_exit(startupPipe[1], finalError);
+      _exit(127);
+    }
+
+    result.started = true;
+    result.processId = static_cast<unsigned long long>(child);
+    close_fd(outPipe[1]); outPipe[1] = -1;
+    close_fd(errPipe[1]); errPipe[1] = -1;
+    close_fd(startupPipe[1]); startupPipe[1] = -1;
+    int reads[3]{outPipe[0], command.mergeStdErr ? -1 : errPipe[0], startupPipe[0]};
+    struct ChildGuard
+    {
+      pid_t pid;
+      int *reads;
+      bool reaped{false};
+      ~ChildGuard() noexcept
+      {
+        for (int i = 0; i < 3; ++i)
+          if (reads[i] >= 0) { ::close(reads[i]); reads[i] = -1; }
+        if (!reaped)
+        {
+          ::kill(pid, SIGTERM);
+          int ignored = 0;
+          while (::waitpid(pid, &ignored, 0) < 0 && errno == EINTR) {}
+        }
+      }
+    } guard{child, reads, false};
+    for (int fd : reads)
+      if (fd >= 0)
+      {
+        const int flags = ::fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+          result.captureComplete = false;
+      }
+    const std::size_t retainLimit = std::min(options.retainedBytes,
+                                              static_cast<std::size_t>(16 * 1024 * 1024));
+    bool retainAvailable = true;
+    std::array<char, 65536> buffer{};
+    std::array<unsigned char, sizeof(int)> startupBytes{};
+    std::size_t startupCount = 0;
+    int status = -1;
+    bool childExited = false;
+    auto exitObservedAt = std::chrono::steady_clock::time_point{};
+    auto stopRequestedAt = std::chrono::steady_clock::time_point{};
+    const auto grace = std::max(options.postExitDrainGrace,
+                                std::chrono::milliseconds::zero());
+    while (reads[0] >= 0 || reads[1] >= 0 || reads[2] >= 0 || !childExited)
+    {
+      if (!childExited)
+      {
+        const pid_t observed = ::waitpid(child, &status, WNOHANG);
+        if (observed == child)
+        {
+          childExited = true;
+          guard.reaped = true;
+          exitObservedAt = std::chrono::steady_clock::now();
+        }
+        else if (observed < 0 && errno != EINTR)
+        {
+          result.captureComplete = false;
+          childExited = true;
+          guard.reaped = errno == ECHILD;
+          exitObservedAt = std::chrono::steady_clock::now();
+        }
+      }
+      const auto now = std::chrono::steady_clock::now();
+      if (!childExited && options.stop.stop_requested() && !result.interrupted)
+      {
+        result.interrupted = true;
+        result.captureComplete = false;
+        stopRequestedAt = now;
+        if (!childExited) ::kill(child, SIGTERM);
+      }
+      if (result.interrupted && !childExited &&
+          now - stopRequestedAt >= std::chrono::milliseconds(500))
+        ::kill(child, SIGKILL);
+      if (childExited && now - exitObservedAt >= grace &&
+          (reads[0] >= 0 || reads[1] >= 0 || reads[2] >= 0))
+      {
+        result.descendantPipeRetained = true;
+        result.captureComplete = false;
+        result.evidenceComplete = false;
+        break;
+      }
+      pollfd fds[3]{{reads[0], static_cast<short>(POLLIN), 0},
+                    {reads[1], static_cast<short>(POLLIN), 0},
+                    {reads[2], static_cast<short>(POLLIN), 0}};
+      const int ready = ::poll(fds, 3, 50);
+      if (ready < 0 && errno == EINTR) continue;
+      if (ready < 0) { result.captureComplete = false; break; }
+      for (int i = 0; i < 3; ++i)
+      {
+        if (reads[i] < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+        const ssize_t n = ::read(reads[i], buffer.data(), buffer.size());
+        if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN))
+        {
+          if (n < 0) result.captureComplete = false;
+          close_fd(reads[i]); reads[i] = -1;
+          continue;
+        }
+        if (n < 0) continue;
+        const std::size_t count = static_cast<std::size_t>(n);
+        if (i == 2)
+        {
+          const std::size_t copy = std::min(count, startupBytes.size() - startupCount);
+          std::memcpy(startupBytes.data() + startupCount, buffer.data(), copy);
+          startupCount += copy;
+          if (copy != count) result.captureComplete = false;
+          continue;
+        }
+        auto &bytes = i == 0 ? result.stdoutBytes : result.stderrBytes;
+        auto &evidence = i == 0 ? result.stdoutEvidence : result.stderrEvidence;
+        if (count > static_cast<std::size_t>(-1) - bytes)
+        { result.captureComplete = false; bytes = static_cast<std::size_t>(-1); }
+        else bytes += count;
+        if (options.sink.write && !result.sinkClosed &&
+            !options.sink.write(options.sink.context,
+              i == 0 ? OutputStream::stdout_stream : OutputStream::stderr_stream,
+              std::string_view(buffer.data(), count))) result.sinkClosed = true;
+        const std::size_t used = result.stdoutEvidence.size() + result.stderrEvidence.size();
+        const std::size_t keep = std::min(count, retainLimit > used ? retainLimit - used : 0);
+        if (retainAvailable && keep)
+        {
+          try { evidence.append(buffer.data(), keep); }
+          catch (...)
+          {
+            retainAvailable = false;
+            result.evidenceComplete = false;
+            result.captureComplete = false;
+          }
+        }
+        if (!retainAvailable || keep != count) result.evidenceComplete = false;
+      }
+    }
+    for (int &fd : reads) { close_fd(fd); fd = -1; }
+    outPipe[0] = errPipe[0] = startupPipe[0] = -1;
+    if (!childExited)
+    {
+      if (result.interrupted || !result.captureComplete) ::kill(child, SIGKILL);
+      pid_t waited = -1;
+      do { waited = ::waitpid(child, &status, 0); }
+      while (waited < 0 && errno == EINTR);
+      guard.reaped = waited == child || (waited < 0 && errno == ECHILD);
+    }
+    if (!guard.reaped) result.captureComplete = false;
+    result.exitCode = normalize_exit_code(status);
+    if (status >= 0 && WIFSIGNALED(status)) result.terminatingSignal = WTERMSIG(status);
+    if (startupCount == sizeof(int))
+    {
+      int code = 0;
+      std::memcpy(&code, startupBytes.data(), sizeof(code));
+      result.errorMessage = errno_message("process startup failed", code);
+      result.exitCode = 127;
+    }
+    else if (startupCount != 0) result.captureComplete = false;
     return result;
   }
 } // namespace vix::engine::process
