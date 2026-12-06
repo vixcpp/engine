@@ -268,6 +268,10 @@ namespace vix::engine::process
                            ? std::wstring()
                            : command.workingDirectory.wstring();
     std::wstring envBlock = build_environment_block(command);
+    const bool customEnvironment = !command.inheritEnvironment || !command.environment.empty();
+    // A null environment means inheritance to CreateProcessW. An explicitly
+    // empty environment is a double-NUL block, not a null pointer.
+    if (customEnvironment && envBlock.empty()) envBlock.assign(2, L'\0');
 
     const BOOL ok = CreateProcessW(
         nullptr,
@@ -275,8 +279,8 @@ namespace vix::engine::process
         nullptr,
         nullptr,
         TRUE,
-        envBlock.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT,
-        envBlock.empty() ? nullptr : envBlock.data(),
+        customEnvironment ? CREATE_UNICODE_ENVIRONMENT : 0,
+        customEnvironment ? envBlock.data() : nullptr,
         cwd.empty() ? nullptr : cwd.c_str(),
         &startup,
         &info);

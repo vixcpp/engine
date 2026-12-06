@@ -164,6 +164,18 @@ namespace
     const Result disabledResult = execute(disabled);
     require(disabledResult.success(), "disabled env success");
     require(disabledResult.output.empty(), "disabled env omits parent PATH");
+    const auto observed = vix::engine::process::observe(disabled);
+    require(observed.started && observed.exitCode == 0, "isolated observation started");
+    require(observed.stdoutEvidence.empty(), "isolated observation omits parent PATH");
+    disabled.environment.emplace_back("VIX_ENGINE_PROCESS_TEST", "isolated value");
+    const auto isolatedPath = execute(disabled);
+    require(isolatedPath.success() && isolatedPath.output.empty(), "isolated overrides do not inherit PATH");
+    disabled.argv.back() = "VIX_ENGINE_PROCESS_TEST";
+    const auto isolatedValue = execute(disabled);
+    require(isolatedValue.success() && isolatedValue.output == "isolated value", "isolated override visible");
+    const auto observedValue = vix::engine::process::observe(disabled);
+    require(observedValue.started && observedValue.exitCode == 0 &&
+        observedValue.stdoutEvidence == "isolated value", "observed isolated override visible");
   }
 
   static void test_large_output()
