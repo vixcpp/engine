@@ -8,9 +8,13 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <sstream>
 
 #ifndef _WIN32
 #include <csignal>
+#else
+#include <fcntl.h>
+#include <io.h>
 #endif
 
 using namespace vix::engine::process;
@@ -105,9 +109,20 @@ namespace
 
   static void test_merged_output_order()
   {
-    const Result result = execute(self_command({"--child-mixed-output"}));
-    require(result.success(), "mixed output success");
-    require(result.output == "out1\nerr1\nout2\nerr2\n", "merged output order");
+    for (const bool binary : {false, true})
+    {
+      const Result result = execute(self_command({binary ? "--child-mixed-binary-output" : "--child-mixed-output"}));
+      require(result.success(), "mixed output success");
+      std::string newline = "\n";
+#ifdef _WIN32
+      if (!binary) newline = "\r\n"; // Native CRT text output, not pipe translation.
+#endif
+      const std::string expected = "out1" + newline + "err1" + newline + "out2" + newline + "err2" + newline;
+      std::ostringstream bytes;
+      for (const unsigned char byte : result.output) bytes << static_cast<unsigned>(byte) << ' ';
+      require(result.output == expected, "merged output order (binary=" + std::to_string(binary) +
+          ", status=" + std::to_string(result.exitCode) + ", bytes=" + bytes.str() + ")");
+    }
   }
 
   static void test_working_directory()
@@ -227,8 +242,15 @@ namespace
       return 0;
     }
 
-    if (mode == "--child-mixed-output")
+    if (mode == "--child-mixed-output" || mode == "--child-mixed-binary-output")
     {
+#ifdef _WIN32
+      if (mode == "--child-mixed-binary-output")
+      {
+        if (_setmode(_fileno(stdout), _O_BINARY) == -1 ||
+            _setmode(_fileno(stderr), _O_BINARY) == -1) return 3;
+      }
+#endif
       std::cout << "out1\n" << std::flush;
       std::cerr << "err1\n" << std::flush;
       std::cout << "out2\n" << std::flush;
