@@ -445,7 +445,8 @@ namespace vix::engine::process
     DWORD waited = WAIT_TIMEOUT;
     while ((waited = WaitForSingleObject(info.hProcess, 50)) == WAIT_TIMEOUT)
     {
-      if (options.stop.stop_requested())
+      if (options.stopRequested &&
+          options.stopRequested->load(std::memory_order_acquire))
       {
         result.interrupted = true;
         result.captureComplete = false;

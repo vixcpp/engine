@@ -7,9 +7,9 @@
 #define VIX_ENGINE_PROCESS_HPP
 
 #include <filesystem>
+#include <atomic>
 #include <cstddef>
 #include <chrono>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -79,7 +79,9 @@ namespace vix::engine::process
   {
     std::size_t retainedBytes{16 * 1024 * 1024};
     OutputSink sink{};
-    std::stop_token stop{};
+    // Borrowed for the duration of observe(). The caller must keep the flag
+    // alive until observe() returns; a true value requests interruption.
+    const std::atomic<bool> *stopRequested{nullptr};
     // After the direct child exits, inherited pipes may remain open in a
     // descendant. Retire observation after this grace, marking it incomplete.
     std::chrono::milliseconds postExitDrainGrace{1000};

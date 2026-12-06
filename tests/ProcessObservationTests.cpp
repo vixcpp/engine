@@ -13,7 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <stop_token>
+#include <atomic>
 #include <thread>
 
 #ifndef _WIN32
@@ -258,20 +258,20 @@ int main(int argc, char **argv)
         return true;
       }
     } stopSink;
-    std::stop_source stopSource;
+    std::atomic<bool> stopRequested{false};
     p::Observation stopped;
     std::thread stoppedObserver([&]
     {
       p::ObservationOptions options;
       options.sink={&stopSink,&StopSink::write};
-      options.stop=stopSource.get_token();
+      options.stopRequested=&stopRequested;
       stopped=p::observe(self(executable,"block"), options);
     });
     {
       std::unique_lock<std::mutex> lock(stopSink.mutex);
       const bool ready=stopSink.cv.wait_for(lock,std::chrono::seconds(5),
         [&]{return stopSink.ready;});
-      stopSource.request_stop();
+      stopRequested.store(true,std::memory_order_release);
       lock.unlock();
       stoppedObserver.join();
       require(ready && stopped.started && stopped.interrupted &&
