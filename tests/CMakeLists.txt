@@ -118,3 +118,15 @@ add_executable(vix_engine_graph_invalidation_tests
 )
 target_link_libraries(vix_engine_graph_invalidation_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_graph_invalidation_tests COMMAND vix_engine_graph_invalidation_tests)
+
+# Keep assertion-based regression checks active in optimized test builds.
+get_property(_engine_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_target IN LISTS _engine_test_targets)
+  if(_target MATCHES "^vix_engine_.*_tests$")
+    if(MSVC)
+      target_compile_options(${_target} PRIVATE /UNDEBUG)
+    else()
+      target_compile_options(${_target} PRIVATE -UNDEBUG)
+    endif()
+  endif()
+endforeach()
