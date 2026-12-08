@@ -7,6 +7,7 @@
 #define VIX_ENGINE_PROCESS_HPP
 
 #include <filesystem>
+#include <optional>
 #include <atomic>
 #include <cstddef>
 #include <chrono>
@@ -90,10 +91,21 @@ namespace vix::engine::process
     // After the direct child exits, inherited pipes may remain open in a
     // descendant. Retire observation after this grace, marking it incomplete.
     std::chrono::milliseconds postExitDrainGrace{1000};
-    // POSIX: own a new process group and retire it on interruption. Descendants
-    // that deliberately leave the group are outside this ownership boundary.
-    // Unsupported providers reject this option before launching.
+    // POSIX: own a new process group and retire it on interruption or failed
+    // observation. Descendants that deliberately leave it are outside ownership.
+    // Windows: an owned job contains the suspended child before execution and
+    // retires remaining members when observation ends. Interactive callers leave
+    // this disabled to preserve the caller's terminal foreground group.
     bool ownProcessGroup{false};
+    // Preserve the caller's output descriptors/console. No output capture or
+    // sink callbacks in this mode; stdin already inherits by default.
+    bool inheritOutput{false};
+    // Opt-in single-owner CLI signal/console supervision. Restores the prior
+    // policy on return; concurrent signal-owning observations are rejected.
+    bool forwardInterrupts{false};
+    // Borrowed until observe returns. Present empty input closes child stdin;
+    // absent input preserves inherited stdin. Pumped concurrently with output.
+    std::optional<std::string_view> standardInput{};
   };
 
   struct Observation
@@ -112,6 +124,7 @@ namespace vix::engine::process
     bool sinkClosed{false};
     bool interrupted{false};
     bool descendantPipeRetained{false};
+    bool inputComplete{true};
   };
 
   // Opt-in stream observation for future CLI routes. Existing execute()

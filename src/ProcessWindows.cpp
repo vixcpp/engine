@@ -20,6 +20,8 @@
 #include <thread>
 #include <vector>
 
+#include "ProcessSignals.hpp"
+
 namespace vix::engine::process
 {
   namespace
@@ -321,9 +323,10 @@ namespace vix::engine::process
   Observation observe(const Command &command, ObservationOptions options)
   {
     Observation result;
-    if (options.ownProcessGroup)
+    detail::SignalScope signals(options.forwardInterrupts);
+    if (!signals.valid())
     {
-      result.errorMessage = "Owned process groups are unsupported on this provider.";
+      result.errorMessage = "Could not acquire process interruption ownership";
       return result;
     }
     if (!command.valid())
@@ -355,12 +358,65 @@ namespace vix::engine::process
       close_if(outRead); close_if(outWrite); close_if(errRead); close_if(errWrite);
       return result;
     }
+    if (options.inheritOutput &&
+        (!SetHandleInformation(outWrite, HANDLE_FLAG_INHERIT, 0) ||
+         (errWrite && !SetHandleInformation(errWrite, HANDLE_FLAG_INHERIT, 0))))
+    {
+      close_if(outRead);
+      close_if(outWrite);
+      close_if(errRead);
+      close_if(errWrite);
+      result.errorMessage = "inherited output setup failed";
+      return result;
+    }
+    HANDLE inRead = nullptr, inWrite = nullptr;
+    if (options.standardInput && (!CreatePipe(&inRead, &inWrite, &sa, 0) ||
+                                  !SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0)))
+    {
+      close_if(inRead);
+      close_if(inWrite);
+      close_if(outRead);
+      close_if(outWrite);
+      close_if(errRead);
+      close_if(errWrite);
+      result.errorMessage = "stdin pipe setup failed";
+      return result;
+    }
+    struct JobGuard
+    {
+      HANDLE handle{};
+      ~JobGuard()
+      {
+        if (handle)
+          CloseHandle(handle);
+      }
+    } job;
+    if (options.ownProcessGroup)
+    {
+      job.handle = CreateJobObjectW(nullptr, nullptr);
+      JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+      limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+      if (!job.handle || !SetInformationJobObject(job.handle, JobObjectExtendedLimitInformation,
+                                                  &limits, sizeof(limits)))
+      {
+        close_if(inRead);
+        close_if(inWrite);
+        close_if(outRead);
+        close_if(outWrite);
+        close_if(errRead);
+        close_if(errWrite);
+        result.errorMessage = "owned process job setup failed";
+        return result;
+      }
+    }
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdOutput = outWrite;
-    startup.hStdError = command.mergeStdErr ? outWrite : errWrite;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    startup.hStdOutput = options.inheritOutput ? GetStdHandle(STD_OUTPUT_HANDLE) : outWrite;
+    startup.hStdError = options.inheritOutput ? GetStdHandle(STD_ERROR_HANDLE)
+                        : command.mergeStdErr ? outWrite
+                                              : errWrite;
+    startup.hStdInput = options.standardInput ? inRead : GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION info{};
     std::wstring line = command_line(command.argv);
     std::wstring cwd = command.workingDirectory.empty() ? std::wstring() : command.workingDirectory.wstring();
@@ -368,16 +424,34 @@ namespace vix::engine::process
     const bool customEnvironment = !command.inheritEnvironment || !command.environment.empty();
     if (customEnvironment && env.empty()) env.assign(2, L'\0');
     const BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
-      customEnvironment ? CREATE_UNICODE_ENVIRONMENT : 0,
-      customEnvironment ? env.data() : nullptr, cwd.empty() ? nullptr : cwd.c_str(),
-      &startup, &info);
+                                        (customEnvironment ? CREATE_UNICODE_ENVIRONMENT : 0) |
+                                            (job.handle ? CREATE_SUSPENDED : 0),
+                                        customEnvironment ? env.data() : nullptr,
+                                        cwd.empty() ? nullptr : cwd.c_str(), &startup, &info);
     const DWORD createError = started ? 0 : GetLastError();
-    close_if(outWrite); close_if(errWrite);
+    close_if(outWrite);
+    close_if(errWrite);
+    close_if(inRead);
     if (!started)
     {
       SetLastError(createError);
       result.errorMessage = last_error_message("CreateProcessW failed");
-      close_if(outRead); close_if(errRead);
+      close_if(outRead);
+      close_if(errRead);
+      close_if(inWrite);
+      return result;
+    }
+    if (job.handle && (!AssignProcessToJobObject(job.handle, info.hProcess) ||
+                       ResumeThread(info.hThread) == static_cast<DWORD>(-1)))
+    {
+      TerminateProcess(info.hProcess, 127);
+      WaitForSingleObject(info.hProcess, INFINITE);
+      close_if(info.hProcess);
+      close_if(info.hThread);
+      close_if(inWrite);
+      close_if(outRead);
+      close_if(errRead);
+      result.errorMessage = "could not assign child to owned process job";
       return result;
     }
     result.started = true;
@@ -427,10 +501,31 @@ namespace vix::engine::process
         captureComplete.store(false);
       close_if(source);
     };
+    std::thread inputThread;
+    std::atomic<bool> inputComplete{!options.standardInput};
     std::thread stdoutThread;
     std::thread stderrThread;
     try
     {
+      if (options.standardInput)
+        inputThread = std::thread(
+            [&]
+            {
+              std::size_t position = 0;
+              while (position < options.standardInput->size())
+              {
+                DWORD written = 0;
+                if (!WriteFile(inWrite, options.standardInput->data() + position,
+                               static_cast<DWORD>(std::min<std::size_t>(
+                                   65536, options.standardInput->size() - position)),
+                               &written, nullptr) ||
+                    !written)
+                  break;
+                position += written;
+              }
+              inputComplete.store(position == options.standardInput->size());
+              close_if(inWrite);
+            });
       stdoutThread = std::thread(drain, outRead, OutputStream::stdout_stream,
                                  std::ref(result.stdoutEvidence), std::ref(result.stdoutBytes));
       if (errRead)
@@ -439,7 +534,17 @@ namespace vix::engine::process
     }
     catch (const std::exception &error)
     {
-      TerminateProcess(info.hProcess, 127);
+      if (job.handle)
+        TerminateJobObject(job.handle, 127);
+      else
+        TerminateProcess(info.hProcess, 127);
+      if (inputThread.joinable())
+      {
+        CancelSynchronousIo(inputThread.native_handle());
+        inputThread.join();
+      }
+      else
+        close_if(inWrite);
       if (stdoutThread.joinable())
       { CancelSynchronousIo(stdoutThread.native_handle()); stdoutThread.join(); }
       else close_if(outRead);
@@ -455,14 +560,27 @@ namespace vix::engine::process
       return result;
     }
     DWORD waited = WAIT_TIMEOUT;
+    auto interruptionAt = std::chrono::steady_clock::time_point{};
     while ((waited = WaitForSingleObject(info.hProcess, 50)) == WAIT_TIMEOUT)
     {
-      if ((options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
+      if ((signals.signal() != 0) ||
+          (options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
           (options.pollStop && options.pollStop(options.stopContext)))
       {
+        if (!result.interrupted)
+          interruptionAt = std::chrono::steady_clock::now();
         result.interrupted = true;
         result.captureComplete = false;
-        TerminateProcess(info.hProcess, 130);
+        // Console events already reach attached children. Allow their handlers
+        // to run before escalation; owned acquisition jobs are cancellable too.
+        if (!signals.signal() ||
+            std::chrono::steady_clock::now() - interruptionAt >= std::chrono::milliseconds(500))
+        {
+          if (job.handle)
+            TerminateJobObject(job.handle, 130);
+          else
+            TerminateProcess(info.hProcess, 130);
+        }
       }
     }
     const auto grace = std::max(options.postExitDrainGrace,
@@ -480,10 +598,17 @@ namespace vix::engine::process
         result.captureComplete = false;
         evidenceComplete.store(false);
         result.descendantPipeRetained = true;
-        CancelSynchronousIo(reader.native_handle());
+        // Repeat cancellation until retirement: the worker can be between
+        // synchronous calls when the first cancellation request arrives.
+        do
+        {
+          CancelSynchronousIo(reader.native_handle());
+        } while (WaitForSingleObject(reader.native_handle(), 10) == WAIT_TIMEOUT);
       }
       reader.join();
     };
+    finish_reader(inputThread);
+    result.inputComplete = inputComplete.load();
     finish_reader(stdoutThread);
     finish_reader(stderrThread);
     DWORD exitCode = 127;

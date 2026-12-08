@@ -77,10 +77,22 @@ int main(int argc, char **argv)
   if (argc >= 2)
   {
 #ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
 #endif
     const std::string mode = argv[1];
+    if (mode == "input-echo")
+    {
+      // Fill both output pipes before reading stdin: a serial writer deadlocks.
+      std::string initial(256 * 1024, 'o');
+      write_bytes(stdout, initial.data(), initial.size());
+      write_bytes(stderr, initial.data(), initial.size());
+      std::array<char, 8192> input{};
+      while (const auto count = std::fread(input.data(), 1, input.size(), stdin))
+        write_bytes(stdout, input.data(), count);
+      return std::ferror(stdin) ? 8 : 0;
+    }
     if (mode == "binary")
     {
       const char out[]{'A','\0','B'};
@@ -131,7 +143,9 @@ int main(int argc, char **argv)
                     [](int)
                     {
                       const char retired[] = "RETIRED\n";
-                      (void)::write(STDERR_FILENO, retired, sizeof(retired) - 1);
+                      if (::write(STDERR_FILENO, retired, sizeof(retired) - 1) !=
+                          static_cast<ssize_t>(sizeof(retired) - 1))
+                        _exit(9);
                       _exit(0);
                     });
         write_bytes(stdout, "READY\n", 6);
@@ -181,6 +195,21 @@ int main(int argc, char **argv)
   try
   {
     const fs::path executable = fs::absolute(argv[0]);
+    const std::string payload(1024 * 1024, '\0');
+    p::ObservationOptions inputOptions;
+    inputOptions.standardInput = payload;
+    const auto echoed = p::observe(self(executable, "input-echo"), inputOptions);
+    require(echoed.exitCode == 0 && echoed.inputComplete && echoed.captureComplete,
+            "concurrent stdin delivery and output draining");
+    require(echoed.stdoutEvidence == std::string(256 * 1024, 'o') + payload &&
+                echoed.stderrEvidence == std::string(256 * 1024, 'o'),
+            "exact binary payload");
+    const auto closedInput = p::observe(self(executable, "binary"), inputOptions);
+    require(closedInput.exitCode == 7 && !closedInput.inputComplete,
+            "closed child stdin must not terminate parent or claim complete delivery");
+    inputOptions.standardInput = std::string_view{};
+    const auto emptyInput = p::observe(self(executable, "input-echo"), inputOptions);
+    require(emptyInput.exitCode == 0 && emptyInput.inputComplete, "explicit empty stdin EOF");
     Sink sink;
     const auto binary = p::observe(self(executable,"binary"), {1024,{&sink,&Sink::write}});
     require(binary.started && binary.exitCode==7 && binary.terminatingSignal==0,

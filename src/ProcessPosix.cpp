@@ -15,10 +15,13 @@
 #include <string>
 #include <sys/select.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include <vector>
 
 extern char **environ;
+
+#include "ProcessSignals.hpp"
 
 namespace vix::engine::process
 {
@@ -425,6 +428,12 @@ namespace vix::engine::process
   Observation observe(const Command &command, ObservationOptions options)
   {
     Observation result;
+    detail::SignalScope signals(options.forwardInterrupts);
+    if (!signals.valid())
+    {
+      result.errorMessage = "Could not acquire process interruption ownership";
+      return result;
+    }
     if (!command.valid())
     {
       result.errorMessage = "Empty process command.";
@@ -466,17 +475,23 @@ namespace vix::engine::process
       }
     }
 
+    int inputPair[2]{-1, -1};
     int outPipe[2]{-1, -1};
     int errPipe[2]{-1, -1};
     int startupPipe[2]{-1, -1};
     auto close_all = [&]() noexcept
     {
-      for (int fd : outPipe) close_fd(fd);
-      for (int fd : errPipe) close_fd(fd);
-      for (int fd : startupPipe) close_fd(fd);
+      for (int fd : inputPair)
+        close_fd(fd);
+      for (int fd : outPipe)
+        close_fd(fd);
+      for (int fd : errPipe)
+        close_fd(fd);
+      for (int fd : startupPipe)
+        close_fd(fd);
     };
-    if (::pipe(outPipe) != 0 ||
-        (!command.mergeStdErr && ::pipe(errPipe) != 0) ||
+    if ((options.standardInput && ::socketpair(AF_UNIX, SOCK_STREAM, 0, inputPair) != 0) ||
+        ::pipe(outPipe) != 0 || (!command.mergeStdErr && ::pipe(errPipe) != 0) ||
         ::pipe(startupPipe) != 0 || !set_close_on_exec(startupPipe[1]))
     {
       result.errorMessage = errno_message("process pipe setup failed", errno);
@@ -484,6 +499,20 @@ namespace vix::engine::process
       return result;
     }
 
+    if (options.standardInput)
+    {
+      set_close_on_exec(inputPair[0]);
+      set_close_on_exec(inputPair[1]);
+#ifdef SO_NOSIGPIPE
+      int enabled = 1;
+      if (::setsockopt(inputPair[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) != 0)
+      {
+        close_all();
+        result.errorMessage = "stdin socket configuration failed";
+        return result;
+      }
+#endif
+    }
     const pid_t child = ::fork();
     if (child < 0)
     {
@@ -493,14 +522,36 @@ namespace vix::engine::process
     }
     if (child == 0)
     {
+      if (options.forwardInterrupts)
+      {
+        struct sigaction action
+        {
+        };
+        action.sa_handler = SIG_DFL;
+        sigemptyset(&action.sa_mask);
+        for (const int number : {SIGINT, SIGTERM, SIGHUP})
+          if (::sigaction(number, &action, nullptr) != 0)
+          {
+            write_child_error_code_or_exit(startupPipe[1], errno);
+            _exit(127);
+          }
+      }
       close_fd(outPipe[0]); close_fd(errPipe[0]); close_fd(startupPipe[0]);
+      close_fd(inputPair[0]);
+      if (options.standardInput && ::dup2(inputPair[1], STDIN_FILENO) < 0)
+      {
+        write_child_error_code_or_exit(startupPipe[1], errno);
+        _exit(127);
+      }
+      close_fd(inputPair[1]);
       if (options.ownProcessGroup && ::setpgid(0, 0) != 0)
       {
         write_child_error_code_or_exit(startupPipe[1], errno);
         _exit(127);
       }
-      if (::dup2(outPipe[1], STDOUT_FILENO) < 0 ||
-          ::dup2(command.mergeStdErr ? outPipe[1] : errPipe[1], STDERR_FILENO) < 0)
+      if (!options.inheritOutput &&
+          (::dup2(outPipe[1], STDOUT_FILENO) < 0 ||
+           ::dup2(command.mergeStdErr ? outPipe[1] : errPipe[1], STDERR_FILENO) < 0))
       {
         write_child_error_code_or_exit(startupPipe[1], errno);
         _exit(127);
@@ -526,6 +577,27 @@ namespace vix::engine::process
       _exit(127);
     }
 
+    close_fd(inputPair[1]);
+    inputPair[1] = -1;
+    struct InputGuard
+    {
+      int fd;
+      ~InputGuard()
+      {
+        close_fd(fd);
+      }
+    } input{inputPair[0]};
+    std::size_t inputPosition = 0;
+    if (input.fd >= 0)
+    {
+      const int flags = ::fcntl(input.fd, F_GETFL, 0);
+      if (flags < 0 || ::fcntl(input.fd, F_SETFL, flags | O_NONBLOCK) < 0)
+      {
+        close_fd(input.fd);
+        input.fd = -1;
+        result.inputComplete = false;
+      }
+    }
     // Repeat in the parent to close the cancellation-before-exec race.
     if (options.ownProcessGroup)
       ::setpgid(child, child);
@@ -577,7 +649,10 @@ namespace vix::engine::process
     {
       if (!childExited)
       {
-        const pid_t observed = ::waitpid(child, &status, WNOHANG);
+        const bool inheritedWait =
+            options.inheritOutput && reads[0] < 0 && reads[1] < 0 && reads[2] < 0 && input.fd < 0 &&
+            !signals.signal() && !result.interrupted && !options.stopRequested && !options.pollStop;
+        const pid_t observed = ::waitpid(child, &status, inheritedWait ? 0 : WNOHANG);
         if (observed == child)
         {
           childExited = true;
@@ -592,20 +667,26 @@ namespace vix::engine::process
           exitObservedAt = std::chrono::steady_clock::now();
         }
       }
+      if (input.fd >= 0 && (childExited || inputPosition == options.standardInput->size()))
+      {
+        close_fd(input.fd);
+        input.fd = -1;
+      }
       // waitpid may complete the last outstanding work in this iteration.
       // Do not sleep in poll with three closed descriptors after retirement.
       if (childExited && reads[0] < 0 && reads[1] < 0 && reads[2] < 0)
         break;
       const auto now = std::chrono::steady_clock::now();
       if (!childExited && !result.interrupted &&
-          ((options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
+          ((signals.signal() != 0) ||
+           (options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
            (options.pollStop && options.pollStop(options.stopContext))))
       {
         result.interrupted = true;
         result.captureComplete = false;
         stopRequestedAt = now;
         if (!childExited)
-          ::kill(signalTarget, SIGTERM);
+          ::kill(signalTarget, signals.signal() ? signals.signal() : SIGTERM);
       }
       if (result.interrupted && !childExited &&
           now - stopRequestedAt >= std::chrono::milliseconds(500))
@@ -618,12 +699,32 @@ namespace vix::engine::process
         result.evidenceComplete = false;
         break;
       }
-      pollfd fds[3]{{reads[0], static_cast<short>(POLLIN), 0},
+      pollfd fds[4]{{reads[0], static_cast<short>(POLLIN), 0},
                     {reads[1], static_cast<short>(POLLIN), 0},
-                    {reads[2], static_cast<short>(POLLIN), 0}};
-      const int ready = ::poll(fds, 3, 50);
+                    {reads[2], static_cast<short>(POLLIN), 0},
+                    {input.fd, static_cast<short>(POLLOUT), 0}};
+      const int ready = ::poll(fds, 4, 50);
       if (ready < 0 && errno == EINTR) continue;
       if (ready < 0) { result.captureComplete = false; break; }
+      if (input.fd >= 0 && fds[3].revents)
+      {
+#ifdef MSG_NOSIGNAL
+        constexpr int sendFlags = MSG_NOSIGNAL;
+#else
+        constexpr int sendFlags = 0;
+#endif
+        const auto count = ::send(
+            input.fd, options.standardInput->data() + inputPosition,
+            std::min<std::size_t>(65536, options.standardInput->size() - inputPosition), sendFlags);
+        if (count > 0)
+          inputPosition += static_cast<std::size_t>(count);
+        else if (count == 0 || (errno != EAGAIN && errno != EINTR))
+        {
+          close_fd(input.fd);
+          input.fd = -1;
+          result.inputComplete = false;
+        }
+      }
       for (int i = 0; i < 3; ++i)
       {
         if (reads[i] < 0 || !(fds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
@@ -668,7 +769,8 @@ namespace vix::engine::process
         if (!retainAvailable || keep != count) result.evidenceComplete = false;
       }
     }
-    if (options.ownProcessGroup && result.interrupted)
+    if (options.ownProcessGroup &&
+        (result.interrupted || result.descendantPipeRetained || !result.captureComplete))
       ::kill(signalTarget, SIGKILL);
     for (int &fd : reads) { close_fd(fd); fd = -1; }
     outPipe[0] = errPipe[0] = startupPipe[0] = -1;
@@ -682,6 +784,8 @@ namespace vix::engine::process
       guard.reaped = waited == child || (waited < 0 && errno == ECHILD);
     }
     if (!guard.reaped) result.captureComplete = false;
+    if (options.standardInput && inputPosition != options.standardInput->size())
+      result.inputComplete = false;
     result.exitCode = normalize_exit_code(status);
     if (status >= 0 && WIFSIGNALED(status)) result.terminatingSignal = WTERMSIG(status);
     if (startupCount == sizeof(int))
