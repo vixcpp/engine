@@ -90,6 +90,10 @@ namespace vix::engine::process
     // After the direct child exits, inherited pipes may remain open in a
     // descendant. Retire observation after this grace, marking it incomplete.
     std::chrono::milliseconds postExitDrainGrace{1000};
+    // POSIX: own a new process group and retire it on interruption. Descendants
+    // that deliberately leave the group are outside this ownership boundary.
+    // Unsupported providers reject this option before launching.
+    bool ownProcessGroup{false};
   };
 
   struct Observation

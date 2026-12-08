@@ -494,6 +494,11 @@ namespace vix::engine::process
     if (child == 0)
     {
       close_fd(outPipe[0]); close_fd(errPipe[0]); close_fd(startupPipe[0]);
+      if (options.ownProcessGroup && ::setpgid(0, 0) != 0)
+      {
+        write_child_error_code_or_exit(startupPipe[1], errno);
+        _exit(127);
+      }
       if (::dup2(outPipe[1], STDOUT_FILENO) < 0 ||
           ::dup2(command.mergeStdErr ? outPipe[1] : errPipe[1], STDERR_FILENO) < 0)
       {
@@ -521,6 +526,10 @@ namespace vix::engine::process
       _exit(127);
     }
 
+    // Repeat in the parent to close the cancellation-before-exec race.
+    if (options.ownProcessGroup)
+      ::setpgid(child, child);
+    const pid_t signalTarget = options.ownProcessGroup ? -child : child;
     result.started = true;
     result.processId = static_cast<unsigned long long>(child);
     close_fd(outPipe[1]); outPipe[1] = -1;
@@ -530,6 +539,7 @@ namespace vix::engine::process
     struct ChildGuard
     {
       pid_t pid;
+      pid_t signalTarget;
       int *reads;
       bool reaped{false};
       ~ChildGuard() noexcept
@@ -538,12 +548,12 @@ namespace vix::engine::process
           if (reads[i] >= 0) { ::close(reads[i]); reads[i] = -1; }
         if (!reaped)
         {
-          ::kill(pid, SIGTERM);
+          ::kill(signalTarget, SIGKILL);
           int ignored = 0;
           while (::waitpid(pid, &ignored, 0) < 0 && errno == EINTR) {}
         }
       }
-    } guard{child, reads, false};
+    } guard{child, signalTarget, reads, false};
     for (int fd : reads)
       if (fd >= 0)
       {
@@ -594,11 +604,12 @@ namespace vix::engine::process
         result.interrupted = true;
         result.captureComplete = false;
         stopRequestedAt = now;
-        if (!childExited) ::kill(child, SIGTERM);
+        if (!childExited)
+          ::kill(signalTarget, SIGTERM);
       }
       if (result.interrupted && !childExited &&
           now - stopRequestedAt >= std::chrono::milliseconds(500))
-        ::kill(child, SIGKILL);
+        ::kill(signalTarget, SIGKILL);
       if (childExited && now - exitObservedAt >= grace &&
           (reads[0] >= 0 || reads[1] >= 0 || reads[2] >= 0))
       {
@@ -657,11 +668,14 @@ namespace vix::engine::process
         if (!retainAvailable || keep != count) result.evidenceComplete = false;
       }
     }
+    if (options.ownProcessGroup && result.interrupted)
+      ::kill(signalTarget, SIGKILL);
     for (int &fd : reads) { close_fd(fd); fd = -1; }
     outPipe[0] = errPipe[0] = startupPipe[0] = -1;
     if (!childExited)
     {
-      if (result.interrupted || !result.captureComplete) ::kill(child, SIGKILL);
+      if (result.interrupted || !result.captureComplete)
+        ::kill(signalTarget, SIGKILL);
       pid_t waited = -1;
       do { waited = ::waitpid(child, &status, 0); }
       while (waited < 0 && errno == EINTR);

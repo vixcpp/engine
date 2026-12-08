@@ -321,6 +321,11 @@ namespace vix::engine::process
   Observation observe(const Command &command, ObservationOptions options)
   {
     Observation result;
+    if (options.ownProcessGroup)
+    {
+      result.errorMessage = "Owned process groups are unsupported on this provider.";
+      return result;
+    }
     if (!command.valid())
     {
       result.errorMessage = "Empty process command.";

@@ -120,6 +120,25 @@ int main(int argc, char **argv)
 #endif
     }
 #ifndef _WIN32
+    if (mode == "owned-descendant")
+    {
+      const pid_t child = ::fork();
+      if (child < 0)
+        return 6;
+      if (child == 0)
+      {
+        std::signal(SIGTERM,
+                    [](int)
+                    {
+                      const char retired[] = "RETIRED\n";
+                      (void)::write(STDERR_FILENO, retired, sizeof(retired) - 1);
+                      _exit(0);
+                    });
+        write_bytes(stdout, "READY\n", 6);
+      }
+      for (;;)
+        ::pause();
+    }
     if (mode == "descendant-hold" && argc >= 3)
     {
       const pid_t child=::fork();
@@ -290,6 +309,26 @@ int main(int argc, char **argv)
     }
 
     } // both borrowed cancellation forms retire the same observation
+
+#ifndef _WIN32
+    {
+      std::atomic<bool> stop{false};
+      p::ObservationOptions options;
+      options.ownProcessGroup = true;
+      options.stopRequested = &stop;
+      options.sink = {
+          &stop, [](void *context, p::OutputStream stream, std::string_view bytes) noexcept
+          {
+            if (stream == p::OutputStream::stdout_stream && bytes == "READY\n")
+              static_cast<std::atomic<bool> *>(context)->store(true, std::memory_order_release);
+            return true;
+          }};
+      const auto retired = p::observe(self(executable, "owned-descendant"), options);
+      require(retired.interrupted && retired.exitCode != 0, "owned group interruption status");
+      require(retired.stderrEvidence == "RETIRED\n", "owned descendant did not receive retirement");
+      require(!retired.descendantPipeRetained, "owned descendant retained output pipes");
+    }
+#endif
 
     struct BackpressureSink
     {
