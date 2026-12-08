@@ -582,6 +582,10 @@ namespace vix::engine::process
           exitObservedAt = std::chrono::steady_clock::now();
         }
       }
+      // waitpid may complete the last outstanding work in this iteration.
+      // Do not sleep in poll with three closed descriptors after retirement.
+      if (childExited && reads[0] < 0 && reads[1] < 0 && reads[2] < 0)
+        break;
       const auto now = std::chrono::steady_clock::now();
       if (!childExited && !result.interrupted &&
           ((options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
