@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/Diagnostic.hpp>
 #include <vix/engine/Event.hpp>
 
@@ -23,6 +24,7 @@ namespace vix::engine
     NotStarted,
     Succeeded,
     Failed,
+    Cancelled,
     Unsupported
   };
 
@@ -37,11 +39,9 @@ namespace vix::engine
     std::uint64_t tasksSkipped{0};
     std::vector<Diagnostic> diagnostics;
     std::vector<Event> events;
+    std::vector<BuildTaskResult> taskResults;
 
-    bool success() const
-    {
-      return status == ExecutionStatus::Succeeded && exitCode == 0;
-    }
+    bool success() const { return status == ExecutionStatus::Succeeded && exitCode == 0; }
   };
 
 } // namespace vix::engine

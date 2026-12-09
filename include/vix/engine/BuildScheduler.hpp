@@ -36,6 +36,9 @@ namespace vix::engine
     BuildTaskState state{BuildTaskState::Pending}; ///< Final task state
     int exitCode{0};                               ///< Process exit code
     std::string output;                            ///< Captured stdout/stderr
+    std::string stdoutEvidence;
+    std::string stderrEvidence;
+    bool interrupted{false};
   };
 
   /**

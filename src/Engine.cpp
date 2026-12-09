@@ -1,32 +1,170 @@
+#include "ProcessSignals.hpp"
+#include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/Engine.hpp>
+#include <vix/engine/Process.hpp>
+
+#include <functional>
+#include <mutex>
+#include <unordered_map>
 
 namespace vix::engine
 {
-  ExecutionResult Engine::execute(const Options &options) const
+  namespace
   {
-    ExecutionResult result;
-
-    if (options.projectDir.empty())
+    struct StopContext
     {
+      const std::atomic<bool> *external;
+      const process::detail::SignalScope *signals;
+    };
+
+    bool poll_stop(void *context) noexcept
+    {
+      const auto &stop = *static_cast<const StopContext *>(context);
+      return (stop.external && stop.external->load()) || stop.signals->signal() != 0;
+    }
+
+    ExecutionResult invalid_plan(const std::string &message)
+    {
+      ExecutionResult result;
       result.status = ExecutionStatus::Unsupported;
       result.exitCode = 2;
-      result.diagnostics.push_back({
-          DiagnosticSeverity::Error,
-          "engine.project_dir_missing",
-          "projectDir is required before engine execution can be planned",
-          {},
-          0,
-          0});
+      result.diagnostics.push_back(
+          {DiagnosticSeverity::Error, "engine.invalid_plan", message, {}, 0, 0});
+      return result;
+    }
+  } // namespace
+
+  ExecutionResult Engine::execute(const Options &options) const
+  {
+    if (options.tasks.empty())
+      return invalid_plan("a resolved task plan is required");
+
+    std::unordered_map<std::string, const BuildTask *> byId;
+    for (const auto &task : options.tasks)
+    {
+      if (!task.valid() || task.command.empty() || task.command.front().empty())
+        return invalid_plan("each task requires an id and executable argv");
+      if (!byId.emplace(task.id, &task).second)
+        return invalid_plan("duplicate task id: " + task.id);
+    }
+
+    std::unordered_map<std::string, unsigned char> marks;
+    std::function<bool(const std::string &)> visit = [&](const std::string &id)
+    {
+      auto &mark = marks[id];
+      if (mark == 1)
+        return false;
+      if (mark == 2)
+        return true;
+      mark = 1;
+      for (const auto &dep : byId.at(id)->deps)
+      {
+        if (!byId.count(dep) || !visit(dep))
+          return false;
+      }
+      mark = 2;
+      return true;
+    };
+    for (const auto &[id, task] : byId)
+    {
+      (void)task;
+      if (!visit(id))
+        return invalid_plan("task dependency is missing or cyclic: " + id);
+    }
+
+    ExecutionResult result;
+    process::detail::SignalScope signals(options.forwardInterrupts);
+    if (!signals.valid())
+      return invalid_plan("process interruption ownership is unavailable");
+    StopContext stop{options.stopRequested, &signals};
+    if (poll_stop(&stop))
+    {
+      result.status = ExecutionStatus::Cancelled;
+      result.exitCode = 130;
       return result;
     }
 
-    result.status = ExecutionStatus::Unsupported;
-    result.exitCode = 2;
-    result.events.push_back({
-        EventKind::Message,
-        "Vix Engine execution planning is not connected in this extraction phase",
-        {}});
+    BuildSchedulerOptions schedulerOptions;
+    schedulerOptions.jobs = options.jobs;
+    schedulerOptions.stopOnFirstFailure = true;
+    BuildScheduler scheduler(schedulerOptions);
+    scheduler.add_tasks(options.tasks);
+    std::mutex eventMutex;
+    std::vector<Event> events;
+    const auto emit = [&](Event event)
+    {
+      std::lock_guard<std::mutex> lock(eventMutex);
+      events.push_back(event);
+      if (options.onEvent)
+      {
+        try
+        {
+          options.onEvent(event);
+        }
+        catch (...)
+        {
+          // A presentation callback cannot invalidate completed build work.
+        }
+      }
+    };
+
+    const auto summary = scheduler.run(
+        [&](BuildTask &task)
+        {
+          emit({EventKind::TaskStarted, {}, task.id});
+          BuildTaskResult out;
+          out.taskId = task.id;
+          if (poll_stop(&stop))
+          {
+            out.state = BuildTaskState::Failed;
+            out.exitCode = 130;
+            out.interrupted = true;
+            emit({EventKind::TaskFinished, {}, task.id});
+            return out;
+          }
+          process::Command command;
+          command.argv = task.command;
+          command.workingDirectory =
+              task.workingDirectory.empty() ? options.projectDir : task.workingDirectory;
+          command.environment = task.environment;
+          command.inheritEnvironment = task.inheritEnvironment;
+          process::ObservationOptions observationOptions;
+          observationOptions.stopContext = &stop;
+          observationOptions.pollStop = poll_stop;
+          observationOptions.ownProcessGroup = true;
+          const auto observed = process::observe(command, observationOptions);
+          out.stdoutEvidence = observed.stdoutEvidence;
+          out.stderrEvidence = observed.stderrEvidence;
+          out.output = out.stdoutEvidence + out.stderrEvidence;
+          out.interrupted = observed.interrupted || poll_stop(&stop);
+          out.exitCode = out.interrupted ? 130 : observed.exitCode;
+          out.state = observed.started && observed.exitCode == 0 && observed.evidenceComplete &&
+                              !out.interrupted
+                          ? BuildTaskState::Done
+                          : BuildTaskState::Failed;
+          if (!observed.errorMessage.empty())
+            out.output += observed.errorMessage;
+          emit({EventKind::TaskFinished, {}, task.id});
+          return out;
+        });
+
+    result.events = std::move(events);
+    result.taskResults = summary.results;
+    result.tasksRun = summary.done;
+    result.tasksSkipped = summary.skipped;
+    result.status = summary.success() ? ExecutionStatus::Succeeded : ExecutionStatus::Failed;
+    result.exitCode = summary.success() ? 0 : 1;
+    for (const auto &task : summary.results)
+    {
+      if (task.interrupted)
+      {
+        result.status = ExecutionStatus::Cancelled;
+        result.exitCode = 130;
+        break;
+      }
+      if (task.state == BuildTaskState::Failed && result.exitCode == 1)
+        result.exitCode = task.exitCode == 0 ? 1 : task.exitCode;
+    }
     return result;
   }
-
 } // namespace vix::engine

@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace vix::engine
@@ -130,6 +131,8 @@ namespace vix::engine
     std::string commandHash;          ///< Stable hash of command + relevant config
 
     fs::path workingDirectory; ///< Directory where the command should run
+    std::vector<std::pair<std::string, std::string>> environment;
+    bool inheritEnvironment{true};
     fs::path logFile;          ///< Optional log file for the task output
 
     std::uint64_t startedUnixMs{0};  ///< Start timestamp in milliseconds

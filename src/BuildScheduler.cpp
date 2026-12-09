@@ -212,6 +212,7 @@ namespace vix::engine
 
     if (jobs <= 0)
       jobs = 1;
+    jobs = std::min(jobs, static_cast<int>(std::max<std::size_t>(1, tasks_.size())));
 
     std::mutex mutex;
     std::condition_variable cv;

@@ -6,11 +6,15 @@
 #ifndef VIX_ENGINE_OPTIONS_HPP
 #define VIX_ENGINE_OPTIONS_HPP
 
+#include <atomic>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
+#include <vix/engine/BuildTask.hpp>
 #include <vix/engine/BuildTools.hpp>
+#include <vix/engine/Event.hpp>
 
 namespace vix::engine
 {
@@ -39,6 +43,15 @@ namespace vix::engine
     bool linkStatic{false};
     LinkerMode linker{LinkerMode::Auto};
     LauncherMode launcher{LauncherMode::Auto};
+
+    // A resolved task plan. CLI policy and project discovery happen before this
+    // boundary; every command is passed as an argv vector, never shell text.
+    std::vector<BuildTask> tasks;
+    const std::atomic<bool> *stopRequested{nullptr};
+    bool forwardInterrupts{false};
+    // Optional live data-only event sink. Callbacks must return promptly and
+    // must not throw; presentation remains a caller responsibility.
+    std::function<void(const Event &)> onEvent;
   };
 
 } // namespace vix::engine

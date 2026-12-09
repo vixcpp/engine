@@ -42,7 +42,7 @@ int main()
   options.projectDir = ".";
   ExecutionResult deferred = engine.execute(options);
   assert(deferred.status == ExecutionStatus::Unsupported);
-  assert(!deferred.events.empty());
+  assert(!deferred.diagnostics.empty());
 
   return 0;
 }
