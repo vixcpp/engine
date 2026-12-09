@@ -16,13 +16,16 @@
 
 #include <vix/engine/ObjectCache.hpp>
 
+#include <atomic>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -176,6 +179,8 @@ namespace
 
     require(cache.store("key1", source, object, dep, "input", "command"), "store with dep");
     require(cache.exists("key1"), "exists after store");
+    write_file(cache.object_path_for_key("unpublished"), "orphan object");
+    require(!cache.exists("unpublished"), "object without manifest is not published");
     require(cache.store("key1", source, object, dep, "input", "command"), "repeated store");
 
     const auto entry = cache.read_entry("key1");
@@ -190,12 +195,25 @@ namespace
     require(entry->objectSize == 12, "entry object size");
     require(entry->updatedUnixMs > 0, "entry timestamp");
 
+    write_file(cache.object_path_for_key("key1"), "partial");
+    require(!cache.read_entry("key1"), "truncated cached object rejected");
+    require(cache.store("key1", source, object, dep, "input", "command"),
+            "restore complete cache entry");
+    fs::remove(cache.dependency_path_for_key("key1"));
+    require(!cache.read_entry("key1"), "missing declared depfile rejected");
+    require(cache.store("key1", source, object, dep, "input", "command"),
+            "restore complete depfile entry");
+
     const std::string manifest = read_file(cache.root() / "key1" / "manifest.json");
     require(manifest.find("\"dependency_file\"") != std::string::npos, "manifest dependency field");
     require(manifest.find("\"updated_unix_ms\"") != std::string::npos, "manifest timestamp field");
 
     write_file(cache.root() / "bad" / "manifest.json", "{not valid json");
     require(!cache.read_entry("bad"), "malformed manifest rejected");
+
+    fs::create_directories(cache.root() / "wrong");
+    write_file(cache.root() / "wrong" / "manifest.json", manifest);
+    require(!cache.read_entry("wrong"), "mismatched manifest key rejected");
 
     fs::remove(cache.object_path_for_key("key1"));
     require(!cache.read_entry("key1"), "entry with missing cached object rejected");
@@ -358,6 +376,48 @@ namespace
     require(!cache.resolve_compile_task(missingCommandHash, source, {header}, object, dep, fingerprint).hit,
             "missing command hash misses");
   }
+
+  static void test_concurrent_publication()
+  {
+    TempDir temp;
+    const ObjectCache cache = make_cache(temp);
+    const fs::path source = temp.path / "src" / "main.cpp";
+    const fs::path first = temp.path / "first.o";
+    const fs::path second = temp.path / "second.o";
+    write_file(source, "int main(){}\n");
+    write_file(first, std::string(1024 * 1024, 'A'));
+    write_file(second, std::string(1024 * 1024, 'B'));
+    require(cache.store("shared-key", source, first, {}, "input", "command"),
+            "initial publication");
+
+    std::atomic<bool> ok{true};
+    auto writer = [&](const fs::path &object)
+    {
+      for (int i = 0; i < 12; ++i)
+        if (!cache.store("shared-key", source, object, {}, "input", "command"))
+          ok.store(false);
+    };
+    std::thread a(writer, std::cref(first));
+    std::thread b(writer, std::cref(second));
+    for (int i = 0; i < 24; ++i)
+    {
+      const fs::path destination = temp.path / ("restored-" + std::to_string(i));
+      const auto result = cache.restore("shared-key", destination, {});
+      if (!result.hit)
+      {
+        ok.store(false);
+        continue;
+      }
+      const std::string bytes = read_file(destination);
+      if (bytes.size() != 1024 * 1024 ||
+          (bytes != std::string(bytes.size(), 'A') &&
+           bytes != std::string(bytes.size(), 'B')))
+        ok.store(false);
+    }
+    a.join();
+    b.join();
+    require(ok.load(), "concurrent publication exposed incomplete object");
+  }
 } // namespace
 
 int main()
@@ -372,6 +432,7 @@ int main()
     test_restore();
     test_restore_without_dependency_file();
     test_compile_task_resolution();
+    test_concurrent_publication();
   }
   catch (const std::exception &ex)
   {

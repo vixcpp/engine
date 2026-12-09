@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <exception>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -322,6 +323,46 @@ namespace vix::engine
       return !sourcePath.empty() && !objectPath.empty();
     }
 
+    static std::optional<std::vector<fs::path>> validated_compiler_dependencies(
+        const fs::path &dependencyFilePath,
+        const fs::path &sourcePath,
+        const fs::path &objectPath,
+        const fs::path &workingDirectory)
+    {
+      const auto file = read_dependency_file(dependencyFilePath);
+      if (!file || !file->valid())
+        return std::nullopt;
+
+      const fs::path base = workingDirectory.empty()
+                                ? fs::current_path()
+                                : fs::absolute(workingDirectory);
+      const auto resolved = [&](const fs::path &path)
+      {
+        return (path.is_absolute() ? path : base / path).lexically_normal();
+      };
+      if (resolved(file->target) != resolved(objectPath))
+        return std::nullopt;
+
+      std::vector<fs::path> dependencies;
+      bool namesSource = false;
+      for (const auto &path : file->dependencies)
+      {
+        const fs::path absolute = resolved(path);
+        if (absolute == resolved(sourcePath))
+        {
+          namesSource = true;
+          continue;
+        }
+        std::error_code ec;
+        if (!fs::is_regular_file(absolute, ec) || ec)
+          return std::nullopt;
+        dependencies.push_back(absolute);
+      }
+      if (!namesSource)
+        return std::nullopt;
+      return dependencies;
+    }
+
     static BuildTaskResult default_compile_executor(BuildTask &task)
     {
       BuildTaskResult result;
@@ -382,17 +423,21 @@ namespace vix::engine
         return result;
       }
 
-      const fs::path dependencyFilePath =
-          dependency_file_for_object(objectPath);
-
-      const ObjectCacheResult restored =
-          objectCache.resolve_compile_task(
-              task,
-              sourcePath,
-              dependencyPaths,
-              objectPath,
-              dependencyFilePath,
-              graph.config().buildFingerprint);
+      const fs::path dependencyFilePath = task.logFile.empty()
+          ? dependency_file_for_object(objectPath) : task.logFile;
+      const auto previousDependencies = validated_compiler_dependencies(
+          dependencyFilePath, sourcePath, objectPath, task.workingDirectory);
+      ObjectCacheResult restored;
+      if (previousDependencies)
+      {
+        auto completeDependencies = dependencyPaths;
+        completeDependencies.insert(completeDependencies.end(),
+                                    previousDependencies->begin(),
+                                    previousDependencies->end());
+        restored = objectCache.resolve_compile_task(
+            task, sourcePath, completeDependencies, objectPath,
+            dependencyFilePath, graph.config().buildFingerprint);
+      }
 
       if (restored.hit)
       {
@@ -401,6 +446,9 @@ namespace vix::engine
         result.output = "cache hit: " + sourcePath.string() + "\n";
         return result;
       }
+
+      const std::string inputsBeforeCompile =
+          ObjectCache::compute_input_hash(sourcePath, dependencyPaths);
 
       try
       {
@@ -439,10 +487,28 @@ namespace vix::engine
       const std::string inputHash =
           ObjectCache::compute_input_hash(sourcePath, dependencyPaths);
 
+      if (inputHash != inputsBeforeCompile)
+      {
+        result.state = BuildTaskState::Failed;
+        result.exitCode = 1;
+        result.output += "Compile inputs changed during task: " + task.id + "\n";
+        return result;
+      }
+
+      const auto compilerDependencies = validated_compiler_dependencies(
+          dependencyFilePath, sourcePath, objectPath, task.workingDirectory);
+      if (!compilerDependencies)
+        return result; // Compilation succeeded, but its cache evidence is incomplete.
+
+      dependencyPaths.insert(dependencyPaths.end(), compilerDependencies->begin(),
+                             compilerDependencies->end());
+      const std::string completeInputHash =
+          ObjectCache::compute_input_hash(sourcePath, dependencyPaths);
+
       const std::string objectKey =
           ObjectCache::compute_object_key(
               sourcePath,
-              inputHash,
+              completeInputHash,
               task.commandHash,
               graph.config().buildFingerprint);
 
@@ -451,7 +517,7 @@ namespace vix::engine
           sourcePath,
           objectPath,
           dependencyFilePath,
-          inputHash,
+          completeInputHash,
           task.commandHash);
 
       return result;

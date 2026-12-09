@@ -17,9 +17,11 @@
 #include <vix/engine/ObjectCache.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <system_error>
 #include <cstdlib>
@@ -275,6 +277,44 @@ namespace vix::engine
       return out.str();
     }
 
+    static std::optional<fs::path> make_staging_dir(const fs::path &parent)
+    {
+      static std::atomic<std::uint64_t> sequence{0};
+      for (int attempt = 0; attempt < 32; ++attempt)
+      {
+        const auto tick = std::chrono::steady_clock::now()
+                              .time_since_epoch().count();
+        const fs::path staging = parent /
+            (".vix-cache-tmp-" + std::to_string(tick) + "-" +
+             std::to_string(sequence.fetch_add(1, std::memory_order_relaxed)));
+        std::error_code ec;
+        if (fs::create_directory(staging, ec))
+          return staging;
+        if (ec != std::errc::file_exists)
+          return std::nullopt;
+      }
+      return std::nullopt;
+    }
+
+    static bool replace_staged_file(const fs::path &staged,
+                                    const fs::path &destination)
+    {
+      std::error_code ec;
+      fs::rename(staged, destination, ec);
+#ifdef _WIN32
+      // Windows rename does not replace an existing file. The existing entry
+      // remains valid until the staged replacement is complete.
+      if (ec)
+      {
+        std::error_code ignored;
+        fs::remove(destination, ignored);
+        ec.clear();
+        fs::rename(staged, destination, ec);
+      }
+#endif
+      return !ec;
+    }
+
     static bool write_text_file_atomic(
         const fs::path &path,
         const std::string &content)
@@ -284,30 +324,24 @@ namespace vix::engine
       if (!parent.empty() && !ensure_dir(parent))
         return false;
 
-      const fs::path tmp = path.string() + ".tmp";
+      const auto staging = make_staging_dir(parent);
+      if (!staging)
+        return false;
+      const fs::path tmp = *staging / "payload";
 
+      bool written = false;
       {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out)
-          return false;
-
-        out << content;
-
-        if (!out)
-          return false;
+        if (out)
+        {
+          out << content;
+          written = bool(out);
+        }
       }
-
       std::error_code ec;
-      fs::rename(tmp, path, ec);
-
-      if (!ec)
-        return true;
-
-      fs::remove(path, ec);
-      ec.clear();
-      fs::rename(tmp, path, ec);
-
-      return !ec;
+      const bool published = written && replace_staged_file(tmp, path);
+      fs::remove_all(*staging, ec);
+      return published;
     }
 
     static bool copy_file_replace(
@@ -322,14 +356,16 @@ namespace vix::engine
       if (!parent.empty() && !ensure_dir(parent))
         return false;
 
+      const auto staging = make_staging_dir(parent);
+      if (!staging)
+        return false;
+      const fs::path tmp = *staging / "payload";
       std::error_code ec;
-      fs::copy_file(
-          from,
-          to,
-          fs::copy_options::overwrite_existing,
-          ec);
-
-      return !ec;
+      const bool copied = fs::copy_file(from, tmp, ec);
+      const bool published = copied && replace_staged_file(tmp, to);
+      ec.clear();
+      fs::remove_all(*staging, ec);
+      return published;
     }
 
     static std::uint64_t hash_file_content(const fs::path &path)
@@ -488,7 +524,7 @@ namespace vix::engine
     if (key.empty())
       return false;
 
-    return file_exists(object_path_for_key(key));
+    return read_entry(key).has_value();
   }
 
   std::optional<ObjectCacheEntry> ObjectCache::read_entry(
@@ -518,10 +554,16 @@ namespace vix::engine
     entry.objectSize = extract_json_u64(content, "object_size");
     entry.updatedUnixMs = extract_json_u64(content, "updated_unix_ms");
 
-    if (!entry.valid())
+    if (!entry.valid() || entry.key != key || entry.finalHash != key ||
+        entry.object != object_path_for_key(key).lexically_normal() ||
+        (!entry.dependencyFile.empty() &&
+         entry.dependencyFile != dependency_path_for_key(key).lexically_normal()))
       return std::nullopt;
 
-    if (!file_exists(entry.object))
+    if (!file_exists(entry.object) ||
+        file_size_or_zero(entry.object) != entry.objectSize)
+      return std::nullopt;
+    if (!entry.dependencyFile.empty() && !file_exists(entry.dependencyFile))
       return std::nullopt;
 
     return entry;
@@ -555,14 +597,15 @@ namespace vix::engine
     if (!copy_file_replace(objectPath, cachedObject))
       return false;
 
-    if (file_exists(dependencyFilePath))
-      (void)copy_file_replace(dependencyFilePath, cachedDep);
+    const bool hasDependencyFile = file_exists(dependencyFilePath);
+    if (hasDependencyFile && !copy_file_replace(dependencyFilePath, cachedDep))
+      return false;
 
     ObjectCacheEntry entry;
     entry.key = key;
     entry.source = source.lexically_normal();
     entry.object = cachedObject.lexically_normal();
-    entry.dependencyFile = cachedDep.lexically_normal();
+    entry.dependencyFile = hasDependencyFile ? cachedDep.lexically_normal() : fs::path{};
     entry.commandHash = commandHash;
     entry.inputHash = inputHash;
     entry.finalHash = key;

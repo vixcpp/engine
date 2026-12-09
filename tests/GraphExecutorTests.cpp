@@ -173,7 +173,8 @@ namespace
     vix::engine::BuildGraphExecutorDependencies dependencies;
     dependencies.objectCacheRoot = fixture.cacheRoot;
     dependencies.executeCompileTask =
-        [compileCalls](vix::engine::BuildTask &task)
+        [compileCalls, object = fixture.object, source = fixture.source,
+         header = fixture.header](vix::engine::BuildTask &task)
         {
           if (compileCalls)
             ++*compileCalls;
@@ -181,7 +182,9 @@ namespace
           if (task.command.size() > 1)
             write_file(task.command[1], "compiled object");
           if (task.command.size() > 2)
-            write_file(task.command[2], task.command[1] + ": source header\n");
+            write_file(task.command[2], object.string() + ": " +
+                                             source.string() + " " +
+                                             header.string() + "\n");
 
           vix::engine::BuildTaskResult result;
           result.taskId = task.id;
@@ -317,6 +320,28 @@ int main()
 
   {
     auto fixture = make_fixture();
+    auto dependencies = dependencies_for(fixture);
+    dependencies.executeCompileTask = [&](BuildTask &task)
+    {
+      write_file(fixture.object, "object compiled against old header");
+      write_file(fixture.header, "inline int value(){return 2;}\n");
+      BuildTaskResult result;
+      result.taskId = task.id;
+      result.state = BuildTaskState::Done;
+      return result;
+    };
+    BuildGraphExecutor executor(options_for(fixture), dependencies);
+    const auto result = executor.run_target(fixture.graph);
+    assert(!result.ok);
+    assert(result.status == BuildGraphExecutorStatus::CompileFailed);
+    assert(result.output.find("Compile inputs changed during task") != std::string::npos);
+    const ObjectCache cache(fixture.build, fixture.cacheRoot);
+    assert(!fs::exists(cache.index_path()));
+    fs::remove_all(fixture.root);
+  }
+
+  {
+    auto fixture = make_fixture();
     ObjectCache cache(fixture.build, fixture.cacheRoot);
     assert(cache.ensure_layout());
     const std::vector<fs::path> deps = {fixture.header};
@@ -329,7 +354,11 @@ int main()
             "command-hash",
             fixture.graph.config().buildFingerprint);
     write_file(fixture.root / "cached.o", "cached object");
-    write_file(fixture.root / "cached.d", "cached deps");
+    const std::string depText = fixture.object.string() + ": " +
+                                fixture.source.string() + " " +
+                                fixture.header.string() + "\n";
+    write_file(fixture.root / "cached.d", depText);
+    write_file(fixture.depFile, depText);
     assert(cache.store(
         key,
         fixture.source,
@@ -353,6 +382,60 @@ int main()
     assert(std::none_of(events.begin(), events.end(), [](const auto &event)
                         { return event.kind == BuildGraphExecutorEventKind::CompilingTask; }));
     assert(fs::exists(fixture.object));
+    fs::remove_all(fixture.root);
+  }
+
+  {
+    auto fixture = make_fixture();
+    const fs::path transitive = fixture.project / "include" / "transitive.hpp";
+    write_file(transitive, "inline int extra(){return 1;}\n");
+    int compileCalls = 0;
+    auto dependencies = dependencies_for(fixture, nullptr);
+    dependencies.executeCompileTask = [&](BuildTask &task)
+    {
+      ++compileCalls;
+      write_file(fixture.object, "compiled object");
+      write_file(fixture.depFile, fixture.object.string() + ": " +
+                  fixture.source.string() + " " + fixture.header.string() +
+                  " " + transitive.string() + "\n");
+      BuildTaskResult result;
+      result.taskId = task.id;
+      result.state = BuildTaskState::Done;
+      return result;
+    };
+    BuildGraphExecutor executor(options_for(fixture), dependencies);
+    assert(executor.run_target(fixture.graph).ok);
+    assert(compileCalls == 1);
+    fs::remove(fixture.object);
+    auto unchanged = executor.run_target(fixture.graph);
+    assert(unchanged.ok && unchanged.skippedCompileTasks == 1);
+    assert(compileCalls == 1);
+    fs::remove(fixture.object);
+    write_file(transitive, "inline int extra(){return 2;}\n");
+    auto changed = executor.run_target(fixture.graph);
+    assert(changed.ok && changed.executedCompileTasks == 1);
+    assert(compileCalls == 2);
+    fs::remove_all(fixture.root);
+  }
+
+  {
+    auto fixture = make_fixture();
+    auto dependencies = dependencies_for(fixture);
+    dependencies.executeCompileTask = [&](BuildTask &task)
+    {
+      write_file(fixture.object, "compiled object");
+      write_file(fixture.depFile, fixture.object.string() +
+                  ": unrelated.cpp\n");
+      BuildTaskResult result;
+      result.taskId = task.id;
+      result.state = BuildTaskState::Done;
+      return result;
+    };
+    BuildGraphExecutor executor(options_for(fixture), dependencies);
+    const auto result = executor.run_target(fixture.graph);
+    assert(result.ok);
+    const ObjectCache cache(fixture.build, fixture.cacheRoot);
+    assert(!fs::exists(cache.index_path()));
     fs::remove_all(fixture.root);
   }
 
