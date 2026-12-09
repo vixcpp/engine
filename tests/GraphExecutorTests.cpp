@@ -294,6 +294,29 @@ int main()
 
   {
     auto fixture = make_fixture();
+    auto dependencies = dependencies_for(fixture);
+    dependencies.executeCompileTask = [&](BuildTask &task)
+    {
+      fs::create_directories(fixture.object.parent_path());
+      std::ofstream(fixture.object) << "incomplete object";
+      BuildTaskResult result;
+      result.taskId = task.id;
+      result.state = BuildTaskState::Failed;
+      result.exitCode = 0;
+      return result;
+    };
+    BuildGraphExecutor executor(options_for(fixture), dependencies);
+    const auto result = executor.run_target(fixture.graph);
+    assert(!result.ok);
+    assert(result.executedCompileTasks == 0);
+    const ObjectCache cache(options_for(fixture).buildDir,
+                            *dependencies.objectCacheRoot);
+    assert(!fs::exists(cache.root() / "index.vix"));
+    fs::remove_all(fixture.root);
+  }
+
+  {
+    auto fixture = make_fixture();
     ObjectCache cache(fixture.build, fixture.cacheRoot);
     assert(cache.ensure_layout());
     const std::vector<fs::path> deps = {fixture.header};
@@ -317,15 +340,18 @@ int main()
 
     int compileCalls = 0;
     int ninjaCalls = 0;
+    std::vector<BuildGraphExecutorEvent> events;
     BuildGraphExecutor executor(
         options_for(fixture),
-        dependencies_for(fixture, &compileCalls, &ninjaCalls));
+        dependencies_for(fixture, &compileCalls, &ninjaCalls, &events));
     const auto result = executor.run_target(fixture.graph);
     assert(result.ok);
     assert(result.executedCompileTasks == 0);
     assert(result.skippedCompileTasks == 1);
     assert(compileCalls == 0);
     assert(ninjaCalls == 1);
+    assert(std::none_of(events.begin(), events.end(), [](const auto &event)
+                        { return event.kind == BuildGraphExecutorEventKind::CompilingTask; }));
     assert(fs::exists(fixture.object));
     fs::remove_all(fixture.root);
   }

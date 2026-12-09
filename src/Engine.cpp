@@ -4,6 +4,7 @@
 #include <vix/engine/Process.hpp>
 
 #include <functional>
+#include <exception>
 #include <mutex>
 #include <unordered_map>
 
@@ -119,6 +120,54 @@ namespace vix::engine
             out.state = BuildTaskState::Failed;
             out.exitCode = 130;
             out.interrupted = true;
+            emit({EventKind::TaskFinished, {}, task.id});
+            return out;
+          }
+          if (options.taskExecutor)
+          {
+            try
+            {
+              out = options.taskExecutor(task);
+            }
+            catch (const std::exception &error)
+            {
+              out.state = BuildTaskState::Failed;
+              out.exitCode = 1;
+              out.output = error.what();
+            }
+            catch (...)
+            {
+              out.state = BuildTaskState::Failed;
+              out.exitCode = 1;
+              out.output = "task executor failed";
+            }
+            if (out.taskId.empty())
+              out.taskId = task.id;
+            else if (out.taskId != task.id)
+            {
+              out.taskId = task.id;
+              out.state = BuildTaskState::Failed;
+              out.exitCode = 1;
+              out.output += "task executor returned a different task id";
+            }
+            if (out.state != BuildTaskState::Done &&
+                out.state != BuildTaskState::Skipped &&
+                out.state != BuildTaskState::Failed)
+            {
+              out.state = BuildTaskState::Failed;
+              out.exitCode = 1;
+              out.output += "task executor returned a nonterminal state";
+            }
+            if (out.exitCode != 0 && out.state != BuildTaskState::Failed)
+              out.state = BuildTaskState::Failed;
+            if (out.state == BuildTaskState::Failed && out.exitCode == 0)
+              out.exitCode = 1;
+            if (poll_stop(&stop))
+            {
+              out.state = BuildTaskState::Failed;
+              out.exitCode = 130;
+              out.interrupted = true;
+            }
             emit({EventKind::TaskFinished, {}, task.id});
             return out;
           }

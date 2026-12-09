@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <vix/engine/DependencyFile.hpp>
+#include <vix/engine/Engine.hpp>
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/Process.hpp>
 
@@ -358,7 +359,8 @@ namespace vix::engine
         const BuildGraph &graph,
         const ObjectCache &objectCache,
         const BuildGraphExecutorDependencies &dependencies,
-        BuildTask &task)
+        BuildTask &task,
+        const std::function<void()> &onCompileStart)
     {
       BuildTaskResult result;
       result.taskId = task.id;
@@ -402,6 +404,8 @@ namespace vix::engine
 
       try
       {
+        if (onCompileStart)
+          onCompileStart();
         if (dependencies.executeCompileTask)
           result = dependencies.executeCompileTask(task);
         else
@@ -427,7 +431,9 @@ namespace vix::engine
       if (result.taskId.empty())
         result.taskId = task.id;
 
-      if (result.exitCode != 0)
+      // A callback can report failure without a nonzero process code.  Never
+      // publish its output as a reusable object in that case.
+      if (result.state != BuildTaskState::Done || result.exitCode != 0)
         return result;
 
       const std::string inputHash =
@@ -717,74 +723,56 @@ namespace vix::engine
         return result;
       }
 
-      BuildSchedulerOptions schedulerOptions;
-      schedulerOptions.jobs = options_.jobs;
-      schedulerOptions.quiet = true;
-      schedulerOptions.stopOnFirstFailure = true;
-
-      BuildScheduler scheduler(schedulerOptions);
-      scheduler.add_tasks(dirtyCompileTasks);
-
       std::atomic<std::size_t> startedCompileTasks{0};
 
       const std::size_t totalCompileTasks =
           dirtyCompileTasks.size();
 
-      const BuildSchedulerResult compileResult =
-          scheduler.run(
-              [&](BuildTask &task)
-              {
-                const std::size_t currentCompileTask =
-                    startedCompileTasks.fetch_add(
-                        1,
-                        std::memory_order_relaxed) +
-                    1;
+      vix::engine::Options executionOptions;
+      executionOptions.projectDir = options_.buildDir;
+      executionOptions.jobs = options_.jobs;
+      executionOptions.tasks = dirtyCompileTasks;
+      executionOptions.taskExecutor =
+          [&](BuildTask &task)
+          {
+            const auto compileStarted = [&]
+            {
+              const std::size_t current = startedCompileTasks.fetch_add(
+                  1, std::memory_order_relaxed) + 1;
+              emit_event(dependencies_, BuildGraphExecutorEventKind::CompilingTask,
+                         "graph: compile " + task.id, options_.target,
+                         task.id, current, totalCompileTasks);
+            };
 
-                emit_event(
-                    dependencies_,
-                    BuildGraphExecutorEventKind::CompilingTask,
-                    "graph: compile " + task.id,
-                    options_.target,
-                    task.id,
-                    currentCompileTask,
-                    totalCompileTasks);
+            BuildTaskResult taskResult = run_cached_compile_task(
+                graph, objectCache, dependencies_, task, compileStarted);
 
-                BuildTaskResult taskResult =
-                    run_cached_compile_task(
-                        graph,
-                        objectCache,
-                        dependencies_,
-                        task);
+            if (taskResult.state == BuildTaskState::Skipped)
+            {
+              emit_event(dependencies_, BuildGraphExecutorEventKind::CacheHit,
+                         taskResult.output, options_.target, task.id,
+                         startedCompileTasks.load(std::memory_order_relaxed),
+                         totalCompileTasks);
+            }
 
-                if (taskResult.state == BuildTaskState::Skipped)
-                {
-                  emit_event(
-                      dependencies_,
-                      BuildGraphExecutorEventKind::CacheHit,
-                      taskResult.output,
-                      options_.target,
-                      task.id,
-                      currentCompileTask,
-                      totalCompileTasks);
-                }
+            return taskResult;
+          };
+      const ExecutionResult compileResult = Engine{}.execute(executionOptions);
 
-                return taskResult;
-              });
+      result.executedCompileTasks = compileResult.tasksRun;
+      result.skippedCompileTasks = compileResult.tasksSkipped;
 
-      result.executedCompileTasks = compileResult.done;
-      result.skippedCompileTasks = compileResult.skipped;
-
-      for (const BuildTaskResult &taskResult : compileResult.results)
+      for (const BuildTaskResult &taskResult : compileResult.taskResults)
       {
         if (!taskResult.output.empty())
           result.output += taskResult.output;
       }
 
-      if (!compileResult.success())
+      if (compileResult.status != ExecutionStatus::Succeeded)
       {
         result.ok = false;
         result.status = BuildGraphExecutorStatus::CompileFailed;
-        result.exitCode = 1;
+        result.exitCode = compileResult.exitCode;
         result.reason = "One or more compile tasks failed.";
         return result;
       }

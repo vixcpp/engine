@@ -17,7 +17,6 @@
 #ifndef VIX_ENGINE_BUILD_GRAPH_EXECUTOR_HPP
 #define VIX_ENGINE_BUILD_GRAPH_EXECUTOR_HPP
 
-#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -192,9 +191,10 @@ namespace vix::engine
   /**
    * @brief Target-aware build graph executor.
    *
-   * The executor analyzes the build graph, compiles dirty object tasks through
-   * an injected callback, reuses ObjectCache, and delegates unsafe or final
-   * target execution to an injected Ninja callback.
+   * The executor analyzes the build graph and submits dirty object tasks to
+   * Engine::execute for dependency-aware scheduling. ObjectCache resolves
+   * each task before compilation; unsafe or final target work may delegate
+   * to an injected Ninja callback.
    */
   class BuildGraphExecutor
   {

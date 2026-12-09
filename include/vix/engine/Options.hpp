@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <vix/engine/BuildTask.hpp>
+#include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/BuildTools.hpp>
 #include <vix/engine/Event.hpp>
 
@@ -47,6 +48,10 @@ namespace vix::engine
     // A resolved task plan. CLI policy and project discovery happen before this
     // boundary; every command is passed as an argv vector, never shell text.
     std::vector<BuildTask> tasks;
+    // Engine-owned graph/cache planners may execute a task through a qualified
+    // cache path. Engine still validates and schedules the dependency graph.
+    // The callback must return a terminal task result and cooperate with stop.
+    BuildTaskExecutor taskExecutor;
     const std::atomic<bool> *stopRequested{nullptr};
     bool forwardInterrupts{false};
     // Optional live data-only event sink. Callbacks must return promptly and

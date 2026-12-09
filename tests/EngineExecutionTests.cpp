@@ -133,5 +133,32 @@ int main(int argc, char **argv)
   assert(parallelCancelled.status == ExecutionStatus::Cancelled);
   assert(parallelCancelled.exitCode == 130);
 
+  plan.stopRequested = nullptr;
+  plan.tasks = {first, second};
+  plan.taskExecutor = [&](BuildTask &task)
+  {
+    BuildTaskResult result;
+    result.taskId = task.id;
+    result.state = task.id == "first" ? BuildTaskState::Skipped : BuildTaskState::Done;
+    return result;
+  };
+  const auto cached = engine.execute(plan);
+  assert(cached.success());
+  assert(cached.tasksSkipped == 1);
+  assert(cached.tasksRun == 1);
+
+  plan.tasks = {first};
+  plan.taskExecutor = [&](BuildTask &task)
+  {
+    BuildTaskResult result;
+    result.taskId = task.id;
+    result.state = BuildTaskState::Done;
+    result.exitCode = 5;
+    return result;
+  };
+  const auto inconsistent = engine.execute(plan);
+  assert(inconsistent.status == ExecutionStatus::Failed);
+  assert(inconsistent.exitCode == 5);
+
   fs::remove_all(fixture);
 }
