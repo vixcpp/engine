@@ -295,6 +295,23 @@ namespace
     require(read_file(restoredObject) == "object-v1", "object restored and replaced");
     require(read_file(restoredDep) == "main.o: main.cpp\n", "dep restored");
 
+    const auto unchangedTime = fs::file_time_type::clock::now() - std::chrono::hours(2);
+    fs::last_write_time(restoredObject, unchangedTime);
+    fs::last_write_time(restoredDep, unchangedTime);
+    require(cache.restore("restore", restoredObject, restoredDep).hit,
+            "matching files restore hit");
+    require(fs::last_write_time(restoredObject) == unchangedTime &&
+            fs::last_write_time(restoredDep) == unchangedTime,
+            "matching files are not republished");
+
+    write_file(restoredObject, "object-v2");
+    write_file(restoredDep, "main.o: xxxx.cpp\n");
+    require(cache.restore("restore", restoredObject, restoredDep).hit,
+            "same-size corruption restore hit");
+    require(read_file(restoredObject) == "object-v1" &&
+            read_file(restoredDep) == "main.o: main.cpp\n",
+            "same-size corruption is replaced from cache");
+
     require(!cache.restore("missing", restoredObject, restoredDep).hit, "missing key restore miss");
 
     fs::path badParent = temp.path / "file-parent";

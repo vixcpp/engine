@@ -17,9 +17,11 @@
 #include <vix/engine/ObjectCache.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <optional>
 #include <sstream>
@@ -368,6 +370,40 @@ namespace vix::engine
       return published;
     }
 
+    static bool same_file_contents(const fs::path &left, const fs::path &right)
+    {
+      std::error_code ec;
+      if (fs::is_symlink(right, ec) || ec ||
+          fs::hard_link_count(right, ec) != 1 || ec)
+        return false;
+      if (!fs::is_regular_file(left, ec) || ec ||
+          !fs::is_regular_file(right, ec) || ec)
+        return false;
+      const auto size = fs::file_size(left, ec);
+      if (ec || fs::file_size(right, ec) != size || ec)
+        return false;
+
+      std::ifstream a(left, std::ios::binary);
+      std::ifstream b(right, std::ios::binary);
+      if (!a || !b)
+        return false;
+      std::array<char, 64 * 1024> first{}, second{};
+      std::uintmax_t remaining = size;
+      while (remaining > 0)
+      {
+        const auto count = static_cast<std::streamsize>(
+            std::min<std::uintmax_t>(remaining, first.size()));
+        a.read(first.data(), count);
+        b.read(second.data(), count);
+        if (a.gcount() != count || b.gcount() != count ||
+            std::memcmp(first.data(), second.data(),
+                        static_cast<std::size_t>(count)) != 0)
+          return false;
+        remaining -= static_cast<std::uintmax_t>(count);
+      }
+      return true;
+    }
+
     static std::uint64_t hash_file_content(const fs::path &path)
     {
       std::ifstream in(path, std::ios::binary);
@@ -654,11 +690,13 @@ namespace vix::engine
     if (!entry)
       return result;
 
-    if (!copy_file_replace(entry->object, destinationObject))
+    if (!same_file_contents(entry->object, destinationObject) &&
+        !copy_file_replace(entry->object, destinationObject))
       return result;
 
     if (!entry->dependencyFile.empty() && file_exists(entry->dependencyFile))
-      (void)copy_file_replace(entry->dependencyFile, destinationDependencyFile);
+      if (!same_file_contents(entry->dependencyFile, destinationDependencyFile))
+        (void)copy_file_replace(entry->dependencyFile, destinationDependencyFile);
 
     result.hit = true;
     result.entry = *entry;
