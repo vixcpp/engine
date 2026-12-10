@@ -193,6 +193,10 @@ namespace vix::engine
                           : BuildTaskState::Failed;
           if (!observed.errorMessage.empty())
             out.output += observed.errorMessage;
+          if (!observed.evidenceComplete)
+            out.output += observed.descendantPipeRetained
+                ? "process descendants retained output pipes"
+                : "process output evidence was incomplete";
           emit({EventKind::TaskFinished, {}, task.id});
           return out;
         });
