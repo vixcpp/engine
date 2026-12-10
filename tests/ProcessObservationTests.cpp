@@ -15,6 +15,7 @@
 #include <string_view>
 #include <atomic>
 #include <thread>
+#include <vector>
 
 #ifndef _WIN32
 #include <csignal>
@@ -100,6 +101,17 @@ int main(int argc, char **argv)
       write_bytes(stdout,out,sizeof(out));
       write_bytes(stderr,err,sizeof(err));
       return 7;
+    }
+    if (mode == "quick" || mode == "slow")
+    {
+      if (mode == "slow")
+      {
+        write_bytes(stdout, "SLOW\n", 5);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+      }
+      else
+        write_bytes(stdout, "QUICK\n", 6);
+      return 0;
     }
     if (mode == "large")
     {
@@ -340,6 +352,35 @@ int main(int argc, char **argv)
     } // both borrowed cancellation forms retire the same observation
 
 #ifndef _WIN32
+    for (int round = 0; round < 3; ++round)
+    {
+      constexpr int count = 12;
+      std::array<p::Observation, count> observations;
+      std::atomic<int> ready{0};
+      std::vector<std::thread> workers;
+      workers.reserve(count);
+      for (int index = 0; index < count; ++index)
+        workers.emplace_back([&, index]
+        {
+          ready.fetch_add(1, std::memory_order_acq_rel);
+          while (ready.load(std::memory_order_acquire) != count)
+            std::this_thread::yield();
+          p::ObservationOptions options;
+          options.postExitDrainGrace = std::chrono::milliseconds(50);
+          observations[index] = p::observe(
+              self(executable, index % 2 ? "slow" : "quick"), options);
+        });
+      for (auto &worker : workers)
+        worker.join();
+      for (int index = 0; index < count; ++index)
+        require(observations[index].exitCode == 0 &&
+                    observations[index].evidenceComplete &&
+                    !observations[index].descendantPipeRetained &&
+                    observations[index].stdoutEvidence ==
+                        (index % 2 ? "SLOW\n" : "QUICK\n"),
+                "concurrent child inherited another observation's output pipe");
+    }
+
     {
       std::atomic<bool> stop{false};
       p::ObservationOptions options;

@@ -59,6 +59,42 @@ namespace vix::engine::process
       return ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
     }
 
+    static bool make_pipe_close_on_exec(int (&fds)[2]) noexcept
+    {
+#if defined(__linux__)
+      return ::pipe2(fds, O_CLOEXEC) == 0;
+#else
+      if (::pipe(fds) != 0)
+        return false;
+      if (set_close_on_exec(fds[0]) && set_close_on_exec(fds[1]))
+        return true;
+      const int saved = errno;
+      close_fd(fds[0]);
+      close_fd(fds[1]);
+      fds[0] = fds[1] = -1;
+      errno = saved;
+      return false;
+#endif
+    }
+
+    static bool make_input_pair_close_on_exec(int (&fds)[2]) noexcept
+    {
+#if defined(__linux__)
+      return ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0;
+#else
+      if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+        return false;
+      if (set_close_on_exec(fds[0]) && set_close_on_exec(fds[1]))
+        return true;
+      const int saved = errno;
+      close_fd(fds[0]);
+      close_fd(fds[1]);
+      fds[0] = fds[1] = -1;
+      errno = saved;
+      return false;
+#endif
+    }
+
     static std::string errno_message(const char *prefix, int code)
     {
       std::ostringstream out;
@@ -212,14 +248,14 @@ namespace vix::engine::process
     int stderrPipe[2] = {-1, -1};
     int errorPipe[2] = {-1, -1};
 
-    if (::pipe(stdoutPipe) != 0)
+    if (!make_pipe_close_on_exec(stdoutPipe))
     {
       result.exitCode = 127;
       result.errorMessage = errno_message("pipe failed", errno);
       return result;
     }
 
-    if (!command.mergeStdErr && ::pipe(stderrPipe) != 0)
+    if (!command.mergeStdErr && !make_pipe_close_on_exec(stderrPipe))
     {
       result.exitCode = 127;
       result.errorMessage = errno_message("pipe failed", errno);
@@ -228,7 +264,7 @@ namespace vix::engine::process
       return result;
     }
 
-    if (::pipe(errorPipe) != 0)
+    if (!make_pipe_close_on_exec(errorPipe))
     {
       result.exitCode = 127;
       result.errorMessage = errno_message("pipe failed", errno);
@@ -238,8 +274,6 @@ namespace vix::engine::process
       close_fd(stderrPipe[1]);
       return result;
     }
-
-    (void)set_close_on_exec(errorPipe[1]);
 
     const pid_t pid = ::fork();
     if (pid < 0)
@@ -490,9 +524,10 @@ namespace vix::engine::process
       for (int fd : startupPipe)
         close_fd(fd);
     };
-    if ((options.standardInput && ::socketpair(AF_UNIX, SOCK_STREAM, 0, inputPair) != 0) ||
-        ::pipe(outPipe) != 0 || (!command.mergeStdErr && ::pipe(errPipe) != 0) ||
-        ::pipe(startupPipe) != 0 || !set_close_on_exec(startupPipe[1]))
+    if ((options.standardInput && !make_input_pair_close_on_exec(inputPair)) ||
+        !make_pipe_close_on_exec(outPipe) ||
+        (!command.mergeStdErr && !make_pipe_close_on_exec(errPipe)) ||
+        !make_pipe_close_on_exec(startupPipe))
     {
       result.errorMessage = errno_message("process pipe setup failed", errno);
       close_all();
@@ -501,8 +536,6 @@ namespace vix::engine::process
 
     if (options.standardInput)
     {
-      set_close_on_exec(inputPair[0]);
-      set_close_on_exec(inputPair[1]);
 #ifdef SO_NOSIGPIPE
       int enabled = 1;
       if (::setsockopt(inputPair[0], SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled)) != 0)
