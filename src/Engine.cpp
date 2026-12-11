@@ -87,7 +87,7 @@ namespace vix::engine
 
     BuildSchedulerOptions schedulerOptions;
     schedulerOptions.jobs = options.jobs;
-    schedulerOptions.stopOnFirstFailure = true;
+    schedulerOptions.stopOnFirstFailure = options.stopOnFirstFailure;
     BuildScheduler scheduler(schedulerOptions);
     scheduler.add_tasks(options.tasks);
     std::mutex eventMutex;
@@ -184,10 +184,17 @@ namespace vix::engine
           const auto observed = process::observe(command, observationOptions);
           out.stdoutEvidence = observed.stdoutEvidence;
           out.stderrEvidence = observed.stderrEvidence;
+          out.started = observed.started;
+          out.processId = observed.processId;
+          out.terminatingSignal = observed.terminatingSignal;
+          out.evidenceComplete = observed.evidenceComplete;
+          out.captureComplete = observed.captureComplete && !observed.sinkClosed;
+          out.errorMessage = observed.errorMessage;
           out.output = out.stdoutEvidence + out.stderrEvidence;
           out.interrupted = observed.interrupted || poll_stop(&stop);
           out.exitCode = out.interrupted ? 130 : observed.exitCode;
           out.state = observed.started && observed.exitCode == 0 && observed.evidenceComplete &&
+                              out.captureComplete && observed.errorMessage.empty() &&
                               !out.interrupted
                           ? BuildTaskState::Done
                           : BuildTaskState::Failed;

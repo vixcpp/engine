@@ -1,5 +1,6 @@
 #include <vix/engine/Engine.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -100,6 +101,23 @@ int main(int argc, char **argv)
   assert(failure.status == ExecutionStatus::Failed);
   assert(failure.exitCode == 13);
   assert(failure.tasksRun == 0);
+
+  BuildTask independent;
+  independent.id = "later";
+  independent.command = {self, "write", (fixture / "later").string()};
+  plan.tasks = {first, independent};
+  plan.jobs = 1;
+  plan.stopOnFirstFailure = false;
+  const auto continued = engine.execute(plan);
+  assert(continued.status == ExecutionStatus::Failed);
+  assert(fs::exists(fixture / "later"));
+  assert(continued.taskResults.size() == 2);
+  const auto failedTask = std::find_if(continued.taskResults.begin(), continued.taskResults.end(),
+      [](const auto &item) { return item.taskId == "first"; });
+  assert(failedTask != continued.taskResults.end());
+  assert(failedTask->exitCode == 13 && failedTask->started && failedTask->processId != 0);
+  assert(failedTask->evidenceComplete && failedTask->captureComplete);
+  plan.stopOnFirstFailure = true;
 
   std::atomic<bool> stop{false};
   first.command = {self, "wait"};

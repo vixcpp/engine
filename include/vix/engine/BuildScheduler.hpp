@@ -39,6 +39,12 @@ namespace vix::engine
     std::string stdoutEvidence;
     std::string stderrEvidence;
     bool interrupted{false};
+    bool started{false};
+    unsigned long long processId{0};
+    int terminatingSignal{0};
+    bool evidenceComplete{true};
+    bool captureComplete{true};
+    std::string errorMessage;
   };
 
   /**

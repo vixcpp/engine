@@ -37,6 +37,7 @@ namespace vix::engine
     std::string buildTarget;
     std::vector<std::string> cmakeArgs;
     int jobs{0};
+    bool stopOnFirstFailure{true};
     bool clean{false};
     bool verbose{false};
     bool explain{false};
