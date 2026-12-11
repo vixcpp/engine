@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace vix::engine
@@ -244,6 +245,7 @@ namespace vix::engine
 
     DependencyFile result;
     result.path = dependencyFilePath;
+    std::set<fs::path> seenDependencies;
 
     std::istringstream in(flattened);
     std::string line;
@@ -283,7 +285,9 @@ namespace vix::engine
         if (depPath.empty())
           continue;
 
-        result.add_dependency(depPath);
+        const fs::path normalized = normalize_dependency_path(depPath);
+        if (!normalized.empty() && seenDependencies.insert(normalized).second)
+          result.dependencies.push_back(normalized);
       }
     }
 

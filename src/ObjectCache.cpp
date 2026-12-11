@@ -493,9 +493,9 @@ namespace vix::engine
   {
     std::uint64_t h = FNV_OFFSET;
 
-    const auto mix_file = [&](const fs::path &path)
+    const auto mix_file = [&](const fs::path &path,
+                              const std::string &normalized)
     {
-      const std::string normalized = normalize_path_string(path);
       h = fnv_mix_string(h, normalized);
 
       if (!file_exists(path))
@@ -512,29 +512,37 @@ namespace vix::engine
       h = fnv_mix_string(h, std::to_string(file_size_or_zero(path)));
     };
 
-    mix_file(source);
+    mix_file(source, normalize_path_string(source));
 
-    std::vector<fs::path> sortedDeps = dependencies;
+    struct NormalizedDependency
+    {
+      fs::path path;
+      std::string normalized;
+    };
+    std::vector<NormalizedDependency> sortedDeps;
+    sortedDeps.reserve(dependencies.size());
+    for (const auto &dependency : dependencies)
+      sortedDeps.push_back({dependency, normalize_path_string(dependency)});
     std::sort(
         sortedDeps.begin(),
         sortedDeps.end(),
-        [](const fs::path &a, const fs::path &b)
+        [](const NormalizedDependency &a, const NormalizedDependency &b)
         {
-          return normalize_path_string(a) < normalize_path_string(b);
+          return a.normalized < b.normalized;
         });
 
     sortedDeps.erase(
         std::unique(
             sortedDeps.begin(),
             sortedDeps.end(),
-            [](const fs::path &a, const fs::path &b)
+            [](const NormalizedDependency &a, const NormalizedDependency &b)
             {
-              return normalize_path_string(a) == normalize_path_string(b);
+              return a.normalized == b.normalized;
             }),
         sortedDeps.end());
 
     for (const auto &dep : sortedDeps)
-      mix_file(dep);
+      mix_file(dep.path, dep.normalized);
 
     return hex64(h);
   }

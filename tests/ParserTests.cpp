@@ -18,6 +18,14 @@ int main()
   assert(parsedDeps->has_dependency("src/main.cpp"));
   assert(parsedDeps->has_dependency("include/config value.hpp"));
   assert(parsedDeps->has_dependency("include/next.hpp"));
+  assert(parsedDeps->dependencies.size() == 4);
+  assert(parsedDeps->dependencies[0] == normalize_dependency_path("src/main.cpp"));
+  assert(parsedDeps->dependencies[1] == normalize_dependency_path("include/app.hpp"));
+  const auto repeated = parse_dependency_file_text(
+      "main.o: a.hpp b.hpp a.hpp b.hpp\n", "main.d");
+  assert(repeated && repeated->dependencies.size() == 2);
+  assert(repeated->dependencies[0] == normalize_dependency_path("a.hpp"));
+  assert(repeated->dependencies[1] == normalize_dependency_path("b.hpp"));
   assert(dependency_file_for_object("build/main.o") == std::filesystem::path("build/main.d"));
 
   const std::string compileDb = R"json([
