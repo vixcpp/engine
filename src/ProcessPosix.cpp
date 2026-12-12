@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <map>
+#include <mutex>
 #include <poll.h>
 #include <sstream>
 #include <string>
@@ -27,6 +28,13 @@ namespace vix::engine::process
 {
   namespace
   {
+#if !defined(__linux__)
+    // pipe() and FD_CLOEXEC are separate calls on these hosts. Serialize
+    // Engine-owned pipe creation and fork so another child cannot inherit a
+    // writable end before its close-on-exec flag is installed.
+    std::mutex launch_mutex;
+#endif
+
     static void close_fd(int fd) noexcept
     {
       if (fd >= 0)
@@ -247,6 +255,9 @@ namespace vix::engine::process
     int stdoutPipe[2] = {-1, -1};
     int stderrPipe[2] = {-1, -1};
     int errorPipe[2] = {-1, -1};
+#if !defined(__linux__)
+    std::unique_lock<std::mutex> launch_lock(launch_mutex);
+#endif
 
     if (!make_pipe_close_on_exec(stdoutPipe))
     {
@@ -364,6 +375,9 @@ namespace vix::engine::process
     close_fd(stdoutPipe[1]);
     close_fd(stderrPipe[1]);
     close_fd(errorPipe[1]);
+#if !defined(__linux__)
+    launch_lock.unlock();
+#endif
 
     (void)::fcntl(stdoutPipe[0], F_SETFL, ::fcntl(stdoutPipe[0], F_GETFL, 0) | O_NONBLOCK);
     if (!command.mergeStdErr)
@@ -513,6 +527,9 @@ namespace vix::engine::process
     int outPipe[2]{-1, -1};
     int errPipe[2]{-1, -1};
     int startupPipe[2]{-1, -1};
+#if !defined(__linux__)
+    std::unique_lock<std::mutex> launch_lock(launch_mutex);
+#endif
     auto close_all = [&]() noexcept
     {
       for (int fd : inputPair)
@@ -640,6 +657,9 @@ namespace vix::engine::process
     close_fd(outPipe[1]); outPipe[1] = -1;
     close_fd(errPipe[1]); errPipe[1] = -1;
     close_fd(startupPipe[1]); startupPipe[1] = -1;
+#if !defined(__linux__)
+    launch_lock.unlock();
+#endif
     int reads[3]{outPipe[0], command.mergeStdErr ? -1 : errPipe[0], startupPipe[0]};
     struct ChildGuard
     {
@@ -801,6 +821,14 @@ namespace vix::engine::process
         }
         if (!retainAvailable || keep != count) result.evidenceComplete = false;
       }
+    }
+    // A terminal SIGINT can terminate the child before the parent reaches
+    // the interruption check above. The waitpid/pipe-retirement fast path
+    // must still report the signal observed by this operation's signal scope.
+    if (signals.signal() != 0 && !result.interrupted)
+    {
+      result.interrupted = true;
+      result.captureComplete = false;
     }
     if (options.ownProcessGroup &&
         (result.interrupted || result.descendantPipeRetained || !result.captureComplete))
