@@ -76,7 +76,8 @@ int main(int argc, char **argv)
   assert(success.tasksRun == 2);
   assert(success.taskResults.size() == 2);
   assert(started == 2 && finished == 2);
-  assert(fs::exists(artifact));
+  const bool artifactExists = fs::exists(artifact);
+  assert(artifactExists);
 
   BuildTask environment;
   environment.id = "environment";
@@ -110,7 +111,8 @@ int main(int argc, char **argv)
   plan.stopOnFirstFailure = false;
   const auto continued = engine.execute(plan);
   assert(continued.status == ExecutionStatus::Failed);
-  assert(fs::exists(fixture / "later"));
+  const bool laterExists = fs::exists(fixture / "later");
+  assert(laterExists);
   assert(continued.taskResults.size() == 2);
   const auto failedTask = std::find_if(continued.taskResults.begin(), continued.taskResults.end(),
       [](const auto &item) { return item.taskId == "first"; });
