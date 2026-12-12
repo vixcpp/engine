@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <stdexcept>
@@ -102,7 +103,7 @@ namespace
   }
 }
 
-int main()
+int run_tests()
 {
   {
     TempDir temp;
@@ -377,4 +378,17 @@ int main()
   }
 
   return 0;
+}
+
+int main()
+{
+  try
+  {
+    return run_tests();
+  }
+  catch (const std::exception &error)
+  {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
 }

@@ -20,6 +20,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -226,7 +227,7 @@ namespace
   }
 }
 
-int main()
+int run_tests()
 {
   using namespace vix::engine;
 
@@ -617,4 +618,17 @@ int main()
   assert(ninjaSuccess.success());
 
   return 0;
+}
+
+int main()
+{
+  try
+  {
+    return run_tests();
+  }
+  catch (const std::exception &error)
+  {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
 }
