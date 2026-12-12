@@ -373,12 +373,23 @@ int main(int argc, char **argv)
       for (auto &worker : workers)
         worker.join();
       for (int index = 0; index < count; ++index)
-        require(observations[index].exitCode == 0 &&
-                    observations[index].evidenceComplete &&
-                    !observations[index].descendantPipeRetained &&
-                    observations[index].stdoutEvidence ==
-                        (index % 2 ? "SLOW\n" : "QUICK\n"),
-                "concurrent child inherited another observation's output pipe");
+      {
+        const auto &observed = observations[index];
+        const bool complete = observed.exitCode == 0 &&
+            observed.evidenceComplete && !observed.descendantPipeRetained &&
+            observed.stdoutEvidence == (index % 2 ? "SLOW\n" : "QUICK\n");
+        if (!complete)
+          std::cerr << "observation round=" << round << " index=" << index
+                    << " exit=" << observed.exitCode
+                    << " started=" << observed.started
+                    << " capture=" << observed.captureComplete
+                    << " evidence=" << observed.evidenceComplete
+                    << " retained=" << observed.descendantPipeRetained
+                    << " stdout=" << observed.stdoutEvidence
+                    << " stderr=" << observed.stderrEvidence
+                    << " error=" << observed.errorMessage << '\n';
+        require(complete, "concurrent process observation did not retire complete output");
+      }
     }
 
     {

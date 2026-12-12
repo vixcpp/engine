@@ -28,12 +28,11 @@ namespace vix::engine::process
 {
   namespace
   {
-#if !defined(__linux__)
-    // pipe() and FD_CLOEXEC are separate calls on these hosts. Serialize
-    // Engine-owned pipe creation and fork so another child cannot inherit a
-    // writable end before its close-on-exec flag is installed.
+    // FD_CLOEXEC closes at exec, not at fork. Serialize Engine-owned pipe
+    // creation, fork and parent write-end retirement so another child cannot
+    // retain an observation's pipe while it prepares to exec. This also
+    // closes the non-atomic pipe()/fcntl() gap on hosts without pipe2().
     std::mutex launch_mutex;
-#endif
 
     static void close_fd(int fd) noexcept
     {
@@ -255,9 +254,7 @@ namespace vix::engine::process
     int stdoutPipe[2] = {-1, -1};
     int stderrPipe[2] = {-1, -1};
     int errorPipe[2] = {-1, -1};
-#if !defined(__linux__)
     std::unique_lock<std::mutex> launch_lock(launch_mutex);
-#endif
 
     if (!make_pipe_close_on_exec(stdoutPipe))
     {
@@ -375,9 +372,7 @@ namespace vix::engine::process
     close_fd(stdoutPipe[1]);
     close_fd(stderrPipe[1]);
     close_fd(errorPipe[1]);
-#if !defined(__linux__)
     launch_lock.unlock();
-#endif
 
     (void)::fcntl(stdoutPipe[0], F_SETFL, ::fcntl(stdoutPipe[0], F_GETFL, 0) | O_NONBLOCK);
     if (!command.mergeStdErr)
@@ -527,9 +522,7 @@ namespace vix::engine::process
     int outPipe[2]{-1, -1};
     int errPipe[2]{-1, -1};
     int startupPipe[2]{-1, -1};
-#if !defined(__linux__)
     std::unique_lock<std::mutex> launch_lock(launch_mutex);
-#endif
     auto close_all = [&]() noexcept
     {
       for (int fd : inputPair)
@@ -657,9 +650,7 @@ namespace vix::engine::process
     close_fd(outPipe[1]); outPipe[1] = -1;
     close_fd(errPipe[1]); errPipe[1] = -1;
     close_fd(startupPipe[1]); startupPipe[1] = -1;
-#if !defined(__linux__)
     launch_lock.unlock();
-#endif
     int reads[3]{outPipe[0], command.mergeStdErr ? -1 : errPipe[0], startupPipe[0]};
     struct ChildGuard
     {
@@ -744,19 +735,12 @@ namespace vix::engine::process
       if (result.interrupted && !childExited &&
           now - stopRequestedAt >= std::chrono::milliseconds(500))
         ::kill(signalTarget, SIGKILL);
-      if (childExited && now - exitObservedAt >= grace &&
-          (reads[0] >= 0 || reads[1] >= 0 || reads[2] >= 0))
-      {
-        result.descendantPipeRetained = true;
-        result.captureComplete = false;
-        result.evidenceComplete = false;
-        break;
-      }
       pollfd fds[4]{{reads[0], static_cast<short>(POLLIN), 0},
                     {reads[1], static_cast<short>(POLLIN), 0},
                     {reads[2], static_cast<short>(POLLIN), 0},
                     {input.fd, static_cast<short>(POLLOUT), 0}};
-      const int ready = ::poll(fds, 4, 50);
+      const bool graceExpired = childExited && now - exitObservedAt >= grace;
+      const int ready = ::poll(fds, 4, graceExpired ? 0 : 50);
       if (ready < 0 && errno == EINTR) continue;
       if (ready < 0) { result.captureComplete = false; break; }
       if (input.fd >= 0 && fds[3].revents)
@@ -820,6 +804,22 @@ namespace vix::engine::process
           }
         }
         if (!retainAvailable || keep != count) result.evidenceComplete = false;
+      }
+      if (graceExpired && (reads[0] >= 0 || reads[1] >= 0 || reads[2] >= 0))
+      {
+        // A child can exit before we next poll its buffered output. Drain
+        // readable/HUP pipes even after the grace period; only classify a
+        // retained writer when an open pipe has no closure evidence.
+        bool closingPipe = false;
+        for (int i = 0; i < 3; ++i)
+          closingPipe = closingPipe || (reads[i] >= 0 && (fds[i].revents & POLLHUP));
+        if (!closingPipe)
+        {
+          result.descendantPipeRetained = true;
+          result.captureComplete = false;
+          result.evidenceComplete = false;
+          break;
+        }
       }
     }
     // A terminal SIGINT can terminate the child before the parent reaches
