@@ -23,6 +23,10 @@
 #include <system_error>
 #include <vector>
 
+#ifndef _WIN32
+#include <unistd.h>
+#endif
+
 namespace vix::engine::detail
 {
   namespace fs = std::filesystem;
@@ -38,32 +42,25 @@ namespace vix::engine::detail
 #ifdef _WIN32
     return true;
 #else
-    const fs::perms perms = fs::status(path, ec).permissions();
-    if (ec)
-      return false;
-
-    constexpr fs::perms executable =
-        fs::perms::owner_exec |
-        fs::perms::group_exec |
-        fs::perms::others_exec;
-
-    return (perms & executable) != fs::perms::none;
+    return ::access(path.c_str(), X_OK) == 0;
 #endif
   }
 
   inline std::vector<std::string> executable_names(std::string_view name)
   {
     std::vector<std::string> names;
-    names.emplace_back(name);
 
 #ifdef _WIN32
     const fs::path input{std::string(name)};
     if (input.has_extension())
+    {
+      names.emplace_back(name);
       return names;
+    }
 
     const char *pathext = std::getenv("PATHEXT");
     const std::string extensions =
-        (pathext && *pathext) ? std::string(pathext) : ".COM;.EXE;.BAT;.CMD";
+        pathext ? std::string(pathext) : ".COM;.EXE;.BAT;.CMD";
 
     std::size_t start = 0;
     while (start <= extensions.size())
@@ -79,6 +76,9 @@ namespace vix::engine::detail
       start = end + 1;
     }
 #endif
+#ifndef _WIN32
+    names.emplace_back(name);
+#endif
 
     return names;
   }
@@ -88,9 +88,16 @@ namespace vix::engine::detail
     if (name.empty())
       return false;
 
-    const char *pathEnv = std::getenv("PATH");
-    if (!pathEnv || !*pathEnv)
+    const fs::path requested{std::string{name}};
+    const std::vector<std::string> names = executable_names(name);
+    if (requested.has_parent_path())
+    {
+      for (const auto &candidate : names)
+        if (is_executable_file(candidate)) return true;
       return false;
+    }
+
+    const char *pathEnv = std::getenv("PATH");
 
 #ifdef _WIN32
     constexpr char separator = ';';
@@ -98,8 +105,24 @@ namespace vix::engine::detail
     constexpr char separator = ':';
 #endif
 
+#ifdef _WIN32
+    if (!pathEnv) return false;
     const std::string_view pathValue(pathEnv);
-    const std::vector<std::string> names = executable_names(name);
+#else
+    std::string defaultPath;
+    if (!pathEnv)
+    {
+      const auto length = ::confstr(_CS_PATH, nullptr, 0);
+      if (length > 0)
+      {
+        defaultPath.resize(length);
+        if (::confstr(_CS_PATH, defaultPath.data(), length) != 0)
+          defaultPath.resize(length - 1);
+      }
+      if (defaultPath.empty()) defaultPath = "/bin:/usr/bin";
+    }
+    const std::string_view pathValue(pathEnv ? pathEnv : defaultPath.c_str());
+#endif
 
     std::size_t start = 0;
     while (start <= pathValue.size())
@@ -109,14 +132,11 @@ namespace vix::engine::detail
         end = pathValue.size();
 
       const std::string_view dir = pathValue.substr(start, end - start);
-      if (!dir.empty())
+      const fs::path directory = dir.empty() ? fs::path{"."} : fs::path{std::string(dir)};
+      for (const std::string &candidateName : names)
       {
-        const fs::path directory{std::string(dir)};
-        for (const std::string &candidateName : names)
-        {
-          if (is_executable_file(directory / candidateName))
-            return true;
-        }
+        if (is_executable_file(directory / candidateName))
+          return true;
       }
 
       start = end + 1;

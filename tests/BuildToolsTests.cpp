@@ -1,4 +1,5 @@
 #include <vix/engine/BuildTools.hpp>
+#include "../src/ExecutableLookup.hpp"
 
 #include "EnvGuard.hpp"
 
@@ -189,6 +190,27 @@ int main()
     auto linker = select_fast_linker(LinkerMode::Lld);
     assert(!linker.flag.has_value());
   }
+
+#ifndef _WIN32
+  {
+    const fs::path first = make_temp_dir("vix-engine-lookup-first");
+    const fs::path second = make_temp_dir("vix-engine-lookup-second");
+    std::ofstream(first / "probe") << "not executable\n";
+    make_executable(second / "probe");
+    path.set(first.string() + ":" + second.string());
+    assert(detail::executable_on_path("probe"));
+    assert(!detail::is_executable_file(first / "probe"));
+    fs::create_symlink(second / "probe", first / "linked-probe");
+    assert(detail::executable_on_path("linked-probe"));
+    const auto previous = fs::current_path();
+    fs::current_path(second);
+    path.set("");
+    assert(detail::executable_on_path("probe"));
+    fs::current_path(previous);
+    path.unset();
+    assert(detail::executable_on_path("sh"));
+  }
+#endif
 
   return 0;
 }
