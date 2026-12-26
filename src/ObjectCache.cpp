@@ -20,16 +20,25 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <system_error>
 #include <cstdlib>
 #include <utility>
 
+#if defined(__linux__) || defined(__APPLE__)
+#include <sys/stat.h>
+#endif
+
 #include <vix/engine/DependencyFile.hpp>
+
+#include "InputFingerprintMetrics.hpp"
 
 namespace vix::engine
 {
@@ -102,6 +111,7 @@ namespace vix::engine
 
     static std::uint64_t file_size_or_zero(const fs::path &path)
     {
+      VIX_INPUT_COUNT(fileSizeChecks);
       std::error_code ec;
       const auto size = fs::file_size(path, ec);
 
@@ -113,6 +123,7 @@ namespace vix::engine
 
     static bool file_exists(const fs::path &path)
     {
+      VIX_INPUT_COUNT(fileExistenceChecks);
       std::error_code ec;
       return fs::exists(path, ec) && fs::is_regular_file(path, ec);
     }
@@ -372,6 +383,8 @@ namespace vix::engine
 
     static bool same_file_contents(const fs::path &left, const fs::path &right)
     {
+      VIX_INPUT_COUNT(objectComparisons);
+      VIX_INPUT_TIMER(objectComparisonNs);
       std::error_code ec;
       if (fs::is_symlink(right, ec) || ec ||
           fs::hard_link_count(right, ec) != 1 || ec)
@@ -399,17 +412,21 @@ namespace vix::engine
             std::memcmp(first.data(), second.data(),
                         static_cast<std::size_t>(count)) != 0)
           return false;
+        VIX_INPUT_ADD(objectComparisonBytes, static_cast<std::uint64_t>(count) * 2);
         remaining -= static_cast<std::uintmax_t>(count);
       }
       return true;
     }
 
-    static std::uint64_t hash_file_content(const fs::path &path)
+    static std::optional<std::uint64_t> hash_file_content(const fs::path &path)
     {
+      VIX_INPUT_COUNT(fileHashRequests);
+      VIX_INPUT_FILE(path);
+      VIX_INPUT_TIMER(fileHashNs);
       std::ifstream in(path, std::ios::binary);
 
       if (!in)
-        return 0;
+        return std::nullopt;
 
       std::uint64_t h = FNV_OFFSET;
       char buffer[64 * 1024];
@@ -421,6 +438,7 @@ namespace vix::engine
 
         if (n > 0)
         {
+          VIX_INPUT_ADD(fileHashBytes, static_cast<std::uint64_t>(n));
           h = fnv_mix(
               h,
               buffer,
@@ -428,9 +446,234 @@ namespace vix::engine
         }
       }
 
+      if (in.bad())
+        return std::nullopt;
       return h;
     }
+
+    struct InputFileFingerprint
+    {
+      bool present{false};
+      std::uint64_t contentHash{0};
+      std::uint64_t size{0};
+    };
+
+    template <typename ReadFingerprint>
+    static std::optional<std::string> compute_input_hash_with(
+        const fs::path &source,
+        const std::vector<fs::path> &dependencies,
+        ReadFingerprint &&readFingerprint)
+    {
+      VIX_INPUT_COUNT(inputHashRequests);
+      VIX_INPUT_TIMER(inputHashNs);
+      std::uint64_t h = FNV_OFFSET;
+
+      const auto mix_file = [&](const fs::path &path,
+                                const std::string &normalized)
+      {
+        h = fnv_mix_string(h, normalized);
+        const auto fingerprint = readFingerprint(path);
+        if (!fingerprint)
+          return false;
+        if (!fingerprint->present)
+        {
+          h = fnv_mix_string(h, "<missing>");
+          return true;
+        }
+        h = fnv_mix_string(h, "<present>");
+        h = fnv_mix(h, &fingerprint->contentHash,
+                    sizeof(fingerprint->contentHash));
+        h = fnv_mix_string(h, std::to_string(fingerprint->size));
+        return true;
+      };
+
+      if (!mix_file(source, normalize_path_string(source)))
+        return std::nullopt;
+
+      struct NormalizedDependency
+      {
+        fs::path path;
+        std::string normalized;
+      };
+      std::vector<NormalizedDependency> sortedDeps;
+      sortedDeps.reserve(dependencies.size());
+      for (const auto &dependency : dependencies)
+        sortedDeps.push_back({dependency, normalize_path_string(dependency)});
+      std::sort(sortedDeps.begin(), sortedDeps.end(),
+                [](const NormalizedDependency &a, const NormalizedDependency &b)
+                { return a.normalized < b.normalized; });
+      sortedDeps.erase(std::unique(sortedDeps.begin(), sortedDeps.end(),
+                                   [](const NormalizedDependency &a,
+                                      const NormalizedDependency &b)
+                                   { return a.normalized == b.normalized; }),
+                       sortedDeps.end());
+      for (const auto &dependency : sortedDeps)
+        if (!mix_file(dependency.path, dependency.normalized))
+          return std::nullopt;
+      return hex64(h);
+    }
+
+#if defined(__linux__) || defined(__APPLE__)
+    struct PosixFileObservation
+    {
+      bool present{false};
+      struct stat link{};
+      struct stat target{};
+    };
+
+    static std::optional<PosixFileObservation> observe_input_file(
+        const fs::path &path)
+    {
+      PosixFileObservation observation;
+      if (::lstat(path.c_str(), &observation.link) != 0)
+      {
+        if (errno == ENOENT || errno == ENOTDIR)
+          return observation;
+        return std::nullopt;
+      }
+      if (S_ISREG(observation.link.st_mode))
+        observation.target = observation.link;
+      else if (S_ISLNK(observation.link.st_mode))
+      {
+        if (::stat(path.c_str(), &observation.target) != 0)
+        {
+          if (errno == ENOENT || errno == ENOTDIR)
+            return observation;
+          return std::nullopt;
+        }
+      }
+      else
+        return observation;
+      observation.present = S_ISREG(observation.target.st_mode);
+      return observation;
+    }
+
+    static bool same_stat_observation(const struct stat &a,
+                                      const struct stat &b)
+    {
+#if defined(__APPLE__)
+      const auto &aModified = a.st_mtimespec;
+      const auto &bModified = b.st_mtimespec;
+      const auto &aChanged = a.st_ctimespec;
+      const auto &bChanged = b.st_ctimespec;
+#else
+      const auto &aModified = a.st_mtim;
+      const auto &bModified = b.st_mtim;
+      const auto &aChanged = a.st_ctim;
+      const auto &bChanged = b.st_ctim;
+#endif
+      return a.st_dev == b.st_dev && a.st_ino == b.st_ino &&
+             a.st_mode == b.st_mode && a.st_nlink == b.st_nlink &&
+             a.st_size == b.st_size &&
+             aModified.tv_sec == bModified.tv_sec &&
+             aModified.tv_nsec == bModified.tv_nsec &&
+             aChanged.tv_sec == bChanged.tv_sec &&
+             aChanged.tv_nsec == bChanged.tv_nsec;
+    }
+
+    static bool same_input_observation(const PosixFileObservation &a,
+                                       const PosixFileObservation &b)
+    {
+      return a.present && b.present &&
+             same_stat_observation(a.link, b.link) &&
+             same_stat_observation(a.target, b.target);
+    }
+#endif
   } // namespace
+
+  struct InputFingerprintSession::Impl
+  {
+    bool failed{false};
+#if defined(__linux__) || defined(__APPLE__)
+    static constexpr std::size_t maxRetainedPaths = 8192;
+    struct RetainedFingerprint
+    {
+      PosixFileObservation observation;
+      InputFileFingerprint fingerprint;
+    };
+    std::map<std::string, RetainedFingerprint> retained;
+#endif
+
+    std::optional<InputFileFingerprint> read(const fs::path &path)
+    {
+      if (failed)
+        return std::nullopt;
+#if defined(__linux__) || defined(__APPLE__)
+      std::error_code ec;
+      const auto absolute = fs::absolute(path, ec);
+      if (ec)
+      {
+        failed = true;
+        return std::nullopt;
+      }
+      const auto key = absolute.generic_string();
+      const auto before = observe_input_file(absolute);
+      if (!before)
+      {
+        failed = true;
+        return std::nullopt;
+      }
+      if (!before->present)
+      {
+        retained.erase(key);
+        return InputFileFingerprint{};
+      }
+      const auto retainedFile = retained.find(key);
+      if (retainedFile != retained.end() &&
+          same_input_observation(retainedFile->second.observation, *before))
+      {
+        VIX_INPUT_COUNT(fingerprintReuses);
+        return retainedFile->second.fingerprint;
+      }
+      const auto contentHash = hash_file_content(absolute);
+      const auto after = observe_input_file(absolute);
+      if (!contentHash || !after ||
+          !same_input_observation(*before, *after))
+      {
+        failed = true;
+        return std::nullopt;
+      }
+      const InputFileFingerprint fingerprint{
+          true, *contentHash,
+          static_cast<std::uint64_t>(after->target.st_size)};
+      if (retainedFile != retained.end() || retained.size() < maxRetainedPaths)
+        retained.insert_or_assign(key, RetainedFingerprint{*after, fingerprint});
+      return fingerprint;
+#else
+      if (!file_exists(path))
+        return InputFileFingerprint{};
+      const auto contentHash = hash_file_content(path);
+      if (!contentHash)
+      {
+        failed = true;
+        return std::nullopt;
+      }
+      return InputFileFingerprint{true, *contentHash, file_size_or_zero(path)};
+#endif
+    }
+  };
+
+  InputFingerprintSession::InputFingerprintSession()
+      : impl_(std::make_unique<Impl>()) {}
+
+  InputFingerprintSession::~InputFingerprintSession() = default;
+  InputFingerprintSession::InputFingerprintSession(InputFingerprintSession &&) noexcept = default;
+  InputFingerprintSession &InputFingerprintSession::operator=(InputFingerprintSession &&) noexcept = default;
+
+  std::optional<std::string> InputFingerprintSession::compute_input_hash(
+      const fs::path &source,
+      const std::vector<fs::path> &dependencies)
+  {
+    if (!impl_ || impl_->failed)
+      return std::nullopt;
+    return compute_input_hash_with(source, dependencies,
+        [this](const fs::path &path) { return impl_->read(path); });
+  }
+
+  bool InputFingerprintSession::valid() const noexcept
+  {
+    return impl_ && !impl_->failed;
+  }
 
   bool ObjectCacheEntry::valid() const
   {
@@ -491,60 +734,15 @@ namespace vix::engine
       const fs::path &source,
       const std::vector<fs::path> &dependencies)
   {
-    std::uint64_t h = FNV_OFFSET;
-
-    const auto mix_file = [&](const fs::path &path,
-                              const std::string &normalized)
-    {
-      h = fnv_mix_string(h, normalized);
-
-      if (!file_exists(path))
-      {
-        h = fnv_mix_string(h, "<missing>");
-        return;
-      }
-
-      h = fnv_mix_string(h, "<present>");
-
-      const std::uint64_t contentHash = hash_file_content(path);
-      h = fnv_mix(h, &contentHash, sizeof(contentHash));
-
-      h = fnv_mix_string(h, std::to_string(file_size_or_zero(path)));
-    };
-
-    mix_file(source, normalize_path_string(source));
-
-    struct NormalizedDependency
-    {
-      fs::path path;
-      std::string normalized;
-    };
-    std::vector<NormalizedDependency> sortedDeps;
-    sortedDeps.reserve(dependencies.size());
-    for (const auto &dependency : dependencies)
-      sortedDeps.push_back({dependency, normalize_path_string(dependency)});
-    std::sort(
-        sortedDeps.begin(),
-        sortedDeps.end(),
-        [](const NormalizedDependency &a, const NormalizedDependency &b)
+    return *compute_input_hash_with(source, dependencies,
+        [](const fs::path &path) -> std::optional<InputFileFingerprint>
         {
-          return a.normalized < b.normalized;
+          if (!file_exists(path))
+            return InputFileFingerprint{};
+          return InputFileFingerprint{
+              true, hash_file_content(path).value_or(0),
+              file_size_or_zero(path)};
         });
-
-    sortedDeps.erase(
-        std::unique(
-            sortedDeps.begin(),
-            sortedDeps.end(),
-            [](const NormalizedDependency &a, const NormalizedDependency &b)
-            {
-              return a.normalized == b.normalized;
-            }),
-        sortedDeps.end());
-
-    for (const auto &dep : sortedDeps)
-      mix_file(dep.path, dep.normalized);
-
-    return hex64(h);
   }
 
   std::string ObjectCache::compute_object_key(
@@ -740,6 +938,25 @@ namespace vix::engine
             task.commandHash,
             buildFingerprint);
 
+    return restore(key, objectPath, dependencyFilePath);
+  }
+
+  ObjectCacheResult ObjectCache::resolve_compile_task(
+      const BuildTask &task,
+      const fs::path &source,
+      const std::vector<fs::path> &dependencies,
+      const fs::path &objectPath,
+      const fs::path &dependencyFilePath,
+      const std::string &buildFingerprint,
+      InputFingerprintSession &session) const
+  {
+    if (task.kind != BuildTaskKind::Compile || task.commandHash.empty())
+      return {};
+    const auto inputHash = session.compute_input_hash(source, dependencies);
+    if (!inputHash)
+      return {};
+    const std::string key = compute_object_key(
+        source, *inputHash, task.commandHash, buildFingerprint);
     return restore(key, objectPath, dependencyFilePath);
   }
 

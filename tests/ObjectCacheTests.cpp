@@ -160,6 +160,107 @@ namespace
             "missing dependency affects hash");
   }
 
+  static void test_input_fingerprint_session_invalidation()
+  {
+    TempDir temp;
+    const fs::path source = temp.path / "main.cpp";
+    const fs::path header = temp.path / "header.hpp";
+    const fs::path missing = temp.path / "missing.hpp";
+    write_file(source, "int main() { return 0; }\n");
+    write_file(header, "constexpr int value = 1;\n");
+
+    InputFingerprintSession session;
+    const auto first = session.compute_input_hash(source, {header, missing});
+    require(first && *first == ObjectCache::compute_input_hash(source, {header, missing}),
+            "session preserves the existing input key");
+    require(session.compute_input_hash(source, {header, missing}) == first,
+            "unchanged inputs retain the same fingerprint");
+
+    const auto originalTime = fs::last_write_time(header);
+    write_file(header, "constexpr int value = 2;\n");
+    fs::last_write_time(header, originalTime);
+    const auto changed = session.compute_input_hash(source, {header, missing});
+    require(changed && changed != first &&
+                *changed == ObjectCache::compute_input_hash(source, {header, missing}),
+            "same-size content change with restored mtime invalidates the observation");
+
+    const fs::path replacement = temp.path / "replacement.hpp";
+    write_file(replacement, "constexpr int value = 3;\n");
+    fs::last_write_time(replacement, originalTime);
+#ifdef _WIN32
+    fs::remove(header);
+#endif
+    fs::rename(replacement, header);
+    const auto replaced = session.compute_input_hash(source, {header, missing});
+    require(replaced && replaced != changed &&
+                *replaced == ObjectCache::compute_input_hash(source, {header, missing}),
+            "replacement inode invalidates the observation");
+
+    write_file(missing, "constexpr int other = 1;\n");
+    const auto appeared = session.compute_input_hash(source, {header, missing});
+    require(appeared && appeared != replaced &&
+                *appeared == ObjectCache::compute_input_hash(source, {header, missing}),
+            "new dependency invalidates the missing marker");
+    fs::remove(missing);
+    require(session.compute_input_hash(source, {header, missing}) == replaced,
+            "removed dependency restores the missing marker");
+
+    InputFingerprintSession nextPreparation;
+    require(nextPreparation.compute_input_hash(source, {header, missing}) == replaced,
+            "new planning pass verifies its own inputs");
+
+#if defined(__linux__) || defined(__APPLE__)
+    const fs::path link = temp.path / "link.hpp";
+    const fs::path alternative = temp.path / "alternative.hpp";
+    write_file(alternative, "constexpr int value = 4;\n");
+    fs::create_symlink(header, link);
+    const auto linked = session.compute_input_hash(source, {link});
+    require(linked && *linked == ObjectCache::compute_input_hash(source, {link}),
+            "symlink input matches the existing hash");
+    fs::remove(link);
+    fs::create_symlink(alternative, link);
+    const auto retargeted = session.compute_input_hash(source, {link});
+    require(retargeted && retargeted != linked &&
+                *retargeted == ObjectCache::compute_input_hash(source, {link}),
+            "symlink retargeting invalidates the observation");
+
+    const fs::path linkedParent = temp.path / "linked-parent";
+    const fs::path resolvedParent = temp.path / "resolved-parent";
+    fs::create_directories(linkedParent);
+    fs::create_directories(resolvedParent / "child");
+    write_file(linkedParent / "value.hpp", "constexpr int value = 6;\n");
+    write_file(resolvedParent / "value.hpp", "constexpr int value = 7;\n");
+    fs::create_symlink(resolvedParent / "child", linkedParent / "link");
+    const fs::path throughLink = linkedParent / "link" / ".." / "value.hpp";
+    const auto throughLinkHash = session.compute_input_hash(source, {throughLink});
+    require(throughLinkHash &&
+                *throughLinkHash == ObjectCache::compute_input_hash(source, {throughLink}),
+            "input observation preserves symlink and parent traversal semantics");
+
+    const fs::path hardlink = temp.path / "hardlink.hpp";
+    fs::create_hard_link(alternative, hardlink);
+    const auto hardlinked = session.compute_input_hash(source, {hardlink});
+    write_file(alternative, "constexpr int value = 5;\n");
+    const auto mutated = session.compute_input_hash(source, {hardlink});
+    require(mutated && mutated != hardlinked &&
+                *mutated == ObjectCache::compute_input_hash(source, {hardlink}),
+            "hardlink mutation invalidates the observation");
+
+    fs::permissions(header, fs::perms::none, fs::perm_options::replace);
+    std::ifstream unreadableFile(header, std::ios::binary);
+    if (!unreadableFile)
+    {
+      InputFingerprintSession unreadableSession;
+      require(!unreadableSession.compute_input_hash(source, {header}) &&
+                  !unreadableSession.valid(),
+              "unreadable input fails instead of restoring a cached object");
+    }
+    fs::permissions(header, fs::perms::owner_read | fs::perms::owner_write,
+                    fs::perm_options::replace);
+#endif
+    require(session.valid(), "session remains valid after coherent changes");
+  }
+
   static void test_store_read_and_manifest()
   {
     TempDir temp;
@@ -374,11 +475,19 @@ namespace
     require(read_file(object) == "compiled-object", "compile object restored");
     require(read_file(dep) == "main.o: main.cpp main.hpp\n", "compile dep restored");
 
+    InputFingerprintSession session;
+    const auto sessionHit = cache.resolve_compile_task(
+        task, source, {header}, object, dep, fingerprint, session);
+    require(sessionHit.hit && session.valid(), "planning session restores the same cached object");
+
     require(!cache.resolve_compile_task(task, source, {header}, temp.path / "other.o", temp.path / "other.d", "other")
                  .hit,
             "changed build fingerprint misses");
 
     write_file(header, "constexpr int answer = 1;\n");
+    require(!cache.resolve_compile_task(task, source, {header}, object, dep,
+                                        fingerprint, session).hit,
+            "planning session invalidates a changed dependency");
     require(!cache.resolve_compile_task(task, source, {header}, temp.path / "changed.o", temp.path / "changed.d", fingerprint)
                  .hit,
             "changed dependency misses");
@@ -443,6 +552,7 @@ int main()
   {
     test_construction_and_paths();
     test_hashing_regression_and_determinism();
+    test_input_fingerprint_session_invalidation();
     test_store_read_and_manifest();
     test_store_without_dependency_file();
     test_current_format_compatibility_fixture();

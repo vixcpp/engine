@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -68,6 +69,33 @@ namespace vix::engine
     ObjectCacheEntry entry;              ///< Cache entry metadata
     fs::path materializedObject;         ///< Object path copied/restored for the build
     fs::path materializedDependencyFile; ///< Dependency file copied/restored for the build
+  };
+
+  /**
+   * @brief Reuse verified input fingerprints during one build planning pass.
+   *
+   * The session checks the observed file identity before every reuse. A new
+   * planning pass must create a new session. Publication checks after a
+   * compiler run must use fresh input observations instead.
+   */
+  class InputFingerprintSession
+  {
+  public:
+    InputFingerprintSession();
+    ~InputFingerprintSession();
+    InputFingerprintSession(InputFingerprintSession &&) noexcept;
+    InputFingerprintSession &operator=(InputFingerprintSession &&) noexcept;
+    InputFingerprintSession(const InputFingerprintSession &) = delete;
+    InputFingerprintSession &operator=(const InputFingerprintSession &) = delete;
+
+    std::optional<std::string> compute_input_hash(
+        const fs::path &source,
+        const std::vector<fs::path> &dependencies);
+    bool valid() const noexcept;
+
+  private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
   };
 
   /**
@@ -248,6 +276,15 @@ namespace vix::engine
         const fs::path &objectPath,
         const fs::path &dependencyFilePath,
         const std::string &buildFingerprint) const;
+
+    ObjectCacheResult resolve_compile_task(
+        const BuildTask &task,
+        const fs::path &source,
+        const std::vector<fs::path> &dependencies,
+        const fs::path &objectPath,
+        const fs::path &dependencyFilePath,
+        const std::string &buildFingerprint,
+        InputFingerprintSession &session) const;
 
   private:
     fs::path root_;

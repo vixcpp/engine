@@ -16,6 +16,8 @@
 
 #include <vix/engine/DependencyFile.hpp>
 
+#include "InputFingerprintMetrics.hpp"
+
 #include <algorithm>
 #include <fstream>
 #include <set>
@@ -241,6 +243,8 @@ namespace vix::engine
       const std::string &text,
       const fs::path &dependencyFilePath)
   {
+    VIX_INPUT_COUNT(dependencyParses);
+    VIX_INPUT_TIMER(dependencyParseNs);
     const std::string flattened = join_continued_lines(text);
 
     DependencyFile result;
@@ -299,6 +303,7 @@ namespace vix::engine
 
   std::optional<DependencyFile> read_dependency_file(const fs::path &path)
   {
+    VIX_INPUT_COUNT(dependencyFileReads);
     if (path.empty())
       return std::nullopt;
 
