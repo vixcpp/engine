@@ -164,7 +164,7 @@ namespace vix::engine::native::detail
       return values;
     }
 
-    inline std::int64_t format_value(const Table &root)
+    inline std::int64_t format_value(const Table &root, std::int64_t maximum = 1)
     {
       const auto &node = required(root, "format", "");
       if (!node.is_integer())
@@ -172,7 +172,7 @@ namespace vix::engine::native::detail
       const auto integer = node.value<std::int64_t>();
       if (!integer)
         fail(ParseErrorCode::wrong_type, "format", "format must be an integer", &node);
-      if (*integer != 1)
+      if (*integer < 1 || *integer > maximum)
         fail(ParseErrorCode::unsupported_format, "format", "unsupported format version", &node);
       return *integer;
     }
@@ -184,6 +184,14 @@ namespace vix::engine::native::detail
       if (value == "c++23")
         return CxxStandard::cxx23;
       fail(ParseErrorCode::invalid_value, path, "expected c++20 or c++23", node);
+    }
+
+    inline CStandard c_standard_value(const std::string &value, const std::string &path, const Node *node)
+    {
+      if (value == "c99") return CStandard::c99;
+      if (value == "c11") return CStandard::c11;
+      if (value == "c17") return CStandard::c17;
+      fail(ParseErrorCode::invalid_value, path, "expected c99, c11, or c17", node);
     }
 
     inline UsageVisibility visibility_value(const std::string &value, const std::string &path, const Node *node = nullptr)

@@ -13,6 +13,8 @@
 namespace vix::engine::native
 {
   enum class CxxStandard { cxx20, cxx23 };
+  enum class CStandard { c99, c11, c17 };
+  enum class NativeLanguage { c, cxx };
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
   struct Version
@@ -116,6 +118,9 @@ namespace vix::engine::native
     std::vector<InternalTargetUse> uses;
     std::vector<PackageTargetUse> packageUses;
     std::vector<SdkRequirement> sdkRequirements;
+    // Format 2: absent language infers C from .c and C++ otherwise.
+    std::optional<NativeLanguage> language{};
+    std::optional<CStandard> cStandard{};
   };
 
   struct TestRegistration
@@ -133,6 +138,7 @@ namespace vix::engine::native
     std::vector<TestRegistration> tests;
     // Declarations only. Acquisition, trust and resolution are provider policy.
     std::vector<PackageRequirement> packages{};
+    std::optional<CStandard> cStandard{};
   };
 }
 #endif

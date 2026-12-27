@@ -12,6 +12,7 @@ namespace vix::engine
     std::string profile{"debug"};
     SanitizerMode diagnosticMode{SanitizerMode::None};
     std::string compiler;
+    std::string cCompiler;
     std::optional<std::string> target;
     int jobs{0};
     bool clean{false};

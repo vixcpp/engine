@@ -33,6 +33,18 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_link_libraries(vix_engine_native_usage_propagation_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_usage_propagation_tests COMMAND vix_engine_native_usage_propagation_tests)
+  get_filename_component(_native_compiler_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    find_program(VIX_ENGINE_TEST_C_COMPILER NAMES gcc cc HINTS "${_native_compiler_directory}" REQUIRED)
+  else()
+    find_program(VIX_ENGINE_TEST_C_COMPILER NAMES clang cc HINTS "${_native_compiler_directory}" REQUIRED)
+  endif()
+  add_executable(vix_engine_native_c_build_tests NativeCBuildTests.cpp)
+  target_compile_definitions(vix_engine_native_c_build_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_c_build_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_c_build_tests COMMAND vix_engine_native_c_build_tests)
 endif()
 
 add_executable(vix_engine_native_manifest_tests NativeManifestTests.cpp)

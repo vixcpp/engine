@@ -19,6 +19,8 @@ namespace vix::engine::native
     duplicate_source,
     invalid_path,
     invalid_cxx_standard,
+    invalid_c_standard,
+    invalid_language,
     invalid_visibility,
     invalid_compile_definition,
     unknown_target,

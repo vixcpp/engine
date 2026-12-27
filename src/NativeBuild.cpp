@@ -2,6 +2,7 @@
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/env/GetOr.hpp>
@@ -188,20 +189,33 @@ namespace vix::engine
       observation.stopContext = &stop;
       observation.pollStop = &StopObservation::stopped;
       observation.ownProcessGroup = true;
-      const auto tools = native::native_toolchain_identity(root, request.compiler, &observation);
+      native::NativeSourceLanguages languages;
+      languages.cxx = true; // Format 1 has only the C++ native backend contract.
+      if (result.project.format >= 2 || std::any_of(request.resolvedTargets.begin(), request.resolvedTargets.end(),
+          [](const auto &entry) { return entry.projectFormat >= 2; }))
+        languages = native::native_source_languages(result.project, request.resolvedTargets, request.target);
+      if (!languages.valid())
+      { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
+      const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
+      const auto tools = native::native_toolchain_identity(root,
+          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage);
       if (cancelled()) return result;
       const auto platform = native::native_platform_identity();
       const auto architecture = platform.substr(0, platform.find('-'));
       if ((tools.compilerFamily != "gcc" && tools.compilerFamily != "clang") ||
           tools.compilerTarget.find("linux") == std::string::npos || !tools.compilerTarget.starts_with(architecture))
       { fail(result, "native Engine currently requires GCC or Clang targeting the Linux host", ExecutionStatus::Unsupported, 2); return result; }
+      std::optional<native::NativeToolchainIdentity> cTools;
+      if (languages.c)
+        cTools = primaryLanguage == native::NativeLanguage::c ? tools :
+            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c);
       const auto compiler = tools.compilerPath;
       const auto identity = tools.compilerPath + "\n" + tools.compilerFamily + "\n" +
           tools.compilerVersion + "\n" + tools.compilerTarget + "\n" +
           tools.cxxStandardLibrary + "\n" + tools.libstdcxxAbi + "\n" +
           std::to_string(tools.executableSize) + ":" + std::to_string(tools.executableMtimeTicks);
       auto contextTools = tools;
-      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root));
+      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr));
       result.context = native::make_native_build_state_context(root, request.profile, platform, contextTools,
           "native-engine", request.diagnosticMode);
       if (request.clean && !native::reset_native_build_state_context(result.context, result.diagnostic))
@@ -209,11 +223,11 @@ namespace vix::engine
       const auto prefix = request.usage ? request.usage->prefix : std::filesystem::path{};
       if (request.resolvedTargets.empty())
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
-            identity, request.profile, request.diagnosticMode, request.target, prefix, tools.libstdcxxAbi, request.usage, &observation);
+            identity, request.profile, request.diagnosticMode, request.target, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr);
       else
         result.plan = native::plan_resolved_native_graph(result.project, request.resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
-            request.target, prefix, tools.libstdcxxAbi, request.usage, &observation);
+            request.target, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr);
       result.plan.configurationInputs = request.configurationInputs;
       result.plan.configurationInputs.push_back({manifest, documentIdentity});
       if (cancelled())

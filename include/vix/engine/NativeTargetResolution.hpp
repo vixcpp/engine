@@ -2,6 +2,7 @@
 #define VIX_ENGINE_NATIVE_TARGET_RESOLUTION_HPP
 
 #include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeBuildGraph.hpp>
 #include <optional>
 #include <set>
 #include <string>
@@ -16,6 +17,20 @@ namespace vix::engine::native
     std::vector<std::string> issues;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
+
+  [[nodiscard]] NativeLanguage source_language(const NativeTarget &target, std::string_view source);
+  struct NativeSourceLanguages
+  {
+    bool c{false};
+    bool cxx{false};
+    std::vector<std::string> issues;
+    [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
+  };
+  // Inspect the selected closure, including provider-resolved local targets.
+  // This observes declarations only; it neither reads nor authenticates sources.
+  [[nodiscard]] NativeSourceLanguages native_source_languages(const NativeProject &project,
+      const std::vector<ResolvedNativeTarget> &resolved,
+      const std::optional<std::string> &requested = std::nullopt);
 
   // Structural closure accepts interface-only graphs and explicit roots.
   // An empty root list is a valid empty closure, not a build selection.

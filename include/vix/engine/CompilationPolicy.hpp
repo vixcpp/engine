@@ -72,12 +72,14 @@ namespace vix::engine
       "/W4", "/wd4100"};
 
   enum class DefaultWarningMode { Enabled, Omitted };
+  enum class CompilationLanguage { Cxx, C };
 
   // Vix-owned GCC and Clang tasks use this policy. External build systems
   // retain their own profile and toolchain settings.
   inline CompilationPolicy resolve_gnu_compilation_policy(
       std::string_view profile, SanitizerMode sanitizer,
-      DefaultWarningMode warnings = DefaultWarningMode::Enabled)
+      DefaultWarningMode warnings = DefaultWarningMode::Enabled,
+      CompilationLanguage language = CompilationLanguage::Cxx)
   {
     CompilationPolicy policy;
     const bool release = profile == "release";
@@ -85,7 +87,8 @@ namespace vix::engine
                                     : std::vector<std::string>{"-O0", "-g"};
     if (warnings == DefaultWarningMode::Enabled)
       for (const auto option : gnu_default_warning_options)
-        policy.compileOptions.emplace_back(option);
+        if (language != CompilationLanguage::C || option != "-Woverloaded-virtual")
+          policy.compileOptions.emplace_back(option);
 
     if (sanitizer == SanitizerMode::None)
       return policy;

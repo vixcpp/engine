@@ -106,7 +106,8 @@ int main()
 
 Link the application to `vix::engine`. This API requires neither a CLI binary
 nor a Registry connection. The current native backend supports C++20 and
-C++23 projects with GCC or Clang targeting the Linux host. Other native
+C++23, and format-2 C99, C11 and C17 projects, with GCC or Clang targeting the
+Linux host. Other native
 platforms are rejected explicitly; portable process and Diagnostics interfaces
 retain their own platform contracts.
 
@@ -150,3 +151,26 @@ dependency expansion is bounded to 65,536 visits per target; reaching that
 budget fails planning instead of producing a partial command. Native graph
 traversal does not depend on the C++ call stack. Public, private and interface
 requirements retain distinct compilation and linkage scopes.
+
+## Native Manifest Versions and Languages
+
+Format 1 retains its existing C++ declaration contract. Format 2 additionally
+accepts `c-standard` in `[project]` and `[[targets]]` (`"c99"`, `"c11"`, or
+`"c17"`, default C17), and optional target `language` (`"c"` or `"c++"`).
+Without an override, `.c` sources use C and other sources use C++. A target can
+contain both languages. Its C and C++ standard selections are independent.
+Unknown versions, fields, types and language values fail explicitly. Package
+contracts and lockfiles retain their own format-1 contracts.
+
+The C compiler comes from `NativeBuildRequest::cCompiler`, then `CC`, then
+`cc`. C++ selection retains `compiler`, `CXX`, then `c++`. Drivers are resolved
+before execution and independently identified. Pure C linkage uses the C
+driver; actual C++ object and library inputs select the C++ driver. Current
+SDK component metadata describes C++ requirements. Compilation warnings and
+sanitizer policies apply to each language, without C++-only options on C tasks.
+Language and compiler changes participate in artifact identity and successful
+link publication evidence. Nonempty `CFLAGS` are rejected for C builds until
+their effects can be represented by the manifest policy. A selected pure-C
+closure does not require a C++ compiler. The legacy native-to-CMake bridge supports format 1
+only; format 2 requires the native Engine backend. External CMake projects keep
+their existing configuration authority.

@@ -31,6 +31,12 @@ namespace vix::engine::native
       return standard == CxxStandard::cxx20 || standard == CxxStandard::cxx23;
     }
 
+    bool valid_c_standard(CStandard standard) noexcept
+    {
+      return standard == CStandard::c99 || standard == CStandard::c11 ||
+        standard == CStandard::c17;
+    }
+
     std::string visibility_name(UsageVisibility visibility)
     {
       switch (visibility)
@@ -150,6 +156,8 @@ namespace vix::engine::native
     case ProjectValidationCode::duplicate_source: return "duplicate_source";
     case ProjectValidationCode::invalid_path: return "invalid_path";
     case ProjectValidationCode::invalid_cxx_standard: return "invalid_cxx_standard";
+    case ProjectValidationCode::invalid_c_standard: return "invalid_c_standard";
+    case ProjectValidationCode::invalid_language: return "invalid_language";
     case ProjectValidationCode::invalid_visibility: return "invalid_visibility";
     case ProjectValidationCode::invalid_compile_definition: return "invalid_compile_definition";
     case ProjectValidationCode::unknown_target: return "unknown_target";
@@ -170,13 +178,23 @@ namespace vix::engine::native
   ProjectValidationResult validate_native_project(const NativeProject &project)
   {
     ProjectValidationResult result;
-    if (project.format != 1) add(result, ProjectValidationCode::unsupported_format, "format", "native project format must be 1");
+    if (project.format != 1 && project.format != 2)
+      add(result, ProjectValidationCode::unsupported_format, "format", "native project format must be 1 or 2");
+    if (project.cStandard && (project.format < 2 || !valid_c_standard(*project.cStandard)))
+      add(result, ProjectValidationCode::invalid_c_standard, "project.c-standard", "C standard requires format 2 and c99, c11, or c17");
     if (project.name.empty()) add(result, ProjectValidationCode::invalid_project_name, "project.name", "project name must be nonempty");
     if (project.cxxStandard && !valid_standard(*project.cxxStandard))
       add(result, ProjectValidationCode::invalid_cxx_standard, "project.cxx-standard", "project C++ standard must be c++20 or c++23");
     std::unordered_map<std::string, const NativeTarget *> targets;
     for (const auto &target : project.targets)
     {
+      if (target.cStandard && (project.format < 2 || !valid_c_standard(*target.cStandard)))
+        add(result, ProjectValidationCode::invalid_c_standard, target.name, "C standard requires format 2 and c99, c11, or c17");
+      if (target.language && (project.format < 2 ||
+          (*target.language != NativeLanguage::c && *target.language != NativeLanguage::cxx)))
+        add(result, ProjectValidationCode::invalid_language, target.name, "source language requires format 2 and c or c++");
+      if (target.kind == TargetKind::interface_library && (target.language || target.cStandard))
+        add(result, ProjectValidationCode::invalid_language, target.name, "interface targets cannot select a compilation language or C standard");
       if (!valid_target_kind(target.kind)) add(result, ProjectValidationCode::invalid_target_kind_semantics, target.name, "unsupported native target kind");
       if (target.cxxStandard && !valid_standard(*target.cxxStandard))
         add(result, ProjectValidationCode::invalid_cxx_standard, target.name, "target C++ standard must be c++20 or c++23");

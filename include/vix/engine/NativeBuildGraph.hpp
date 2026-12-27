@@ -17,6 +17,8 @@ namespace vix::engine::native
       NativeTarget target;
       // Every edge names a buildName, including locked package exports.
       std::vector<InternalTargetUse> resolvedUses;
+      std::int64_t projectFormat{1};
+      std::optional<CStandard> projectCStandard{};
     };
 }
 #endif

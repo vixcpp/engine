@@ -17,6 +17,8 @@
 
 namespace vix::engine::native
 {
+  struct NativeToolchainIdentity;
+
   struct NativeConfigurationInput
   {
     std::filesystem::path path;
@@ -68,6 +70,7 @@ namespace vix::engine::native
     std::filesystem::path projectRoot;
     std::filesystem::path buildRoot;
     std::string compiler;
+    std::string cCompiler;
     std::string compilerIdentity;
     std::string configurationIdentity;
     std::string requestedTarget;
@@ -86,7 +89,8 @@ namespace vix::engine::native
 
   [[nodiscard]] std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation = nullptr,
-      const std::filesystem::path &workingDirectory = {});
+      const std::filesystem::path &workingDirectory = {},
+      const NativeToolchainIdentity *cToolchain = nullptr);
 
   // Plans validated package-free native manifest targets into Engine tasks.
   [[nodiscard]] NativeBuildPlan plan_native_project(
@@ -98,7 +102,8 @@ namespace vix::engine::native
       const std::filesystem::path &sdkPrefix = {},
       std::string compilerLibstdcxxAbi = {},
       const std::optional<NativeSdkUsage> &usage = std::nullopt,
-      const process::ObservationOptions *observation = nullptr);
+      const process::ObservationOptions *observation = nullptr,
+      const NativeToolchainIdentity *cToolchain = nullptr);
 
   [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
       const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
@@ -110,7 +115,8 @@ namespace vix::engine::native
       const std::filesystem::path &sdkPrefix = {},
       std::string compilerLibstdcxxAbi = {},
       const std::optional<NativeSdkUsage> &usage = std::nullopt,
-      const process::ObservationOptions *observation = nullptr);
+      const process::ObservationOptions *observation = nullptr,
+      const NativeToolchainIdentity *cToolchain = nullptr);
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

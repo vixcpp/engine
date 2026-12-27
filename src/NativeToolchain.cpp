@@ -93,17 +93,18 @@ namespace vix::engine::native
 #endif
 
     NativeToolchainIdentity native_toolchain_identity(const fs::path &projectRoot,
-        std::string_view selectedCompiler, const process::ObservationOptions *observation)
+        std::string_view selectedCompiler, const process::ObservationOptions *observation,
+        NativeLanguage language)
     {
 #ifdef _WIN32
       (void)observation;
 #endif
       const std::string configured = selectedCompiler.empty()
-          ? vix::env::get_or("CXX") : std::string{selectedCompiler};
+          ? vix::env::get_or(language == NativeLanguage::c ? "CC" : "CXX") : std::string{selectedCompiler};
 #ifdef _WIN32
       const std::string command = configured.empty() ? "cl" : configured;
 #else
-      const std::string command = configured.empty() ? "c++" : configured;
+      const std::string command = configured.empty() ? (language == NativeLanguage::c ? "cc" : "c++") : configured;
 #endif
       std::error_code ec;
       NativeToolchainIdentity identity;
@@ -134,7 +135,8 @@ namespace vix::engine::native
         }
       }
 
-      const fs::path identityCache = native_toolchain_identity_cache_path(projectRoot);
+      auto identityCache = native_toolchain_identity_cache_path(projectRoot);
+      if (language == NativeLanguage::c) identityCache += ".c";
       // A script may select its real compiler or flags from the environment
       // without changing its own file. Reprobe it before using SDK ABI data.
       if (identity.executableStatAvailable && !scriptCompiler)
@@ -175,8 +177,9 @@ namespace vix::engine::native
         // One verbose preprocessing probe supplies compiler and standard-library
         // identity, including flags inserted by a fixed compiler wrapper.
         vix::engine::process::Command probe;
-        probe.argv = {identity.compilerPath, "-v", "-dM", "-include", "string",
-                      "-E", "-x", "c++", "/dev/null"};
+        probe.argv = {identity.compilerPath, "-v", "-dM", "-include",
+                      language == NativeLanguage::c ? "stddef.h" : "string",
+                      "-E", "-x", language == NativeLanguage::c ? "c" : "c++", "/dev/null"};
         probe.environment.emplace_back("LC_ALL", "C");
         process::Result result;
         if (observation)

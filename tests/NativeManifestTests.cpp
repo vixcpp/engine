@@ -3,6 +3,7 @@
 #include <chrono>
 #include <fstream>
 #include <thread>
+#include <tuple>
 namespace n = vix::engine::native;
 constexpr auto manifest = R"(format=1
 [project]
@@ -24,12 +25,39 @@ int main()
   assert(localOnly.packages.empty());
   auto value = n::parse_native_manifest_text(manifest, "virtual-cell-1");
   assert(value.valid() && value.value->targets.size() == 1 && value.value->packages.size() == 1);
-  auto bad = n::parse_native_manifest_text("format=2\n", "virtual-cell-2");
+  auto bad = n::parse_native_manifest_text("format=3\n", "virtual-cell-2");
   assert(!bad.valid() && bad.issues[0].code == n::ParseErrorCode::unsupported_format);
   assert(bad.issues[0].location && bad.issues[0].location->source == "virtual-cell-2");
   assert(bad.issues[0].location->line == 1);
   assert(!n::parse_native_manifest_text("format=1\nunknown=true\n").valid());
   assert(!n::parse_native_manifest_text("format=\"").valid());
+  constexpr auto cManifest = R"(format=2
+[project]
+name="c-project"
+c-standard="c17"
+[[targets]]
+name="c-lib"
+kind="static"
+language="c"
+c-standard="c11"
+sources=["source.data"]
+)";
+  const auto cProject = n::parse_native_manifest_text(cManifest);
+  assert(cProject.valid() && cProject.value->format == 2);
+  assert(cProject.value->cStandard == n::CStandard::c17);
+  assert(cProject.value->targets[0].cStandard == n::CStandard::c11);
+  assert(cProject.value->targets[0].language == n::NativeLanguage::c);
+  for (const auto &[from, to, field, code] : {
+      std::tuple{"format=2", "format=1", "project.c-standard", n::ParseErrorCode::unknown_field},
+      std::tuple{"c17", "c18", "project.c-standard", n::ParseErrorCode::invalid_value},
+      std::tuple{"language=\"c\"", "language=\"rust\"", "targets[0].language", n::ParseErrorCode::invalid_value},
+      std::tuple{"language=\"c\"", "language=17", "targets[0].language", n::ParseErrorCode::wrong_type}})
+  {
+    std::string text = cManifest;
+    text.replace(text.find(from), std::string_view{from}.size(), to);
+    const auto rejected = n::parse_native_manifest_text(text);
+    assert(!rejected.valid() && rejected.issues[0].code == code && rejected.issues[0].fieldPath == field);
+  }
   auto analyze = [] { for (unsigned i = 0; i != 100; ++i) assert(n::parse_native_manifest_text(manifest).valid()); };
   std::thread first(analyze), second(analyze);
   first.join(); second.join();

@@ -68,11 +68,22 @@ namespace vix::engine::native
       return result;
     }
 
-    NativeTarget target_value(const Table &table, const std::string &path)
+    NativeTarget target_value(const Table &table, const std::string &path, std::int64_t format)
     {
-      strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
+      if (format == 1)
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
+      else
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
+      if (const auto standard = optional_string(table, "c-standard", path))
+        target.cStandard = c_standard_value(*standard, path + ".c-standard", table.get("c-standard"));
+      if (const auto language = optional_string(table, "language", path))
+      {
+        if (*language == "c") target.language = NativeLanguage::c;
+        else if (*language == "c++") target.language = NativeLanguage::cxx;
+        else fail(ParseErrorCode::invalid_value, path + ".language", "expected c or c++", table.get("language"));
+      }
       const auto &kindNode = required(table, "kind", path);
       const auto kind = string_value(kindNode, path + ".kind");
       if (kind == "executable")
@@ -116,15 +127,19 @@ namespace vix::engine::native
     {
       strict_keys(root, {"format", "project", "packages", "targets", "tests"}, "");
       NativeProject project;
-      project.format = format_value(root);
+      project.format = format_value(root, 2);
       const auto &projectNode = required(root, "project", "");
       const auto &projectTable = as_table(projectNode, "project");
-      strict_keys(projectTable, {"name", "cxx-standard"}, "project");
+      if (project.format == 1) strict_keys(projectTable, {"name", "cxx-standard"}, "project");
+      else strict_keys(projectTable, {"name", "cxx-standard", "c-standard"}, "project");
       project.name = required_string(projectTable, "name", "project");
+      if (const auto standard = optional_string(projectTable, "c-standard", "project"))
+        project.cStandard = c_standard_value(*standard, "project.c-standard", projectTable.get("c-standard"));
       if (const auto standard = optional_string(projectTable, "cxx-standard", "project"))
         project.cxxStandard = standard_value(*standard, "project.cxx-standard", projectTable.get("cxx-standard"));
       project.packages = requirements(root, "");
-      project.targets = table_array<NativeTarget>(root, "targets", "", true, target_value);
+      project.targets = table_array<NativeTarget>(root, "targets", "", true,
+        [&](const Table &table, const std::string &path) { return target_value(table, path, project.format); });
       project.tests = table_array<TestRegistration>(root, "tests", "", false,
                                                     [](const Table &table, const std::string &path)
                                                     {

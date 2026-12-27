@@ -6,6 +6,7 @@
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeUsage.hpp>
+#include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
 #include <vix/engine/ArtifactPublication.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -385,9 +386,19 @@ namespace vix::engine::native
   }
 
   std::string native_compiler_environment_identity(std::string_view compiler,
-      const process::ObservationOptions *observation, const fs::path &workingDirectory)
+      const process::ObservationOptions *observation, const fs::path &workingDirectory,
+      const NativeToolchainIdentity *cToolchain)
   {
-    return compiler_environment_identity(compiler, observation, workingDirectory);
+    std::string material = compiler_environment_identity(compiler, observation, workingDirectory);
+    if (cToolchain)
+    {
+      material += "\nC=" + cToolchain->compilerPath + "\n" + cToolchain->compilerFamily + "\n" +
+          cToolchain->compilerVersion + "\n" + cToolchain->compilerTarget + "\n" +
+          executable_file_identity(cToolchain->compilerPath) + "\n";
+      if (cToolchain->compilerPath != compiler)
+        material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory);
+    }
+    return material;
   }
 
   static NativeBuildPlan
@@ -400,6 +411,7 @@ namespace vix::engine::native
                       std::string compilerLibstdcxxAbi,
                       const std::optional<NativeSdkUsage> &providedUsage,
                       const process::ObservationOptions *observation,
+                      const NativeToolchainIdentity *cToolchain,
                       const std::set<std::string> &defaultTargets = {})
   {
     VIX_PLAN_TIMER(planNs);
@@ -464,6 +476,32 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+
+    bool needsC = false;
+    for (const auto &name : selected)
+      for (const auto &source : targets.at(name)->sources)
+        if (source_language(*targets.at(name), source) == NativeLanguage::c)
+        {
+          if (project.format == 1)
+          { plan.issues.push_back("C sources require native manifest format 2"); return plan; }
+          needsC = true;
+        }
+    std::optional<NativeToolchainIdentity> cObservation;
+    if (needsC)
+    {
+      if (!vix::env::get_or("CFLAGS").empty())
+      { plan.issues.push_back("CFLAGS is not supported by the native Engine planner because its effects cannot be validated"); return plan; }
+      if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c);
+      const auto &cTools = cToolchain ? *cToolchain : *cObservation;
+      cToolchain = &cTools;
+      const auto platform = native_platform_identity();
+      const auto architecture = platform.substr(0, platform.find('-'));
+      if ((cTools.compilerFamily != "gcc" && cTools.compilerFamily != "clang") ||
+          cTools.compilerTarget.find("linux") == std::string::npos || !cTools.compilerTarget.starts_with(architecture))
+      { plan.issues.push_back("native C compilation requires GCC or Clang targeting the Linux host"); return plan; }
+      plan.cCompiler = cTools.compilerPath;
+
+    }
 
     std::optional<NativeSdkUsage> sdkUsage = providedUsage;
     std::vector<std::string> requestedSdkComponents;
@@ -551,7 +589,7 @@ namespace vix::engine::native
              ? std::string{}
              : fs::absolute(sdkPrefix).lexically_normal().generic_string()) +
         "\n" + (sdkUsage ? sdkUsage->fingerprint : std::string{}) +
-        "\n" + compiler_environment_identity(plan.compiler, observation, plan.projectRoot));
+        "\n" + native_compiler_environment_identity(plan.compiler, observation, plan.projectRoot, cToolchain));
     plan.configurationIdentity = buildFingerprint;
     const auto operation =
         std::to_string(
@@ -569,6 +607,7 @@ namespace vix::engine::native
     std::map<std::string, fs::path> artifacts;
     std::map<std::string, fs::path> executionArtifacts;
     std::map<std::string, bool> dirtyTargets;
+    std::map<std::string, bool> cxxObjects;
     std::map<std::string, std::vector<std::string>> compileTaskIds;
 
     const auto appendSdkCompile = [&](const std::string &root, std::set<std::string> &seen,
@@ -631,6 +670,7 @@ namespace vix::engine::native
       std::vector<fs::path> objects;
       std::map<fs::path, std::string> verifiedObjectHashes;
       bool ownDirty = false;
+      cxxObjects[name] = false;
       std::set<std::string> visitedRequirements;
       std::set<std::string> visitedSdkTargets, visitedSdkComponents;
       std::vector<std::string> includes, definitions;
@@ -692,14 +732,9 @@ namespace vix::engine::native
       {
         const fs::path source =
             (plan.projectRoot / target.sources[index]).lexically_normal();
-        const std::string ext = source.extension().string();
-        if (ext == ".c")
-        {
-          plan.issues.emplace_back(
-              "C sources are not supported by the C++ native Engine planner: " +
-              source.string());
-          return false;
-        }
+        const auto language = source_language(target, target.sources[index]);
+        const bool isC = language == NativeLanguage::c;
+        cxxObjects[name] = cxxObjects[name] || !isC;
         const fs::path object =
             plan.buildRoot / "objects" / name /
             (source.filename().string() + "." + std::to_string(index) + ".o");
@@ -711,14 +746,23 @@ namespace vix::engine::native
           return false;
         }
         const fs::path depfile = object.string() + ".d";
-        std::vector<std::string> argv{plan.compiler};
+        std::vector<std::string> argv{isC ? plan.cCompiler : plan.compiler};
         std::vector<fs::path> includeDirectories{source.parent_path()};
-        const auto standard =
-            target.cxxStandard ? target.cxxStandard : project.cxxStandard;
-        argv.push_back(standard == CxxStandard::cxx23 ? "-std=c++23"
-                                                      : "-std=c++20");
-        argv.insert(argv.end(), compilationPolicy.compileOptions.begin(),
-                    compilationPolicy.compileOptions.end());
+        if (isC)
+        {
+          const auto standard = target.cStandard.value_or(project.cStandard.value_or(CStandard::c17));
+          argv.push_back(standard == CStandard::c99 ? "-std=c99" : standard == CStandard::c11 ? "-std=c11" :
+              "-std=c17");
+        }
+        else
+        {
+          const auto standard = target.cxxStandard ? target.cxxStandard : project.cxxStandard;
+          argv.push_back(standard == CxxStandard::cxx23 ? "-std=c++23" : "-std=c++20");
+        }
+        if (target.language) argv.insert(argv.end(), {"-x", isC ? "c" : "c++"});
+        const auto sourcePolicy = isC ? resolve_gnu_compilation_policy(profile, diagnostics,
+            DefaultWarningMode::Enabled, CompilationLanguage::C) : compilationPolicy;
+        argv.insert(argv.end(), sourcePolicy.compileOptions.begin(), sourcePolicy.compileOptions.end());
         if (target.kind == TargetKind::static_library ||
             target.kind == TargetKind::shared_library)
           argv.push_back("-fPIC");
@@ -904,6 +948,7 @@ namespace vix::engine::native
       std::vector<fs::path> linkInputs = objects;
       std::vector<std::string> targetDeps = compileTaskIds[name];
       std::vector<std::string> linkLibraries;
+      bool cxxLinkRequired = cxxObjects[name];
       bool managedRuntimeNeeded = false;
       std::set<std::string> managedRuntimeDirectories;
       std::set<std::string> dependencyTasks(targetDeps.begin(),
@@ -920,6 +965,7 @@ namespace vix::engine::native
       const auto appendSdkLink = [&](const std::string &root)
       {
         if (!sdkUsage) return;
+        cxxLinkRequired = true; // The current SDK usage contract describes C++ components.
         struct Frame { const NativeSdkComponent *component; bool finish; };
         std::vector<Frame> pending{{&sdkUsage->components.at(root), false}};
         while (!pending.empty() && plan.issues.empty())
@@ -957,6 +1003,8 @@ namespace vix::engine::native
         {
           const auto frame = pending.back(); pending.pop_back();
           const auto &dependency = *frame.target;
+          if (dependency.kind != TargetKind::interface_library)
+            cxxLinkRequired = cxxLinkRequired || cxxObjects.at(dependency.name);
           if (frame.finish)
           {
             for (const auto &requirement : dependency.sdkRequirements)
@@ -1012,7 +1060,7 @@ namespace vix::engine::native
       }
       else
       {
-        linkArgv = {plan.compiler};
+        linkArgv = {cxxLinkRequired ? plan.compiler : plan.cCompiler};
         linkArgv.insert(linkArgv.end(), compilationPolicy.linkOptions.begin(),
                         compilationPolicy.linkOptions.end());
         if (target.kind == TargetKind::shared_library)
@@ -1169,12 +1217,12 @@ namespace vix::engine::native
       const std::optional<std::string> &requestedTarget,
       const fs::path &sdkPrefix, std::string compilerLibstdcxxAbi,
       const std::optional<NativeSdkUsage> &usage,
-      const process::ObservationOptions *observation)
+      const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain)
   {
     return plan_native_project_impl(project, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, false,
-        std::move(compilerLibstdcxxAbi), usage, observation);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain);
   }
 
   NativeBuildPlan plan_resolved_native_graph(
@@ -1185,9 +1233,10 @@ namespace vix::engine::native
       const std::optional<std::string> &requestedTarget,
       const fs::path &sdkPrefix, std::string compilerLibstdcxxAbi,
       const std::optional<NativeSdkUsage> &usage,
-      const process::ObservationOptions *observation)
+      const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain)
   {
     NativeBuildPlan invalid;
+    std::set<std::string> legacyCTargets;
     {
       std::map<std::pair<std::string, fs::path>, NativeProject> projects;
       std::set<std::string> buildNames;
@@ -1196,10 +1245,18 @@ namespace vix::engine::native
         if (entry.buildName.empty() || !buildNames.insert(entry.buildName).second)
           invalid.issues.push_back("duplicate or empty resolved native target identity");
         auto &local = projects[{entry.packageNodeId, entry.sourceRoot}];
+        if (!local.name.empty() && (local.format != entry.projectFormat ||
+            local.cStandard != entry.projectCStandard || local.cxxStandard != entry.projectStandard))
+          invalid.issues.push_back("inconsistent resolved native project metadata");
         local.name = "resolved";
+        local.format = entry.projectFormat;
+        local.cStandard = entry.projectCStandard;
         local.cxxStandard = entry.projectStandard;
         auto target = entry.target;
         target.packageUses.clear(); // Resolved edges are checked by resolve_targets.
+        if (entry.projectFormat == 1)
+          for (const auto &source : target.sources)
+            if (fs::path{source}.extension() == ".c") legacyCTargets.insert(entry.buildName);
         local.targets.push_back(std::move(target));
       }
       for (const auto &[key, local] : projects)
@@ -1213,6 +1270,8 @@ namespace vix::engine::native
     if (!invalid.valid()) return invalid;
     NativeProject merged;
     merged.name = rootProject.name;
+    merged.format = rootProject.format;
+    merged.cStandard = rootProject.cStandard;
     merged.cxxStandard = rootProject.cxxStandard;
     merged.tests = rootProject.tests;
     std::set<std::string> identities;
@@ -1223,6 +1282,8 @@ namespace vix::engine::native
       NativeTarget target = entry.target;
       target.name = entry.buildName;
       if (!target.cxxStandard) target.cxxStandard = entry.projectStandard;
+      if (!target.cStandard) target.cStandard = entry.projectCStandard;
+      merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
         source = (entry.sourceRoot / source).lexically_normal().string();
       for (auto &group : target.includes)
@@ -1236,15 +1297,20 @@ namespace vix::engine::native
       merged.targets.push_back(std::move(target));
     }
     if (!invalid.valid()) return invalid;
+    std::set<std::string> roots;
+    for (const auto &target : rootProject.targets) roots.insert(target.name);
+    if (merged.format >= 2 && !legacyCTargets.empty())
+    {
+      const auto selected = resolve_targets(merged.targets, requestedTarget, roots);
+      for (const auto &name : legacyCTargets)
+        if (selected.selected.contains(name))
+          invalid.issues.push_back("C sources require native manifest format 2: " + name);
+      if (!invalid.valid()) return invalid;
+    }
     return plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, [&]
-        {
-          std::set<std::string> names;
-          for (const auto &target : rootProject.targets) names.insert(target.name);
-          return names;
-        }());
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots);
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,

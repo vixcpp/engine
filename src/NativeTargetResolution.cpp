@@ -5,6 +5,47 @@
 
 namespace vix::engine::native
 {
+  NativeLanguage source_language(const NativeTarget &target, std::string_view source)
+  {
+    return target.language.value_or(std::filesystem::path{source}.extension() == ".c"
+        ? NativeLanguage::c : NativeLanguage::cxx);
+  }
+
+  NativeSourceLanguages native_source_languages(const NativeProject &project,
+      const std::vector<ResolvedNativeTarget> &resolved,
+      const std::optional<std::string> &requested)
+  {
+    NativeSourceLanguages languages;
+    std::vector<NativeTarget> adapted;
+    std::set<std::string> roots;
+    const auto *targets = &project.targets;
+    if (!resolved.empty())
+    {
+      for (const auto &target : project.targets) roots.insert(target.name);
+      adapted.reserve(resolved.size());
+      for (const auto &entry : resolved)
+      {
+        auto target = entry.target;
+        target.name = entry.buildName;
+        target.uses = entry.resolvedUses;
+        adapted.push_back(std::move(target));
+      }
+      targets = &adapted;
+    }
+    const auto selection = resolve_targets(*targets, requested, roots);
+    if (!selection.valid()) { languages.issues = selection.issues; return languages; }
+    for (const auto &target : *targets)
+      if (selection.selected.contains(target.name))
+      {
+        for (const auto &source : target.sources)
+          if (source_language(target, source) == NativeLanguage::c) languages.c = true;
+          else languages.cxx = true;
+        // The existing SDK usage metadata describes C++ components.
+        if (!target.sdkRequirements.empty()) languages.cxx = true;
+      }
+    return languages;
+  }
+
   TargetSelection resolve_target_closure(const std::vector<NativeTarget> &targets,
       const std::vector<std::string> &roots)
   {
