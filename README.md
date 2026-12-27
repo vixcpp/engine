@@ -61,6 +61,14 @@ Returned diagnostics own their messages and locations. Evidence offsets refer
 to caller-supplied input; keep that input if later evidence inspection is
 needed.
 
+`vix::engine::Diagnostic` and `DiagnosticSeverity` alias the Diagnostics model.
+Clients of earlier Engine headers must replace `message` with `title`, use the
+optional `primary` location instead of `file`/`line`/`column`, and use the
+`error`, `warning`, and `note` severity values. Unknown locations remain absent.
+The shared model defaults to error severity; informational messages must select
+`note` explicitly. The former Engine record is not source or ABI compatible
+with this model, and no binary compatibility is claimed across this change.
+
 ## Standalone Build
 
 From this directory:
