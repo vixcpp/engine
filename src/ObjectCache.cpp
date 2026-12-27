@@ -381,7 +381,8 @@ namespace vix::engine
       return published;
     }
 
-    static bool same_file_contents(const fs::path &left, const fs::path &right)
+    static bool same_file_contents(const fs::path &left, const fs::path &right,
+                                   std::uint64_t *rightHash = nullptr)
     {
       VIX_INPUT_COUNT(objectComparisons);
       VIX_INPUT_TIMER(objectComparisonNs);
@@ -402,6 +403,7 @@ namespace vix::engine
         return false;
       std::array<char, 64 * 1024> first{}, second{};
       std::uintmax_t remaining = size;
+      std::uint64_t hash = FNV_OFFSET;
       while (remaining > 0)
       {
         const auto count = static_cast<std::streamsize>(
@@ -412,9 +414,13 @@ namespace vix::engine
             std::memcmp(first.data(), second.data(),
                         static_cast<std::size_t>(count)) != 0)
           return false;
+        if (rightHash)
+          hash = fnv_mix(hash, second.data(), static_cast<std::size_t>(count));
         VIX_INPUT_ADD(objectComparisonBytes, static_cast<std::uint64_t>(count) * 2);
         remaining -= static_cast<std::uintmax_t>(count);
       }
+      if (rightHash)
+        *rightHash = hash;
       return true;
     }
 
@@ -670,6 +676,18 @@ namespace vix::engine
         [this](const fs::path &path) { return impl_->read(path); });
   }
 
+  std::optional<std::string> InputFingerprintSession::file_content_identity(
+      const fs::path &path)
+  {
+    if (!impl_ || impl_->failed)
+      return std::nullopt;
+    const auto fingerprint = impl_->read(path);
+    if (!fingerprint || !fingerprint->present)
+      return std::nullopt;
+    return std::to_string(fingerprint->size) + ":" +
+           hex64(fingerprint->contentHash);
+  }
+
   bool InputFingerprintSession::valid() const noexcept
   {
     return impl_ && !impl_->failed;
@@ -759,6 +777,38 @@ namespace vix::engine
     h = fnv_mix_string(h, buildFingerprint);
 
     return hex64(h);
+  }
+
+  std::optional<std::string> ObjectCache::file_content_identity(const fs::path &path)
+  {
+#if defined(__linux__) || defined(__APPLE__)
+    const auto before = observe_input_file(path);
+    if (!before || !before->present)
+      return std::nullopt;
+#else
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec) || ec)
+      return std::nullopt;
+    const auto size = fs::file_size(path, ec);
+    if (ec)
+      return std::nullopt;
+    const auto modified = fs::last_write_time(path, ec);
+    if (ec)
+      return std::nullopt;
+#endif
+    const auto hash = hash_file_content(path);
+    if (!hash)
+      return std::nullopt;
+#if defined(__linux__) || defined(__APPLE__)
+    const auto after = observe_input_file(path);
+    if (!after || !same_input_observation(*before, *after))
+      return std::nullopt;
+#else
+    if (fs::file_size(path, ec) != size || ec ||
+        fs::last_write_time(path, ec) != modified || ec)
+      return std::nullopt;
+#endif
+    return hex64(*hash);
   }
 
   bool ObjectCache::exists(const std::string &key) const
@@ -896,9 +946,20 @@ namespace vix::engine
     if (!entry)
       return result;
 
-    if (!same_file_contents(entry->object, destinationObject) &&
-        !copy_file_replace(entry->object, destinationObject))
-      return result;
+    std::uint64_t observedHash = 0;
+    const bool identical = same_file_contents(entry->object, destinationObject,
+                                              &observedHash);
+    if (!identical)
+    {
+      if (!copy_file_replace(entry->object, destinationObject))
+        return result;
+      const auto restoredHash = file_content_identity(destinationObject);
+      if (!restoredHash)
+        return result;
+      result.objectContentHash = *restoredHash;
+    }
+    else
+      result.objectContentHash = hex64(observedHash);
 
     if (!entry->dependencyFile.empty() && file_exists(entry->dependencyFile))
       if (!same_file_contents(entry->dependencyFile, destinationDependencyFile))

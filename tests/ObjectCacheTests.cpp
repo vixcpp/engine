@@ -160,6 +160,40 @@ namespace
             "missing dependency affects hash");
   }
 
+  static void test_file_content_identity()
+  {
+    TempDir temp;
+    const fs::path object = temp.path / "object.o";
+    write_file(object, "object-A");
+    const auto original = ObjectCache::file_content_identity(object);
+    require(original.has_value(), "readable object has content identity");
+    const auto modified = fs::last_write_time(object);
+    write_file(object, "object-B");
+    fs::last_write_time(object, modified);
+    const auto changed = ObjectCache::file_content_identity(object);
+    require(changed && changed != original,
+            "same-size change with restored timestamp changes identity");
+    write_file(object, "object-A");
+    require(ObjectCache::file_content_identity(object) == original,
+            "restored bytes recover their original identity");
+    require(!ObjectCache::file_content_identity(temp.path / "missing.o"),
+            "missing object has no content identity");
+    require(!ObjectCache::file_content_identity(temp.path),
+            "directory has no content identity");
+
+    InputFingerprintSession session;
+    const auto retained = session.file_content_identity(object);
+    require(retained.has_value(), "session observes a regular file");
+    require(session.file_content_identity(object) == retained,
+            "session reuses the unchanged file identity");
+    write_file(object, "object-B");
+    fs::last_write_time(object, modified);
+    require(session.file_content_identity(object) != retained,
+            "session invalidates a same-size replacement with restored mtime");
+    require(!session.file_content_identity(temp.path / "missing.o"),
+            "session rejects a missing link input");
+  }
+
   static void test_input_fingerprint_session_invalidation()
   {
     TempDir temp;
@@ -393,14 +427,18 @@ namespace
     require(result.hit, "restore hit");
     require(result.materializedObject == restoredObject.lexically_normal(), "materialized object path");
     require(result.materializedDependencyFile == restoredDep.lexically_normal(), "materialized dep path");
+    require(result.objectContentHash ==
+                ObjectCache::file_content_identity(restoredObject),
+            "restored bytes match the recorded object identity");
     require(read_file(restoredObject) == "object-v1", "object restored and replaced");
     require(read_file(restoredDep) == "main.o: main.cpp\n", "dep restored");
 
     const auto unchangedTime = fs::file_time_type::clock::now() - std::chrono::hours(2);
     fs::last_write_time(restoredObject, unchangedTime);
     fs::last_write_time(restoredDep, unchangedTime);
-    require(cache.restore("restore", restoredObject, restoredDep).hit,
-            "matching files restore hit");
+    const auto matching = cache.restore("restore", restoredObject, restoredDep);
+    require(matching.hit && matching.objectContentHash == result.objectContentHash,
+            "matching files reuse their verified content identity");
     require(fs::last_write_time(restoredObject) == unchangedTime &&
             fs::last_write_time(restoredDep) == unchangedTime,
             "matching files are not republished");
@@ -552,6 +590,7 @@ int main()
   {
     test_construction_and_paths();
     test_hashing_regression_and_determinism();
+    test_file_content_identity();
     test_input_fingerprint_session_invalidation();
     test_store_read_and_manifest();
     test_store_without_dependency_file();

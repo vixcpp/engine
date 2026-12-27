@@ -67,6 +67,7 @@ namespace vix::engine
   {
     bool hit{false};                     ///< true when cache entry was found and materialized
     ObjectCacheEntry entry;              ///< Cache entry metadata
+    std::string objectContentHash;       ///< FNV-1a identity of the materialized object bytes
     fs::path materializedObject;         ///< Object path copied/restored for the build
     fs::path materializedDependencyFile; ///< Dependency file copied/restored for the build
   };
@@ -91,6 +92,8 @@ namespace vix::engine
     std::optional<std::string> compute_input_hash(
         const fs::path &source,
         const std::vector<fs::path> &dependencies);
+    /** Return size and content identity, rechecking the file observation. */
+    std::optional<std::string> file_content_identity(const fs::path &path);
     bool valid() const noexcept;
 
   private:
@@ -202,6 +205,9 @@ namespace vix::engine
         const std::string &inputHash,
         const std::string &commandHash,
         const std::string &buildFingerprint);
+
+    /** Return the existing FNV-1a content fingerprint of a readable regular file. */
+    static std::optional<std::string> file_content_identity(const fs::path &path);
 
     /**
      * @brief Check whether a cache entry exists for a key.
