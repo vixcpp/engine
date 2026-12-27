@@ -1,0 +1,50 @@
+#ifndef VIX_ENGINE_NATIVE_VALIDATION_HPP
+#define VIX_ENGINE_NATIVE_VALIDATION_HPP
+#include <vix/engine/NativeProject.hpp>
+#include <filesystem>
+#include <string>
+#include <string_view>
+#include <vector>
+namespace vix::engine::native
+{
+  // Domain constraint violations, adapted to Diagnostics by the consumer.
+  enum class ProjectValidationCode
+  {
+    unsupported_format,
+    invalid_project_name,
+    invalid_target_name,
+    invalid_target_kind_semantics,
+    duplicate_target,
+    invalid_target_sources,
+    duplicate_source,
+    invalid_path,
+    invalid_cxx_standard,
+    invalid_visibility,
+    invalid_compile_definition,
+    unknown_target,
+    self_dependency,
+    target_cycle,
+    invalid_test,
+    invalid_requirement,
+  };
+  struct ProjectValidationIssue
+  {
+    ProjectValidationCode code;
+    std::string subject;
+    std::string message;
+  };
+  struct ProjectValidationResult
+  {
+    std::vector<ProjectValidationIssue> issues;
+    [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
+  };
+  [[nodiscard]] bool visibility_allowed(TargetKind kind, UsageVisibility visibility) noexcept;
+  [[nodiscard]] std::string normalize_project_relative_path(std::string_view input);
+  // Checks local target semantics and lexical paths. Source acquisition and
+  // provider-specific requirement validation belong to the frontend.
+  [[nodiscard]] ProjectValidationResult validate_native_project(const NativeProject &project);
+  [[nodiscard]] ProjectValidationResult validate_native_project_paths(
+      const NativeProject &project, const std::filesystem::path &root,
+      bool requireExistingSources = true);
+}
+#endif
