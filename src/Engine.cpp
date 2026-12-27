@@ -101,8 +101,10 @@ namespace vix::engine
     std::vector<Event> events;
     const auto emit = [&](Event event)
     {
-      std::lock_guard<std::mutex> lock(eventMutex);
-      events.push_back(event);
+      {
+        std::lock_guard<std::mutex> lock(eventMutex);
+        events.push_back(event);
+      }
       if (options.onEvent)
       {
         try

@@ -55,8 +55,10 @@ namespace vix::engine
     BuildTaskExecutor taskExecutor;
     const std::atomic<bool> *stopRequested{nullptr};
     bool forwardInterrupts{false};
-    // Optional live data-only event sink. Callbacks must return promptly and
-    // must not throw; presentation remains a caller responsibility.
+    // Optional live data-only event sink. Callbacks may run concurrently on
+    // worker threads and are never invoked under the event journal lock.
+    // They must return promptly and synchronize their own state. Exceptions
+    // are ignored; presentation remains a caller responsibility.
     std::function<void(const Event &)> onEvent;
   };
 

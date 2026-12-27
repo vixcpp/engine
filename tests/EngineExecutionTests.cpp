@@ -4,10 +4,12 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -78,6 +80,42 @@ int main(int argc, char **argv)
   assert(started == 2 && finished == 2);
   const bool artifactExists = fs::exists(artifact);
   assert(artifactExists);
+
+  // A callback may wait for another worker's event without blocking that
+  // event behind the journal lock.
+  Options concurrentEvents;
+  concurrentEvents.jobs = 2;
+  BuildTask parallelFirst = first;
+  parallelFirst.deps.clear();
+  BuildTask parallelSecond = second;
+  parallelSecond.deps.clear();
+  concurrentEvents.tasks = {parallelFirst, parallelSecond};
+  concurrentEvents.taskExecutor = [](BuildTask &task)
+  {
+    BuildTaskResult result;
+    result.taskId = task.id;
+    result.state = BuildTaskState::Done;
+    return result;
+  };
+  std::mutex callbackMutex;
+  std::condition_variable callbackCondition;
+  unsigned startedCallbacks = 0;
+  bool parallelCallbacksObserved = false;
+  concurrentEvents.onEvent = [&](const Event &event)
+  {
+    if (event.kind != EventKind::TaskStarted) return;
+    std::unique_lock<std::mutex> lock(callbackMutex);
+    ++startedCallbacks;
+    if (startedCallbacks == 1)
+      parallelCallbacksObserved = callbackCondition.wait_for(
+          lock, std::chrono::seconds(2), [&] { return startedCallbacks == 2; });
+    else
+      callbackCondition.notify_all();
+  };
+  const auto concurrentResult = engine.execute(concurrentEvents);
+  assert(concurrentResult.success());
+  assert(startedCallbacks == 2);
+  assert(parallelCallbacksObserved);
 
   BuildTask environment;
   environment.id = "environment";
