@@ -22,6 +22,15 @@ add_executable(vix_engine_model_tests
 target_link_libraries(vix_engine_model_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_model_tests COMMAND vix_engine_model_tests)
 
+add_executable(vix_engine_native_build_state_tests NativeBuildStateTests.cpp)
+target_link_libraries(vix_engine_native_build_state_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_build_state_tests COMMAND vix_engine_native_build_state_tests)
+
+add_executable(vix_engine_native_target_resolution_tests NativeTargetResolutionTests.cpp)
+target_link_libraries(vix_engine_native_target_resolution_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_target_resolution_tests
+  COMMAND vix_engine_native_target_resolution_tests)
+
 add_executable(vix_engine_compilation_policy_tests CompilationPolicyTests.cpp)
 target_link_libraries(vix_engine_compilation_policy_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_compilation_policy_tests
