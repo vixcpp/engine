@@ -7,6 +7,7 @@
 
 #include <stdexcept>
 #include <future>
+#include <array>
 #include <csignal>
 #include <iostream>
 #include <iterator>
@@ -194,8 +195,21 @@ int main(int argc, char **argv)
   bounded.parseLimits.inputBytes = 20;
   check(!d::analyze_compiler_output(compilerLog, bounded).batch.complete);
   check(d::analyze_compiler_output("").batch.findings.empty());
-  auto task = std::async(std::launch::async, [&] {
-    return d::analyze_compiler_output(compilerLog).batch.findings.size();
-  });
-  check(task.get() == 2);
+  std::promise<void> start;
+  auto ready = start.get_future().share();
+  std::array<std::future<bool>, 4> tasks;
+  for (auto &task : tasks)
+    task = std::async(std::launch::async, [&, ready] {
+      ready.wait();
+      for (unsigned iteration = 0; iteration < 32; ++iteration)
+      {
+        const auto analysis = d::analyze_compiler_output(compilerLog);
+        if (!analysis.batch.complete || analysis.batch.findings.size() != 2 ||
+            analysis.batch.findings[0].identity != "compiler.undeclared_name")
+          return false;
+      }
+      return true;
+    });
+  start.set_value();
+  for (auto &task : tasks) check(task.get());
 }
