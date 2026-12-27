@@ -38,6 +38,8 @@ int main()
   assert(!missing.success());
   assert(missing.status == ExecutionStatus::Unsupported);
   assert(!missing.diagnostics.empty());
+  if (missing.diagnostics.empty() ||
+      missing.diagnostics.front().code != "engine.invalid_plan") return 1;
 
   options.projectDir = ".";
   ExecutionResult deferred = engine.execute(options);

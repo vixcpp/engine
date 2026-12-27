@@ -1,3 +1,21 @@
+add_executable(vix_diagnostics_consumer_tests DiagnosticsConsumerTests.cpp)
+target_link_libraries(vix_diagnostics_consumer_tests PRIVATE vix::diagnostics)
+add_test(NAME vix_diagnostics_consumer_tests COMMAND vix_diagnostics_consumer_tests)
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if (Python3_Interpreter_FOUND)
+    add_test(NAME vix_diagnostics_compiler_matrix
+      COMMAND ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/DiagnosticsCompilerMatrixTest.py
+        --consumer $<TARGET_FILE:vix_diagnostics_consumer_tests>
+        --compiler ${CMAKE_CXX_COMPILER})
+  endif()
+endif()
+
+if (VIX_ENGINE_DIAGNOSTICS_ONLY)
+  return()
+endif()
+
 add_executable(vix_engine_model_tests
   EngineModelTests.cpp
 )

@@ -20,13 +20,84 @@ option(VIX_ENGINE_FETCH_JSON
   ON
 )
 
+option(VIX_ENGINE_DIAGNOSTICS_ONLY
+  "Build Diagnostics without configuring the Engine or its dependencies"
+  OFF
+)
+
 set(VIX_ENGINE_UMBRELLA_BUILD OFF)
 
 if (DEFINED VIX_UMBRELLA_BUILD AND VIX_UMBRELLA_BUILD)
   set(VIX_ENGINE_UMBRELLA_BUILD ON)
   set(VIX_ENGINE_EXPORT_SET VixTargets)
+  set(VIX_DIAGNOSTICS_EXPORT_SET VixTargets)
 else()
   set(VIX_ENGINE_EXPORT_SET vix_engineTargets)
+  set(VIX_DIAGNOSTICS_EXPORT_SET vix_diagnosticsTargets)
+endif()
+
+if (VIX_ENGINE_DIAGNOSTICS_ONLY AND VIX_ENGINE_UMBRELLA_BUILD)
+  message(FATAL_ERROR "[engine] Diagnostics-only mode is unavailable in the umbrella build.")
+endif()
+
+add_library(vix_diagnostics STATIC
+  src/diagnostics/BuildAnalysis.cpp
+  src/diagnostics/Catalog.cpp
+  src/diagnostics/ClangGccParser.cpp
+  src/diagnostics/CompilerAnalysis.cpp
+  src/diagnostics/Diagnostic.cpp
+  src/diagnostics/LinkerAnalysis.cpp
+  src/diagnostics/RuntimeAnalysis.cpp
+  src/diagnostics/SanitizerDiagnostic.cpp
+  src/diagnostics/SourceMap.cpp
+)
+add_library(vix::diagnostics ALIAS vix_diagnostics)
+target_compile_features(vix_diagnostics PUBLIC cxx_std_20)
+target_include_directories(vix_diagnostics PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+set_target_properties(vix_diagnostics PROPERTIES EXPORT_NAME diagnostics)
+
+function(vix_engine_install_diagnostics)
+  install(TARGETS vix_diagnostics
+    EXPORT ${VIX_DIAGNOSTICS_EXPORT_SET}
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  if (NOT VIX_ENGINE_UMBRELLA_BUILD)
+    configure_package_config_file(
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/vix_diagnosticsConfig.cmake.in"
+      "${CMAKE_CURRENT_BINARY_DIR}/vix_diagnosticsConfig.cmake"
+      INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/vix_diagnostics")
+    write_basic_package_version_file(
+      "${CMAKE_CURRENT_BINARY_DIR}/vix_diagnosticsConfigVersion.cmake"
+      VERSION ${PROJECT_VERSION}
+      COMPATIBILITY SameMajorVersion)
+    install(FILES
+      "${CMAKE_CURRENT_BINARY_DIR}/vix_diagnosticsConfig.cmake"
+      "${CMAKE_CURRENT_BINARY_DIR}/vix_diagnosticsConfigVersion.cmake"
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/vix_diagnostics")
+    install(EXPORT vix_diagnosticsTargets
+      FILE vix_diagnosticsTargets.cmake
+      NAMESPACE vix::
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/vix_diagnostics")
+  endif()
+endfunction()
+
+if (VIX_ENGINE_DIAGNOSTICS_ONLY)
+  vix_engine_install_diagnostics()
+  install(DIRECTORY include/vix/diagnostics/
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vix/diagnostics
+    FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h")
+  if (VIX_ENGINE_BUILD_TESTS)
+    include(CTest)
+    enable_testing()
+    add_subdirectory(tests)
+  endif()
+  message(STATUS "vix::diagnostics configured without Engine dependencies")
+  return()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -165,6 +236,7 @@ file(
   CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
 )
+list(FILTER VIX_ENGINE_SOURCES EXCLUDE REGEX "/src/diagnostics/")
 
 if (NOT VIX_ENGINE_SOURCES)
   message(
@@ -175,6 +247,7 @@ endif()
 
 add_library(vix_engine STATIC ${VIX_ENGINE_SOURCES})
 add_library(vix::engine ALIAS vix_engine)
+target_link_libraries(vix_engine PUBLIC vix_diagnostics)
 
 target_compile_features(
   vix_engine
@@ -256,6 +329,8 @@ else()
     INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
   )
 endif()
+
+vix_engine_install_diagnostics()
 
 if (NOT VIX_ENGINE_UMBRELLA_BUILD)
   install(

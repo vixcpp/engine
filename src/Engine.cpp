@@ -29,8 +29,15 @@ namespace vix::engine
       ExecutionResult result;
       result.status = ExecutionStatus::Unsupported;
       result.exitCode = 2;
-      result.diagnostics.push_back(
-          {DiagnosticSeverity::Error, "engine.invalid_plan", message, {}, 0, 0});
+      Diagnostic finding;
+      finding.severity = DiagnosticSeverity::error;
+      finding.identity = "engine.invalid_plan";
+      finding.code = "engine.invalid_plan";
+      finding.domainCode = "engine.invalid_plan";
+      finding.category = vix::diagnostics::Category::build;
+      finding.origin = "engine";
+      finding.title = message;
+      result.diagnostics.push_back(std::move(finding));
       return result;
     }
   } // namespace
