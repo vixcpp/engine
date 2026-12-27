@@ -2,11 +2,15 @@
 
 #include <cassert>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 int main()
 {
   using namespace vix::engine;
+
+  static_assert(std::is_same_v<Diagnostic, vix::diagnostics::Diagnostic>);
+  static_assert(std::is_same_v<DiagnosticSeverity, vix::diagnostics::Severity>);
 
   BuildNode node;
   assert(!node.valid());
@@ -40,6 +44,8 @@ int main()
   assert(!missing.diagnostics.empty());
   if (missing.diagnostics.empty() ||
       missing.diagnostics.front().code != "engine.invalid_plan") return 1;
+  assert(missing.diagnostics.front().identity == "engine.invalid_plan");
+  assert(missing.diagnostics.front().severity == DiagnosticSeverity::error);
 
   options.projectDir = ".";
   ExecutionResult deferred = engine.execute(options);
