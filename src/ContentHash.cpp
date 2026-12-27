@@ -1,7 +1,9 @@
 #include <vix/engine/ContentHash.hpp>
 #include <array>
+#include <fstream>
 #include <cstdint>
-#include <vector>
+#include <algorithm>
+#include <cstring>
 
 namespace vix::engine
 {
@@ -26,29 +28,18 @@ namespace vix::engine
       return (value >> amount) | (value << (32u - amount));
     }
 
-    std::array<std::uint8_t, 32> sha256_bytes(std::string_view input)
+    class Sha256State
     {
-      std::vector<std::uint8_t> message;
-      message.reserve(((input.size() + 9u + 63u) / 64u) * 64u);
-      if (!input.empty())
-      {
-        const auto *begin = reinterpret_cast<const std::uint8_t *>(input.data());
-        message.insert(message.end(), begin, begin + input.size());
-      }
-      message.push_back(0x80u);
-      while (message.size() % 64u != 56u) message.push_back(0u);
-
-      const auto bit_length = static_cast<std::uint64_t>(input.size()) * 8u;
-      for (int shift = 56; shift >= 0; shift -= 8)
-        message.push_back(static_cast<std::uint8_t>((bit_length >> static_cast<unsigned int>(shift)) & 0xffu));
-
-      auto state = initial_state;
-      for (std::size_t offset = 0; offset < message.size(); offset += 64u)
+      std::array<std::uint32_t, 8> state = initial_state;
+      std::array<std::uint8_t, 64> pending{};
+      std::size_t pendingSize{0};
+      std::uint64_t byteLength{0};
+      void compress(const std::uint8_t *message) noexcept
       {
         std::array<std::uint32_t, 64> words{};
         for (std::size_t i = 0; i < 16u; ++i)
         {
-          const auto base = offset + i * 4u;
+          const auto base = i * 4u;
           words[i] = (static_cast<std::uint32_t>(message[base]) << 24u) |
             (static_cast<std::uint32_t>(message[base + 1u]) << 16u) |
             (static_cast<std::uint32_t>(message[base + 2u]) << 8u) |
@@ -95,27 +86,65 @@ namespace vix::engine
         state[6] += g;
         state[7] += h;
       }
-
-      std::array<std::uint8_t, 32> digest{};
-      for (std::size_t i = 0; i < state.size(); ++i)
-        for (std::size_t j = 0; j < 4u; ++j)
-          digest[i * 4u + j] = static_cast<std::uint8_t>((state[i] >> static_cast<unsigned int>(24u - j * 8u)) & 0xffu);
-      return digest;
-    }
-
+    public:
+      void update(std::string_view input) noexcept
+      {
+        byteLength += static_cast<std::uint64_t>(input.size());
+        const auto *bytes = reinterpret_cast<const std::uint8_t *>(input.data());
+        std::size_t offset = 0;
+        if (pendingSize != 0 && !input.empty())
+        {
+          const auto count = std::min(pending.size() - pendingSize, input.size());
+          std::memcpy(pending.data() + pendingSize, bytes, count);
+          pendingSize += count; offset += count;
+          if (pendingSize == pending.size())
+          { compress(pending.data()); pendingSize = 0; }
+        }
+        while (input.size() - offset >= pending.size())
+        { compress(bytes + offset); offset += pending.size(); }
+        if (offset < input.size())
+        {
+          pendingSize = input.size() - offset;
+          std::memcpy(pending.data(), bytes + offset, pendingSize);
+        }
+      }
+      std::string finish()
+      {
+        pending[pendingSize++] = 0x80u;
+        std::fill(pending.begin() + static_cast<std::ptrdiff_t>(pendingSize), pending.end(), 0);
+        if (pendingSize > 56)
+        { compress(pending.data()); pending.fill(0); }
+        const auto bitLength = byteLength * 8u;
+        for (std::size_t i = 0; i < 8; ++i)
+          pending[63u - i] = static_cast<std::uint8_t>((bitLength >> (i * 8u)) & 0xffu);
+        compress(pending.data());
+        constexpr char hex[] = "0123456789abcdef";
+        std::string output;
+        output.reserve(64);
+        for (const auto word : state)
+          for (int shift = 28; shift >= 0; shift -= 4)
+            output.push_back(hex[(word >> static_cast<unsigned int>(shift)) & 0xfu]);
+        return output;
+      }
+    };
   }
   std::string sha256_hex(std::string_view bytes)
   {
-    constexpr char hex[] = "0123456789abcdef";
-    const auto digest = sha256_bytes(bytes);
-    std::string output;
-    output.reserve(64u);
-    for (const auto byte : digest)
-    {
-      output.push_back(hex[byte >> 4u]);
-      output.push_back(hex[byte & 0x0fu]);
-    }
-    return output;
+    Sha256State state;
+    state.update(bytes);
+    return state.finish();
   }
-
+  std::optional<std::string> sha256_file(const std::filesystem::path &path)
+  {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error) || error) return std::nullopt;
+    std::ifstream input(path, std::ios::binary);
+    if (!input) return std::nullopt;
+    Sha256State state;
+    std::array<char, 65536> buffer{};
+    while (input.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || input.gcount())
+      state.update(std::string_view{buffer.data(), static_cast<std::size_t>(input.gcount())});
+    if (input.bad() || !input.eof()) return std::nullopt;
+    return state.finish();
+  }
 }

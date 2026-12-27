@@ -96,6 +96,8 @@ int main(int argc, char **argv)
   check(linker.findings[1].code == "L2001");
   check(d::analyze_build_output("unknown backend failure", true).findings[0].code == "B0000");
   check(d::analyze_build_output("unknown backend output", false).findings.empty());
+  const auto incompleteUnknown = d::analyze_build_output(std::string(1024 * 1024 + 1, 'x'), false);
+  check(incompleteUnknown.findings.empty() && !incompleteUnknown.complete);
   const auto combined = d::analyze_build_output(
     "main.cpp:1:1: warning: unused variable 'x' [-Wunused-variable]\n"
     "ld: error: undefined reference to 'missing'\n", true);

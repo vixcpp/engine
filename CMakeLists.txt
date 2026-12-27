@@ -100,6 +100,17 @@ if (VIX_ENGINE_DIAGNOSTICS_ONLY)
   return()
 endif()
 
+# Engine's native executable selection uses the portable environment foundation.
+if (NOT TARGET vix::env)
+  if (VIX_ENGINE_UMBRELLA_BUILD)
+    message(FATAL_ERROR "[engine] Umbrella build requires vix::env before engine.")
+  elseif (EXISTS "${CMAKE_CURRENT_LIST_DIR}/../env/CMakeLists.txt")
+    add_subdirectory("${CMAKE_CURRENT_LIST_DIR}/../env" "vix-env")
+  else()
+    find_package(vix_env CONFIG REQUIRED)
+  endif()
+endif()
+
 # ---------------------------------------------------------------------------
 # JSON dependency resolution
 # ---------------------------------------------------------------------------
@@ -247,6 +258,7 @@ endif()
 
 add_library(vix_engine STATIC ${VIX_ENGINE_SOURCES})
 add_library(vix::engine ALIAS vix_engine)
+target_link_libraries(vix_engine PRIVATE vix::env)
 target_link_libraries(vix_engine PUBLIC vix_diagnostics)
 
 target_compile_features(

@@ -1,6 +1,7 @@
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <algorithm>
 #include <cassert>
+namespace n = vix::engine::native;
 
 int main()
 {
@@ -37,4 +38,13 @@ int main()
   result = resolve_targets(chain, "9999");
   assert(result.valid() && result.dependencyOrder.size() == chain.size());
   assert(result.dependencyOrder.front() == "0");
+  n::NativeTarget requirement;
+  requirement.name = "interface-only";
+  requirement.kind = n::TargetKind::interface_library;
+  assert(n::resolve_target_closure({requirement}, {"interface-only"}).valid());
+  assert(!n::resolve_targets({requirement}).valid());
+  assert(n::resolve_target_closure({requirement}, {}).valid());
+  requirement.uses.push_back({n::UsageVisibility::interface_, "absent"});
+  const auto incomplete = n::resolve_target_closure({requirement}, {"interface-only"});
+  assert(!incomplete.valid() && incomplete.issues.front().find("dependency is missing: absent") != std::string::npos);
 }

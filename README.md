@@ -23,7 +23,9 @@ The repository provides two independently linkable libraries:
 - the `vix::diagnostics` CMake target for analyzing existing compiler,
   linker, build, and runtime evidence without executing a process;
 - the `<vix/engine.hpp>` umbrella header;
-- minimal public execution boundary types;
+- native manifest loading, project constraints, target resolution and build contexts;
+- native planning, scheduling, object caching and transactional artifact publication;
+- public execution and local project construction requests;
 - build node and build task models;
 - `compile_commands.json` parsing;
 - GCC/Clang dependency-file parsing.
@@ -80,4 +82,71 @@ ctest --test-dir build-ninja --output-on-failure
 ```
 
 When built inside the main Vix repository, the umbrella build provides
-`vix::json` before adding `vix::engine`.
+`vix::json` and `vix::env` before adding `vix::engine`.
+Standalone Engine builds require the Env foundation (and its Error and Path
+dependencies), plus JSON and Diagnostics. Diagnostics-only builds do not
+configure these Engine dependencies.
+
+## Native Local Builds
+
+An Engine consumer can load and build a local `vix.toml` directly:
+
+```cpp
+#include <vix/engine/Engine.hpp>
+
+int main()
+{
+    vix::engine::NativeBuildRequest request;
+    request.projectRoot = ".";
+    request.profile = "release";
+    const auto result = vix::engine::Engine{}.build(request);
+    return result.success() ? 0 : result.execution.exitCode;
+}
+```
+
+Link the application to `vix::engine`. This API requires neither a CLI binary
+nor a Registry connection. The current native backend supports C++20 and
+C++23 projects with GCC or Clang targeting the Linux host. Other native
+platforms are rejected explicitly; portable process and Diagnostics interfaces
+retain their own platform contracts.
+
+The Engine reads the manifest, validates local targets, resolves their closure,
+selects a compatible build context and executes a single shared task engine.
+An unchanged build succeeds with zero tasks. The result owns its project,
+plan, artifacts, execution diagnostics, events and task results. Compiler
+warnings remain available on successful compilations. `diagnosticsComplete`
+signals whether bounded analysis retained all findings. Source,
+dependency, link-input and successful-publication evidence remain necessary
+for cache reuse. Manifest and supplied configuration identities are checked
+again before publication.
+
+A dependency provider may supply `resolvedTargets`, the exact root manifest
+SHA-256 in `resolvedManifestIdentity`, and additional `configurationInputs`.
+SDK usage requirements are supplied as resolved local data. These interfaces
+do not authenticate sources: providers must perform their mandatory integrity,
+lock, provenance and revocation checks before constructing the request. Engine
+validates native constraints without acquiring or resolving packages itself.
+Unresolved package declarations fail rather than selecting system libraries.
+
+`stopRequested` is borrowed until the call returns. Signal forwarding is
+explicitly opt-in and has single-owner process scope. `onEvent` callbacks run
+serially after the native transaction and signal ownership have ended, so
+reentrant builds are permitted. They receive borrowed event references;
+exceptions are ignored. Frontends needing live events can use the lower-level
+`execute_native_plan` interface while managing `NativeBuildLock` themselves.
+The process environment must remain stable throughout a build operation.
+Compiler selections are resolved from the invocation directory and bound to
+that selected absolute executable before tasks run in the project directory.
+The existing `execution.tasksRun` counter counts successful scheduled tasks;
+`taskResults` carries failure and process-start facts, and `plan.cachedObjects`
+identifies compile-cache hits.
+
+`CXXFLAGS` and `CPPFLAGS` are rejected when nonempty because their effects are
+not yet represented by the native manifest contract. Supported explicit linker
+options and archiver selection retain their existing environment semantics.
+
+Native manifest loading accepts at most 16 MiB per request. Ordered link
+dependency expansion is bounded to 65,536 visits per target; reaching that
+budget fails planning instead of producing a partial command. Native graph
+traversal does not depend on the C++ call stack. Public, private and interface
+requirements retain distinct compilation and linkage scopes.

@@ -3,6 +3,7 @@
 include(CMakeFindDependencyMacro)
 
 find_dependency(vix_diagnostics CONFIG)
+find_dependency(vix_env CONFIG)
 
 @VIX_ENGINE_FIND_JSON_DEPENDENCY@
 

@@ -1,0 +1,121 @@
+/** @file NativeBuildPlanner.hpp */
+#ifndef VIX_ENGINE_NATIVE_BUILD_PLANNER_HPP
+#define VIX_ENGINE_NATIVE_BUILD_PLANNER_HPP
+
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeBuildGraph.hpp>
+#include <vix/engine/NativeUsage.hpp>
+#include <vix/engine/BuildTask.hpp>
+#include <vix/engine/Process.hpp>
+#include <vix/engine/ExecutionResult.hpp>
+#include <vix/engine/SanitizerMode.hpp>
+
+namespace vix::engine::native
+{
+  struct NativeConfigurationInput
+  {
+    std::filesystem::path path;
+    std::string sha256;
+    bool expectAbsent{false};
+  };
+
+  struct NativePlannedArtifact
+  {
+    std::string target;
+    TargetKind kind{TargetKind::executable};
+    std::filesystem::path path;
+  };
+
+  struct NativeBuildPlan
+  {
+    struct Publication
+    {
+      struct LinkInput
+      {
+        std::filesystem::path actualPath;
+        std::filesystem::path stablePath;
+        std::string contentIdentityAtPlan;
+      };
+      struct DependencySnapshot
+      {
+        std::filesystem::path path;
+        std::string contentHash;
+        std::filesystem::file_time_type modified{};
+      };
+      std::string taskId;
+      std::filesystem::path temporaryPath;
+      std::filesystem::path finalPath;
+      std::filesystem::path temporaryDependencyFile;
+      std::filesystem::path finalDependencyFile;
+      std::filesystem::path source;
+      std::string sourceInputHashAtPlan;
+      std::filesystem::file_time_type sourceModifiedAtPlan{};
+      std::filesystem::file_time_type dependencyObservationTime{};
+      std::vector<DependencySnapshot> dependenciesAtPlan;
+      std::vector<std::filesystem::path> includeSearchRootsAtPlan;
+      std::vector<std::filesystem::path> includeDirectoriesAtPlan;
+      std::string includeDirectoryIdentityAtPlan;
+      std::string commandHash;
+      std::string buildFingerprint;
+      std::vector<LinkInput> linkInputs;
+      bool compileObject{false};
+    };
+    std::filesystem::path projectRoot;
+    std::filesystem::path buildRoot;
+    std::string compiler;
+    std::string compilerIdentity;
+    std::string configurationIdentity;
+    std::string requestedTarget;
+    std::optional<NativeSdkUsage> sdkUsage;
+    std::vector<vix::engine::BuildTask> tasks;
+    std::vector<NativePlannedArtifact> artifacts;
+    std::vector<Publication> publications;
+    std::vector<NativeConfigurationInput> configurationInputs;
+    std::vector<std::string> cachedObjects;
+    std::vector<std::string> issues;
+    [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
+  };
+
+  [[nodiscard]] bool native_plan_configuration_matches(
+      const NativeBuildPlan &plan, std::string &diagnostic);
+
+  [[nodiscard]] std::string native_compiler_environment_identity(std::string_view compiler,
+      const process::ObservationOptions *observation = nullptr,
+      const std::filesystem::path &workingDirectory = {});
+
+  // Plans validated package-free native manifest targets into Engine tasks.
+  [[nodiscard]] NativeBuildPlan plan_native_project(
+      const NativeProject &project, const std::filesystem::path &projectRoot,
+      const std::filesystem::path &buildRoot, std::string compiler,
+      std::string compilerIdentity, std::string_view profile,
+      vix::engine::SanitizerMode diagnostics,
+      const std::optional<std::string> &target = std::nullopt,
+      const std::filesystem::path &sdkPrefix = {},
+      std::string compilerLibstdcxxAbi = {},
+      const std::optional<NativeSdkUsage> &usage = std::nullopt,
+      const process::ObservationOptions *observation = nullptr);
+
+  [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
+      const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
+      const std::filesystem::path &projectRoot,
+      const std::filesystem::path &buildRoot, std::string compiler,
+      std::string compilerIdentity, std::string_view profile,
+      vix::engine::SanitizerMode diagnostics,
+      const std::optional<std::string> &target = std::nullopt,
+      const std::filesystem::path &sdkPrefix = {},
+      std::string compilerLibstdcxxAbi = {},
+      const std::optional<NativeSdkUsage> &usage = std::nullopt,
+      const process::ObservationOptions *observation = nullptr);
+
+  [[nodiscard]] bool
+  publish_native_plan_outputs(const NativeBuildPlan &plan,
+                              const vix::engine::ExecutionResult &result,
+                              std::string &diagnostic);
+} // namespace vix::engine::native
+
+#endif

@@ -27,6 +27,8 @@ namespace vix::engine::native
     invalid_test,
     invalid_requirement,
   };
+  [[nodiscard]] std::string_view to_string(ProjectValidationCode code) noexcept;
+
   struct ProjectValidationIssue
   {
     ProjectValidationCode code;

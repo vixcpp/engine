@@ -17,6 +17,12 @@ namespace vix::engine::native
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 
+  // Structural closure accepts interface-only graphs and explicit roots.
+  // An empty root list is a valid empty closure, not a build selection.
+  [[nodiscard]] TargetSelection resolve_target_closure(
+      const std::vector<NativeTarget> &targets,
+      const std::vector<std::string> &roots);
+
   // Input edges must already name local or provider-resolved target identities.
   // This function performs no package acquisition and certifies no provenance.
   [[nodiscard]] TargetSelection resolve_targets(

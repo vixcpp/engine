@@ -2,16 +2,56 @@
 #include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/Process.hpp>
+#include <vix/diagnostics/BuildAnalysis.hpp>
+#include <iterator>
 
 #include <functional>
 #include <exception>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 
 namespace vix::engine
 {
   namespace
   {
+    void analyze_task_evidence(ExecutionResult &result, const Options &options)
+    {
+      vix::diagnostics::DiagnosticBatch batch;
+      std::unordered_map<std::string_view, BuildTaskKind> kinds;
+      bool indexed = false;
+      for (const auto &completed : result.taskResults)
+      {
+        if (completed.output.empty() && completed.state != BuildTaskState::Failed) continue;
+        if (batch.findings.size() >= vix::diagnostics::DiagnosticLimits{}.findings)
+        { batch.complete = false; break; }
+        if (!indexed)
+        {
+          kinds.reserve(options.tasks.size());
+          for (const auto &task : options.tasks) kinds.emplace(task.id, task.kind);
+          indexed = true;
+        }
+        const auto task = kinds.find(completed.taskId);
+        if (task == kinds.end() || (task->second != BuildTaskKind::Compile &&
+            task->second != BuildTaskKind::Link && task->second != BuildTaskKind::Archive)) continue;
+        auto findings = vix::diagnostics::analyze_build_output(completed.output,
+            completed.state == BuildTaskState::Failed);
+        batch.complete = batch.complete && findings.complete && completed.evidenceComplete && completed.captureComplete;
+        for (auto &finding : findings.findings)
+        {
+          for (auto &reference : finding.evidence)
+          {
+            reference.source = completed.taskId + ":output";
+            reference.complete = reference.complete && completed.evidenceComplete && completed.captureComplete;
+          }
+          if (!batch.add(std::move(finding))) break;
+        }
+      }
+      result.diagnosticsComplete = result.diagnosticsComplete && batch.complete;
+      result.diagnostics.insert(result.diagnostics.end(),
+          std::make_move_iterator(batch.findings.begin()), std::make_move_iterator(batch.findings.end()));
+    }
+
     struct StopContext
     {
       const std::atomic<bool> *external;
@@ -43,6 +83,10 @@ namespace vix::engine
   } // namespace
 
   ExecutionResult Engine::execute(const Options &options) const
+  { return execute_impl(options, nullptr); }
+
+  ExecutionResult Engine::execute_impl(const Options &options,
+      const process::detail::SignalScope *inheritedSignals) const
   {
     if (options.tasks.empty())
       return invalid_plan("a resolved task plan is required");
@@ -81,7 +125,9 @@ namespace vix::engine
     }
 
     ExecutionResult result;
-    process::detail::SignalScope signals(options.forwardInterrupts);
+    std::optional<process::detail::SignalScope> ownedSignals;
+    if (!inheritedSignals) ownedSignals.emplace(options.forwardInterrupts);
+    const auto &signals = inheritedSignals ? *inheritedSignals : *ownedSignals;
     if (!signals.valid())
       return invalid_plan("process interruption ownership is unavailable");
     StopContext stop{options.stopRequested, &signals};
@@ -234,6 +280,7 @@ namespace vix::engine
       if (task.state == BuildTaskState::Failed && result.exitCode == 1)
         result.exitCode = task.exitCode == 0 ? 1 : task.exitCode;
     }
+    analyze_task_evidence(result, options);
     return result;
   }
 } // namespace vix::engine

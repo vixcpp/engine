@@ -4,12 +4,60 @@
 #include <vix/engine/SanitizerMode.hpp>
 
 #include <array>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace vix::engine
 {
+  enum class SanitizerOptionIssue { empty, unsupported, conflict, invalid_mode };
+
+  [[nodiscard]] inline std::optional<SanitizerOptionIssue> validate_gnu_sanitizer_options(
+      SanitizerMode mode, const std::vector<std::string> &options)
+  {
+    if (mode != SanitizerMode::None && mode != SanitizerMode::Address &&
+        mode != SanitizerMode::Undefined && mode != SanitizerMode::Thread &&
+        mode != SanitizerMode::AddressUndefined) return SanitizerOptionIssue::invalid_mode;
+    const bool address = mode == SanitizerMode::Address || mode == SanitizerMode::AddressUndefined;
+    const bool undefined = mode == SanitizerMode::Undefined || mode == SanitizerMode::AddressUndefined;
+    const bool thread = mode == SanitizerMode::Thread;
+    for (const auto &option : options)
+    {
+      const bool enable = option.rfind("-fsanitize=", 0) == 0;
+      const bool disable = option.rfind("-fno-sanitize=", 0) == 0;
+      if (!enable && !disable) continue;
+      std::string_view names{option};
+      names.remove_prefix(enable ? sizeof("-fsanitize=") - 1 : sizeof("-fno-sanitize=") - 1);
+      if (names.empty()) return SanitizerOptionIssue::empty;
+      while (!names.empty())
+      {
+        const auto comma = names.find(',');
+        const auto name = names.substr(0, comma);
+        const bool selected = name == "address" ? address : name == "undefined" ? undefined
+            : name == "thread" ? thread : false;
+        if (name != "address" && name != "undefined" && name != "thread")
+          return SanitizerOptionIssue::unsupported;
+        if ((enable && !selected) || (disable && selected)) return SanitizerOptionIssue::conflict;
+        if (comma == std::string_view::npos) break;
+        names.remove_prefix(comma + 1);
+      }
+    }
+    return std::nullopt;
+  }
+
+  [[nodiscard]] inline std::string_view sanitizer_option_issue_message(SanitizerOptionIssue issue) noexcept
+  {
+    switch (issue)
+    {
+    case SanitizerOptionIssue::empty: return "raw sanitizer option is empty";
+    case SanitizerOptionIssue::unsupported: return "raw sanitizer option is not supported by the diagnostic policy";
+    case SanitizerOptionIssue::conflict: return "raw sanitizer option conflicts with the effective diagnostic mode";
+    case SanitizerOptionIssue::invalid_mode: return "unsupported diagnostic mode";
+    }
+    return "unsupported diagnostic mode";
+  }
+
   struct CompilationPolicy
   {
     std::vector<std::string> compileOptions;

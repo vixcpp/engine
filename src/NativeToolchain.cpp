@@ -1,0 +1,251 @@
+#include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/ExecutableLookup.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <vix/engine/Process.hpp>
+#include <vix/env/GetOr.hpp>
+#include <nlohmann/json.hpp>
+#include <fstream>
+#include <iterator>
+#if defined(__linux__)
+#include <features.h>
+#endif
+namespace vix::engine::native
+{
+  namespace fs = std::filesystem;
+  namespace
+  {
+    bool write_text(const fs::path &path, const std::string &text)
+    {
+      std::error_code error;
+      fs::create_directories(path.parent_path(), error);
+      if (error)
+        return false;
+      std::ofstream output(path, std::ios::binary | std::ios::trunc);
+      if (!output)
+        return false;
+      output.write(text.data(), static_cast<std::streamsize>(text.size()));
+      output.flush();
+      return output.good();
+    }
+
+    bool write_text_if_changed(const fs::path &path, const std::string &text, bool &changed)
+    {
+      std::ifstream existing(path, std::ios::binary);
+      if (existing)
+      {
+        const std::string old{std::istreambuf_iterator<char>{existing}, std::istreambuf_iterator<char>{}};
+        if (old == text)
+        {
+          changed = false;
+          return true;
+        }
+      }
+      changed = true;
+      return write_text(path, text);
+    }
+
+  }
+    std::string native_platform_identity()
+    {
+#if defined(__x86_64__) || defined(_M_X64)
+      constexpr std::string_view arch{"x86_64"};
+#elif defined(__aarch64__) || defined(_M_ARM64)
+      constexpr std::string_view arch{"aarch64"};
+#elif defined(__i386__) || defined(_M_IX86)
+      constexpr std::string_view arch{"i686"};
+#else
+      constexpr std::string_view arch{"unknown"};
+#endif
+#if defined(_WIN32)
+#if defined(_MSC_VER)
+      return std::string{arch} + "-windows-msvc";
+#elif defined(__MINGW32__)
+      return std::string{arch} + "-windows-gnu";
+#else
+      return std::string{arch} + "-windows-unknown";
+#endif
+#elif defined(__APPLE__)
+      return std::string{arch} + "-macos";
+#elif defined(__linux__)
+#if defined(__GLIBC__)
+      return std::string{arch} + "-linux-gnu";
+#else
+      return std::string{arch} + "-linux-unknown";
+#endif
+#else
+      return std::string{arch} + "-unknown";
+#endif
+    }
+
+#ifndef _WIN32
+    static std::string first_token_after(std::string_view text, std::string_view marker)
+    {
+      const auto position = text.find(marker);
+      if (position == std::string_view::npos) return {};
+      auto begin = position + marker.size();
+      while (begin < text.size() && (text[begin] == ' ' || text[begin] == '\t')) ++begin;
+      auto end = begin;
+      while (end < text.size() && text[end] != ' ' && text[end] != '\t' &&
+             text[end] != '\r' && text[end] != '\n' && text[end] != ')') ++end;
+      return std::string{text.substr(begin, end - begin)};
+    }
+
+#endif
+
+    NativeToolchainIdentity native_toolchain_identity(const fs::path &projectRoot,
+        std::string_view selectedCompiler, const process::ObservationOptions *observation)
+    {
+#ifdef _WIN32
+      (void)observation;
+#endif
+      const std::string configured = selectedCompiler.empty()
+          ? vix::env::get_or("CXX") : std::string{selectedCompiler};
+#ifdef _WIN32
+      const std::string command = configured.empty() ? "cl" : configured;
+#else
+      const std::string command = configured.empty() ? "c++" : configured;
+#endif
+      std::error_code ec;
+      NativeToolchainIdentity identity;
+      if (const auto resolved = vix::engine::resolve_executable_on_path(fs::path{command}))
+        identity.compilerPath = resolved->string();
+      if (identity.compilerPath.empty())
+        identity.compilerPath = "unresolved-sha256:" + sha256_hex(command);
+
+      bool scriptCompiler = false;
+      if (!identity.compilerPath.starts_with("unresolved-sha256:"))
+      {
+        const fs::path executable{identity.compilerPath};
+        std::ifstream compilerInput(executable, std::ios::binary);
+        char magic[2]{};
+        if (compilerInput.read(magic, sizeof(magic)))
+          scriptCompiler = magic[0] == '#' && magic[1] == '!';
+        ec.clear();
+        const auto size = fs::file_size(executable, ec);
+        if (!ec)
+        {
+          const auto modified = fs::last_write_time(executable, ec);
+          if (!ec)
+          {
+            identity.executableSize = size;
+            identity.executableMtimeTicks = static_cast<std::int64_t>(modified.time_since_epoch().count());
+            identity.executableStatAvailable = true;
+          }
+        }
+      }
+
+      const fs::path identityCache = native_toolchain_identity_cache_path(projectRoot);
+      // A script may select its real compiler or flags from the environment
+      // without changing its own file. Reprobe it before using SDK ABI data.
+      if (identity.executableStatAvailable && !scriptCompiler)
+      {
+        std::error_code cacheError;
+        if (fs::is_regular_file(identityCache, cacheError) && !cacheError)
+        {
+          std::ifstream input(identityCache, std::ios::binary);
+          try
+          {
+            const auto cached = nlohmann::json::parse(input, nullptr, false, true);
+            if (cached.is_object() && !cached.is_discarded() &&
+                cached.value("schema", std::string{}) == "native-toolchain-identity-v2" &&
+                cached.value("compiler_path", std::string{}) == identity.compilerPath &&
+                cached.value("executable_size", std::uintmax_t{}) == identity.executableSize &&
+                cached.value("executable_mtime_ticks", std::int64_t{}) == identity.executableMtimeTicks &&
+                cached.contains("compiler_family") && cached.at("compiler_family").is_string() &&
+                cached.contains("compiler_version") && cached.at("compiler_version").is_string() &&
+                cached.contains("compiler_target") && cached.at("compiler_target").is_string() &&
+                cached.contains("cxx_standard_library") && cached.at("cxx_standard_library").is_string() &&
+                cached.contains("libstdcxx_abi") && cached.at("libstdcxx_abi").is_string())
+            {
+              identity.compilerFamily = cached.at("compiler_family").get<std::string>();
+              identity.compilerVersion = cached.at("compiler_version").get<std::string>();
+              identity.compilerTarget = cached.at("compiler_target").get<std::string>();
+              identity.cxxStandardLibrary = cached.at("cxx_standard_library").get<std::string>();
+              identity.libstdcxxAbi = cached.at("libstdcxx_abi").get<std::string>();
+            }
+          }
+          catch (const nlohmann::json::exception &) {}
+        }
+      }
+
+#ifndef _WIN32
+      if (identity.compilerFamily.empty() &&
+          !identity.compilerPath.starts_with("unresolved-sha256:"))
+      {
+        // One verbose preprocessing probe supplies compiler and standard-library
+        // identity, including flags inserted by a fixed compiler wrapper.
+        vix::engine::process::Command probe;
+        probe.argv = {identity.compilerPath, "-v", "-dM", "-include", "string",
+                      "-E", "-x", "c++", "/dev/null"};
+        probe.environment.emplace_back("LC_ALL", "C");
+        process::Result result;
+        if (observation)
+        {
+          const auto observed = process::observe(probe, *observation);
+          result.started = observed.started && observed.evidenceComplete && observed.captureComplete && !observed.interrupted;
+          result.exitCode = observed.exitCode;
+          result.output = observed.stdoutEvidence + observed.stderrEvidence;
+        }
+        else result = process::execute(probe);
+        if (result.success())
+        {
+          const std::string_view output{result.output};
+          if (output.find("clang version ") != std::string_view::npos)
+          {
+            identity.compilerFamily = "clang";
+            identity.compilerVersion = first_token_after(output, "clang version ");
+          }
+          else if (output.find("gcc version ") != std::string_view::npos ||
+                   output.find("g++ version ") != std::string_view::npos)
+          {
+            identity.compilerFamily = "gcc";
+            const auto marker = output.find("gcc version ") != std::string_view::npos
+                                  ? std::string_view{"gcc version "}
+                                  : std::string_view{"g++ version "};
+            identity.compilerVersion = first_token_after(output, marker);
+          }
+          const auto targetMarker = output.find("Target: ");
+          if (targetMarker != std::string_view::npos)
+            identity.compilerTarget = first_token_after(output, "Target: ");
+          if (output.find("#define __GLIBCXX__ ") != std::string_view::npos)
+          {
+            identity.cxxStandardLibrary = "libstdc++";
+            identity.libstdcxxAbi =
+                first_token_after(output, "#define _GLIBCXX_USE_CXX11_ABI ");
+          }
+          else if (output.find("#define _LIBCPP_VERSION ") != std::string_view::npos)
+            identity.cxxStandardLibrary = "libc++";
+        }
+      }
+#endif
+      if (identity.compilerFamily.empty()) identity.compilerFamily = "unknown";
+      if (identity.compilerVersion.empty()) identity.compilerVersion = "unknown";
+      if (identity.compilerTarget.empty()) identity.compilerTarget = "unknown";
+      if (identity.cxxStandardLibrary.empty()) identity.cxxStandardLibrary = "unknown";
+      if (identity.libstdcxxAbi != "0" && identity.libstdcxxAbi != "1")
+        identity.libstdcxxAbi = "unknown";
+      if (identity.executableStatAvailable && identity.compilerFamily != "unknown" &&
+          identity.compilerTarget != "unknown")
+      {
+        try
+        {
+          nlohmann::json cached{
+            {"schema", "native-toolchain-identity-v2"},
+            {"compiler_path", identity.compilerPath},
+            {"executable_size", identity.executableSize},
+            {"executable_mtime_ticks", identity.executableMtimeTicks},
+            {"compiler_family", identity.compilerFamily},
+            {"compiler_version", identity.compilerVersion},
+            {"compiler_target", identity.compilerTarget},
+            {"cxx_standard_library", identity.cxxStandardLibrary},
+            {"libstdcxx_abi", identity.libstdcxxAbi}};
+          bool changed = false;
+          (void)write_text_if_changed(
+              native_toolchain_identity_cache_path(projectRoot), cached.dump(2) + "\n", changed);
+        }
+        catch (const nlohmann::json::exception &) {}
+      }
+      return identity;
+    }
+
+}

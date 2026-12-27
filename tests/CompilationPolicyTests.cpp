@@ -39,4 +39,11 @@ int main()
   assert(contains(thread.compileOptions, "-O1"));
   assert(!contains(thread.compileOptions, "-O0"));
   assert(contains(thread.linkOptions, "-fsanitize=thread"));
+  assert(!validate_gnu_sanitizer_options(SanitizerMode::AddressUndefined, {"-fsanitize=address,undefined"}));
+  assert(validate_gnu_sanitizer_options(SanitizerMode::Address, {"-fsanitize=thread"}) == SanitizerOptionIssue::conflict);
+  assert(validate_gnu_sanitizer_options(SanitizerMode::None, {"-fsanitize=address"}) == SanitizerOptionIssue::conflict);
+  assert(validate_gnu_sanitizer_options(SanitizerMode::Undefined, {"-fno-sanitize=undefined"}) == SanitizerOptionIssue::conflict);
+  assert(validate_gnu_sanitizer_options(SanitizerMode::None, {"-fsanitize="}) == SanitizerOptionIssue::empty);
+  assert(validate_gnu_sanitizer_options(SanitizerMode::None, {"-fsanitize=leak"}) == SanitizerOptionIssue::unsupported);
+  assert(validate_gnu_sanitizer_options(static_cast<SanitizerMode>(999), {}) == SanitizerOptionIssue::invalid_mode);
 }

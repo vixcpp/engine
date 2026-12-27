@@ -22,6 +22,19 @@ add_executable(vix_engine_model_tests
 target_link_libraries(vix_engine_model_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_model_tests COMMAND vix_engine_model_tests)
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_executable(vix_engine_native_build_api_tests NativeBuildApiTests.cpp)
+  target_compile_definitions(vix_engine_native_build_api_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_link_libraries(vix_engine_native_build_api_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_build_api_tests COMMAND vix_engine_native_build_api_tests)
+  add_executable(vix_engine_native_usage_propagation_tests NativeUsagePropagationTests.cpp)
+  target_compile_definitions(vix_engine_native_usage_propagation_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_link_libraries(vix_engine_native_usage_propagation_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_usage_propagation_tests COMMAND vix_engine_native_usage_propagation_tests)
+endif()
+
 add_executable(vix_engine_native_manifest_tests NativeManifestTests.cpp)
 target_link_libraries(vix_engine_native_manifest_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_native_manifest_tests COMMAND vix_engine_native_manifest_tests)

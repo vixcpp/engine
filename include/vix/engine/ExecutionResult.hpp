@@ -40,6 +40,7 @@ namespace vix::engine
     std::vector<Diagnostic> diagnostics;
     std::vector<Event> events;
     std::vector<BuildTaskResult> taskResults;
+    bool diagnosticsComplete{true};
 
     bool success() const { return status == ExecutionStatus::Succeeded && exitCode == 0; }
   };

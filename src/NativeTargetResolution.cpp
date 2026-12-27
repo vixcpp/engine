@@ -5,9 +5,8 @@
 
 namespace vix::engine::native
 {
-  TargetSelection resolve_targets(const std::vector<NativeTarget> &targets,
-      const std::optional<std::string> &requested,
-      const std::set<std::string> &defaultTargets)
+  TargetSelection resolve_target_closure(const std::vector<NativeTarget> &targets,
+      const std::vector<std::string> &roots)
   {
     TargetSelection result;
     std::map<std::string, const NativeTarget *> byName;
@@ -16,13 +15,7 @@ namespace vix::engine::native
         result.issues.push_back("duplicate native target identity: " + target.name);
     if (!result.valid()) return result;
 
-    std::vector<std::string> pending;
-    if (requested) pending.push_back(*requested);
-    else
-      for (const auto &target : targets)
-        if (target.kind != TargetKind::interface_library &&
-            (defaultTargets.empty() || defaultTargets.contains(target.name)))
-          pending.push_back(target.name);
+    auto pending = roots;
     while (!pending.empty())
     {
       auto name = std::move(pending.back());
@@ -36,8 +29,6 @@ namespace vix::engine::native
       }
       for (const auto &use : found->second->uses) pending.push_back(use.target);
     }
-    if (result.selected.empty())
-      result.issues.emplace_back("native project has no buildable targets");
     if (!result.valid()) return result;
 
     std::map<std::string, std::set<std::string>> consumers;
@@ -63,4 +54,21 @@ namespace vix::engine::native
       result.issues.emplace_back("native target dependency graph is cyclic");
     return result;
   }
+  TargetSelection resolve_targets(const std::vector<NativeTarget> &targets,
+      const std::optional<std::string> &requested,
+      const std::set<std::string> &defaultTargets)
+  {
+    std::vector<std::string> roots;
+    if (requested) roots.push_back(*requested);
+    else
+      for (const auto &target : targets)
+        if (target.kind != TargetKind::interface_library &&
+            (defaultTargets.empty() || defaultTargets.contains(target.name)))
+          roots.push_back(target.name);
+    auto result = resolve_target_closure(targets, roots);
+    if (result.valid() && result.selected.empty())
+      result.issues.emplace_back("native project has no buildable targets");
+    return result;
+  }
+
 }

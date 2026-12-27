@@ -8,20 +8,30 @@
 
 #include <vix/engine/ExecutionResult.hpp>
 #include <vix/engine/Options.hpp>
+#include <vix/engine/NativeBuild.hpp>
+namespace vix::engine::process::detail { class SignalScope; }
 
 namespace vix::engine
 {
   /**
-   * @brief Reusable execution engine entry point.
+   * @brief Native project construction and resolved task execution.
    *
-   * The first extraction phase exposes the boundary without taking over the
-   * existing CLI build flow. Later phases can connect planning and execution
-   * behind this stable class.
+   * Frontends provide verified local dependencies and presentation policy.
+   * The Engine owns planning, execution, cache evidence and publication.
    */
   class Engine
   {
   public:
     ExecutionResult execute(const Options &options) const;
+    [[nodiscard]] NativeBuildResult build(const NativeBuildRequest &request) const;
+    // Low-level orchestration for frontends already holding NativeBuildLock.
+    // Uses exactly plan.tasks, validates configuration, executes and publishes.
+    [[nodiscard]] NativePlanExecution execute_native_plan(
+        const native::NativeBuildPlan &plan, const Options &options) const;
+  private:
+    ExecutionResult execute_impl(const Options &, const process::detail::SignalScope *) const;
+    NativePlanExecution execute_native_plan_impl(const native::NativeBuildPlan &,
+        const Options &, const process::detail::SignalScope *) const;
   };
 
 } // namespace vix::engine

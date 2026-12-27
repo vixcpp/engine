@@ -137,6 +137,30 @@ namespace vix::engine::native
     return result;
   }
 
+  std::string_view to_string(ProjectValidationCode code) noexcept
+  {
+    switch (code)
+    {
+    case ProjectValidationCode::unsupported_format: return "unsupported_format";
+    case ProjectValidationCode::invalid_project_name: return "invalid_project_name";
+    case ProjectValidationCode::invalid_target_name: return "invalid_target_name";
+    case ProjectValidationCode::invalid_target_kind_semantics: return "invalid_target_kind_semantics";
+    case ProjectValidationCode::duplicate_target: return "duplicate_target";
+    case ProjectValidationCode::invalid_target_sources: return "invalid_target_sources";
+    case ProjectValidationCode::duplicate_source: return "duplicate_source";
+    case ProjectValidationCode::invalid_path: return "invalid_path";
+    case ProjectValidationCode::invalid_cxx_standard: return "invalid_cxx_standard";
+    case ProjectValidationCode::invalid_visibility: return "invalid_visibility";
+    case ProjectValidationCode::invalid_compile_definition: return "invalid_compile_definition";
+    case ProjectValidationCode::unknown_target: return "unknown_target";
+    case ProjectValidationCode::self_dependency: return "self_dependency";
+    case ProjectValidationCode::target_cycle: return "target_cycle";
+    case ProjectValidationCode::invalid_test: return "invalid_test";
+    case ProjectValidationCode::invalid_requirement: return "invalid_requirement";
+    }
+    return "unknown_constraint";
+  }
+
   bool visibility_allowed(TargetKind kind, UsageVisibility visibility) noexcept
   {
     if (kind == TargetKind::executable) return visibility == UsageVisibility::private_;
