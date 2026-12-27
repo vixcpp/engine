@@ -108,6 +108,15 @@ namespace vix::engine
    */
   std::optional<DependencyFile> read_dependency_file(const fs::path &path);
 
+  // Validate a compiler-produced dependency file against the expected object.
+  // The source must appear in the rule, and every other dependency must be a
+  // regular file. Source and dependency content are checked separately.
+  // On success, dependencies excludes source. On failure, the caller's vector
+  // is unchanged.
+  bool dependency_file_matches(const fs::path &path, const fs::path &source,
+                               const fs::path &object,
+                               std::vector<fs::path> &dependencies);
+
   /**
    * @brief Convert a source path to its dependency file path.
    *

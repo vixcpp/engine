@@ -22,6 +22,7 @@
 #include <fstream>
 #include <set>
 #include <sstream>
+#include <system_error>
 
 namespace vix::engine
 {
@@ -312,6 +313,56 @@ namespace vix::engine
       return std::nullopt;
 
     return parse_dependency_file_text(text, path);
+  }
+
+  bool dependency_file_matches(const fs::path &path, const fs::path &source,
+                               const fs::path &object,
+                               std::vector<fs::path> &dependencies)
+  {
+    const auto parsed = read_dependency_file(path);
+    if (!parsed || !parsed->valid()) return false;
+
+    const auto absolute = [](const fs::path &value, const fs::path &base,
+                             fs::path &resolved)
+    {
+      const fs::path candidate = value.is_absolute() ? value : base / value;
+      if (candidate.is_absolute())
+      {
+        resolved = candidate.lexically_normal();
+        return true;
+      }
+      std::error_code ec;
+      resolved = fs::absolute(candidate, ec).lexically_normal();
+      return !ec;
+    };
+    fs::path expectedObject;
+    fs::path expectedSource;
+    fs::path reportedObject;
+    if (!absolute(object, {}, expectedObject) ||
+        !absolute(source, {}, expectedSource) ||
+        !absolute(parsed->target, path.parent_path(), reportedObject) ||
+        reportedObject != expectedObject)
+      return false;
+
+    bool foundSource = false;
+    std::vector<fs::path> verified;
+    verified.reserve(parsed->dependencies.size());
+    for (const auto &dependency : parsed->dependencies)
+    {
+      fs::path resolved;
+      if (!absolute(dependency, path.parent_path(), resolved)) return false;
+      if (resolved == expectedSource)
+      {
+        foundSource = true;
+        continue;
+      }
+      std::error_code ec;
+      if (!fs::is_regular_file(resolved, ec) || ec) return false;
+      verified.push_back(resolved);
+    }
+    if (!foundSource) return false;
+    dependencies.insert(dependencies.end(), verified.begin(), verified.end());
+    return true;
   }
 
   fs::path dependency_file_for_object(const fs::path &objectPath)
