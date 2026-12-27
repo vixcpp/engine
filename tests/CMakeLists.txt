@@ -22,6 +22,10 @@ add_executable(vix_engine_model_tests
 target_link_libraries(vix_engine_model_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_model_tests COMMAND vix_engine_model_tests)
 
+add_executable(vix_engine_native_manifest_tests NativeManifestTests.cpp)
+target_link_libraries(vix_engine_native_manifest_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_manifest_tests COMMAND vix_engine_native_manifest_tests)
+
 add_executable(vix_engine_native_validation_tests NativeValidationTests.cpp)
 target_link_libraries(vix_engine_native_validation_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_native_validation_tests COMMAND vix_engine_native_validation_tests)

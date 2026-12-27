@@ -1,0 +1,171 @@
+#include <vix/engine/NativeManifest.hpp>
+#include <vix/engine/detail/ManifestReader.hpp>
+namespace vix::engine::native
+{
+  namespace
+  {
+    using namespace detail;
+    using namespace std::string_view_literals;
+    std::vector<std::string> visibility_array(const Table &table, std::string_view key, const std::string &path)
+    {
+      const auto *node = table.get(key);
+      if (!node)
+        return {};
+      return string_array(*node, path + "." + std::string(key));
+    }
+
+    std::vector<IncludeRequirement> include_requirements(const Table &root, const std::string &path)
+    {
+      const auto *node = root.get("includes");
+      if (!node)
+        return {};
+      const auto &table = as_table(*node, path + ".includes");
+      strict_keys(table, {"private", "public", "interface"}, path + ".includes");
+      std::vector<IncludeRequirement> result;
+      for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
+                                            std::pair{"public"sv, UsageVisibility::public_},
+                                            std::pair{"interface"sv, UsageVisibility::interface_}})
+      {
+        auto values = visibility_array(table, key, path + ".includes");
+        if (!values.empty() || table.contains(key))
+          result.push_back({visibility, std::move(values)});
+      }
+      return result;
+    }
+
+    std::vector<InternalTargetUse> internal_uses(const Table &root, const std::string &path)
+    {
+      const auto *node = root.get("uses");
+      if (!node)
+        return {};
+      const auto &table = as_table(*node, path + ".uses");
+      strict_keys(table, {"private", "public", "interface"}, path + ".uses");
+      std::vector<InternalTargetUse> result;
+      for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
+                                            std::pair{"public"sv, UsageVisibility::public_},
+                                            std::pair{"interface"sv, UsageVisibility::interface_}})
+        for (auto &target : visibility_array(table, key, path + ".uses"))
+          result.push_back({visibility, std::move(target)});
+      return result;
+    }
+
+    std::vector<CompileDefinitions> definitions(const Table &root, const std::string &path)
+    {
+      const auto *node = root.get("definitions");
+      if (!node)
+        return {};
+      const auto &table = as_table(*node, path + ".definitions");
+      strict_keys(table, {"private", "public", "interface"}, path + ".definitions");
+      std::vector<CompileDefinitions> result;
+      for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
+                                            std::pair{"public"sv, UsageVisibility::public_},
+                                            std::pair{"interface"sv, UsageVisibility::interface_}})
+      {
+        auto values = visibility_array(table, key, path + ".definitions");
+        if (!values.empty() || table.contains(key))
+          result.push_back({visibility, std::move(values)});
+      }
+      return result;
+    }
+
+    NativeTarget target_value(const Table &table, const std::string &path)
+    {
+      strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
+      NativeTarget target;
+      target.name = required_string(table, "name", path);
+      const auto &kindNode = required(table, "kind", path);
+      const auto kind = string_value(kindNode, path + ".kind");
+      if (kind == "executable")
+        target.kind = TargetKind::executable;
+      else if (kind == "static")
+        target.kind = TargetKind::static_library;
+      else if (kind == "shared")
+        target.kind = TargetKind::shared_library;
+      else if (kind == "interface")
+        target.kind = TargetKind::interface_library;
+      else
+        fail(ParseErrorCode::invalid_value, path + ".kind", "unknown target kind", &kindNode);
+      if (const auto *sources = table.get("sources"))
+        target.sources = string_array(*sources, path + ".sources");
+      if (const auto standard = optional_string(table, "cxx-standard", path))
+        target.cxxStandard = standard_value(*standard, path + ".cxx-standard", table.get("cxx-standard"));
+      target.includes = include_requirements(table, path);
+      target.uses = internal_uses(table, path);
+      target.definitions = definitions(table, path);
+      target.packageUses = table_array<PackageTargetUse>(table, "package-uses", path, false,
+                                                         [](const Table &use, const std::string &usePath)
+                                                         {
+                                                           strict_keys(use, {"package", "target", "visibility"}, usePath);
+                                                           const auto &visibilityNode = required(use, "visibility", usePath);
+                                                           const auto visibility = visibility_value(string_value(visibilityNode, usePath + ".visibility"), usePath + ".visibility", &visibilityNode);
+                                                           return PackageTargetUse{visibility, required_string(use, "package", usePath), required_string(use, "target", usePath)};
+                                                         });
+      if (const auto *sdkNode = table.get("sdk"))
+      {
+        const auto &sdk = as_table(*sdkNode, path + ".sdk");
+        strict_keys(sdk, {"private", "public"}, path + ".sdk");
+        for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
+                                              std::pair{"public"sv, UsageVisibility::public_}})
+          for (auto &component : visibility_array(sdk, key, path + ".sdk"))
+            target.sdkRequirements.push_back({visibility, std::move(component)});
+      }
+      return target;
+    }
+
+    NativeProject native_project(const Table &root)
+    {
+      strict_keys(root, {"format", "project", "packages", "targets", "tests"}, "");
+      NativeProject project;
+      project.format = format_value(root);
+      const auto &projectNode = required(root, "project", "");
+      const auto &projectTable = as_table(projectNode, "project");
+      strict_keys(projectTable, {"name", "cxx-standard"}, "project");
+      project.name = required_string(projectTable, "name", "project");
+      if (const auto standard = optional_string(projectTable, "cxx-standard", "project"))
+        project.cxxStandard = standard_value(*standard, "project.cxx-standard", projectTable.get("cxx-standard"));
+      project.packages = requirements(root, "");
+      project.targets = table_array<NativeTarget>(root, "targets", "", true, target_value);
+      project.tests = table_array<TestRegistration>(root, "tests", "", false,
+                                                    [](const Table &table, const std::string &path)
+                                                    {
+                                                      strict_keys(table, {"name", "target"}, path);
+                                                      return TestRegistration{required_string(table, "name", path), required_string(table, "target", path)};
+                                                    });
+      return project;
+    }
+
+  }
+  std::string_view to_string(ParseErrorCode code) noexcept
+  {
+    switch (code)
+    {
+    case ParseErrorCode::toml_syntax_error:
+      return "toml_syntax_error";
+    case ParseErrorCode::unsupported_format:
+      return "unsupported_format";
+    case ParseErrorCode::missing_field:
+      return "missing_field";
+    case ParseErrorCode::unknown_field:
+      return "unknown_field";
+    case ParseErrorCode::wrong_type:
+      return "wrong_type";
+    case ParseErrorCode::invalid_value:
+      return "invalid_value";
+    case ParseErrorCode::invalid_discriminated_shape:
+      return "invalid_discriminated_shape";
+    case ParseErrorCode::io_error:
+      return "io_error";
+    }
+    return "invalid_value";
+  }
+
+  ParseResult<NativeProject> parse_native_manifest_text(std::string_view text, std::string_view source)
+  {
+    return parse_text<NativeProject>(text, source, native_project);
+  }
+  ParseResult<NativeProject> parse_native_manifest_file(const std::filesystem::path &path)
+  {
+    return parse_file<NativeProject>(path, parse_native_manifest_text);
+  }
+
+}

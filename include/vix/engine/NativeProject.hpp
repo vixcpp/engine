@@ -8,12 +8,71 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <variant>
 
 namespace vix::engine::native
 {
   enum class CxxStandard { cxx20, cxx23 };
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
+  struct Version
+  {
+    std::uint64_t major{0};
+    std::uint64_t minor{0};
+    std::uint64_t patch{0};
+    std::optional<std::string> prerelease;
+    friend bool operator==(const Version &, const Version &) = default;
+  };
+
+  struct ExactVersion { Version version; };
+  struct CompatibleVersion { Version version; };
+  using VersionRequirement = std::variant<ExactVersion, CompatibleVersion>;
+
+  struct CommitRevision { std::string value; };
+  struct TagRevision { std::string value; };
+  struct BranchRevision { std::string value; };
+  using GitRevisionRequirement = std::variant<CommitRevision, TagRevision, BranchRevision>;
+
+  struct RegistryPackageIdentity
+  {
+    std::string registry;
+    std::string publisher;
+    std::string name;
+    friend bool operator==(const RegistryPackageIdentity &, const RegistryPackageIdentity &) = default;
+  };
+
+  struct GitPackageIdentity
+  {
+    std::string normalizedRepository;
+    // Format 1 supports only the repository root. This marker is semantic,
+    // not a user-selectable path.
+    bool repositoryRoot{true};
+    friend bool operator==(const GitPackageIdentity &, const GitPackageIdentity &) = default;
+  };
+
+  using PackageIdentity = std::variant<RegistryPackageIdentity, GitPackageIdentity>;
+
+  struct RegistryRequirement
+  {
+    RegistryPackageIdentity identity;
+    VersionRequirement version;
+  };
+
+  struct GitRequirement
+  {
+    // The parser preserves the declared locator. The source provider validates
+    // and normalizes it before resolution; this value is not authentication.
+    std::string normalizedRepository;
+    bool repositoryRoot{true};
+    GitRevisionRequirement revision;
+  };
+
+  struct PackageRequirement
+  {
+    std::string alias;
+    std::variant<RegistryRequirement, GitRequirement> source;
+  };
+
   struct IncludeRequirement
   {
     UsageVisibility visibility{UsageVisibility::private_};
@@ -72,6 +131,8 @@ namespace vix::engine::native
     std::optional<CxxStandard> cxxStandard;
     std::vector<NativeTarget> targets;
     std::vector<TestRegistration> tests;
+    // Declarations only. Acquisition, trust and resolution are provider policy.
+    std::vector<PackageRequirement> packages{};
   };
 }
 #endif

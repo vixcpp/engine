@@ -341,6 +341,9 @@ if (NOT VIX_ENGINE_UMBRELLA_BUILD)
       PATTERN "*.h"
   )
 
+  install(FILES include/vix/engine/detail/tomlplusplus/LICENSE
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/vix-engine/tomlplusplus)
+
   # When nlohmann_json was fetched, its headers become part of the
   # standalone engine package.
   if (VIX_ENGINE_EXPORT_FETCHED_JSON)
