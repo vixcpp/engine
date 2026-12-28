@@ -1,5 +1,7 @@
 #include <vix/engine/NativeValidation.hpp>
+#include "NativeCompileRequirements.hpp"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <iterator>
 #include <unordered_map>
@@ -173,6 +175,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_local_use: return "invalid_local_use";
     case ProjectValidationCode::invalid_imported_target: return "invalid_imported_target";
     case ProjectValidationCode::invalid_system_requirement: return "invalid_system_requirement";
+    case ProjectValidationCode::invalid_compile_requirement: return "invalid_compile_requirement";
     }
     return "unknown_constraint";
   }
@@ -259,6 +262,28 @@ namespace vix::engine::native
         if (!valid_visibility(requirement.visibility) || !visibility_allowed(target.kind, requirement.visibility))
           add(result, ProjectValidationCode::invalid_visibility, target.name + ".system",
               "system requirement visibility is invalid for this target kind");
+      }
+      std::array<NativeCompileOptions, 3> compileScopes;
+      for (const auto &requirement : target.compileRequirements)
+      {
+        const auto &options = requirement.options;
+        const auto field = target.name + ".compile";
+        if (project.format != 2 || !valid_visibility(requirement.visibility) ||
+            !visibility_allowed(target.kind, requirement.visibility))
+          add(result, ProjectValidationCode::invalid_compile_requirement, field,
+              "compile requirements need format 2 and a visibility permitted by the target kind");
+        if (target.artifact && requirement.visibility == UsageVisibility::private_)
+          add(result, ProjectValidationCode::invalid_compile_requirement, field,
+              "imported targets have no private compilation");
+        if (options.warnings && *options.warnings != NativeWarningMode::default_ &&
+            *options.warnings != NativeWarningMode::strict && *options.warnings != NativeWarningMode::omit)
+          add(result, ProjectValidationCode::invalid_compile_requirement, field,
+              "warning policy must be default, strict or omit");
+        if (valid_visibility(requirement.visibility))
+          if (const auto conflict = detail::merge_compile_options(options,
+              compileScopes[static_cast<std::size_t>(requirement.visibility)], true))
+            add(result, ProjectValidationCode::invalid_compile_requirement, field,
+                "contradictory declarations in one compile scope: " + std::string{*conflict});
       }
       for (const auto &group : target.includes)
       {

@@ -291,6 +291,46 @@ directly; environment setup occurs outside that observation so a signal cannot
 be mistaken for an expected numeric failure. This does not define compile-fail
 test registrations.
 
+## Typed Compile Requirements
+
+Format 2 supports `compile` groups on targets. For example:
+
+```toml
+[[targets]]
+name = "library"
+kind = "static"
+sources = ["library.cpp"]
+compile = { private = { warnings = "strict", warnings-as-errors = true }, public = { exceptions = false } }
+```
+
+`exceptions` and `rtti` are optional booleans for C++ sources. `pic` requests
+`-fPIC` when true; false leaves the driver's defaults. Static/shared targets
+request PIC by default. Private/public options apply to the target's sources;
+public/interface requirements propagate to consumers. Interface-only options
+do not affect the owner's sources. Contradictory explicit ABI/PIC requirements fail
+planning rather than depending on traversal order. C sources ignore C++-only
+requirements and do not receive RTTI/exception compiler flags.
+
+`warnings` accepts `default`, `strict`, or `omit`. The last omits Vix's default warning groups;
+it does not suppress the compiler's own diagnostics. Strict mode additionally
+enables conversion, shadowing, unused-parameter, non-virtual-destructor (C++),
+and pedantic warnings. `warnings-as-errors` explicitly requests `-Werror` or
+`-Wno-error`; source attributes, pragmas and category-specific policies retain
+their compiler-defined semantics. Warning policies can be shared explicitly
+through interface targets. Inherited policies combine deterministically
+(strict before default before omit, fatal before nonfatal). The consumer's
+own public policy overrides inherited policy; its private policy has final
+local priority without changing exports. Warnings remain nonfatal by default.
+
+`NativeBuildPlan::compileRequirements` retains resolved requirements even on
+cache-only plans. SDK C++ mode flags participate in constraint checking. SDK
+compile-option lists accept recognized scalar usage flags; response files,
+include/search/definition operands, plugins, driver escapes and profile
+overrides are rejected. Use the resolved include/definition fields and native
+declarations instead of unobserved compiler inputs. Unknown extensions require
+an explicit input/policy contract. These rules concern the native Engine
+backend; external CMake projects retain their own configuration authority.
+
 ## Native Link Options
 
 Native link receipts cover declared target and SDK inputs. `LDFLAGS` may supply

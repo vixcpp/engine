@@ -6,6 +6,7 @@
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
+#include "NativeCompileRequirements.hpp"
 #include <vix/engine/NativeUsage.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
@@ -239,11 +240,12 @@ namespace vix::engine::native
       return name;
     }
 
-    void append_requirements(const std::map<std::string, const NativeTarget *> &targets,
+    bool append_requirements(const std::map<std::string, const NativeTarget *> &targets,
                              const std::string &name, std::set<std::string> &visited,
                              std::vector<std::string> &includes,
                              std::vector<std::string> &definitions, bool &threads,
-                             CxxStandard projectStandard, CxxStandard &standard)
+                             CxxStandard projectStandard, CxxStandard &standard,
+                             NativeCompileOptions &compile, bool cxx, std::string &conflict)
     {
       std::vector<const NativeTarget *> pending{targets.at(name)};
       while (!pending.empty())
@@ -254,6 +256,13 @@ namespace vix::engine::native
         // needed only by a private implementation must not leak to consumers.
         if (!target->artifact && target->cxxStandard.value_or(projectStandard) == CxxStandard::cxx23)
           standard = CxxStandard::cxx23;
+        for (const auto &requirement : target->compileRequirements)
+          if (requirement.visibility != UsageVisibility::private_)
+          {
+            if (const auto field = detail::merge_compile_options(requirement.options, compile, cxx, false))
+            { conflict = "incompatible native compile requirement '" + std::string{*field} + "' from target " + target->name; return false; }
+            detail::inherit_compile_policy(requirement.options, compile);
+          }
         for (const auto &group : target->includes)
           if (group.visibility != UsageVisibility::private_)
             includes.insert(includes.end(), group.paths.begin(), group.paths.end());
@@ -266,6 +275,7 @@ namespace vix::engine::native
         for (auto use = target->uses.rbegin(); use != target->uses.rend(); ++use)
           if (use->visibility != UsageVisibility::private_) pending.push_back(targets.at(use->target));
       }
+      return true;
     }
 
     bool dependency_file_matches(const fs::path &path, const fs::path &source,
@@ -761,6 +771,13 @@ namespace vix::engine::native
               ": raw language-standard overrides require a native target standard declaration");
           return;
         }
+        if (const auto index = detail::untracked_compile_option(component.compileOptions))
+        {
+          plan.issues.push_back("resolved SDK component " + name +
+              ": unsupported or untracked SDK compile option at argument " + std::to_string(*index + 1) +
+              "; use resolved include/definition fields and native compile requirements");
+          return;
+        }
         for (const auto &include : component.includes) includes.push_back(include.string());
         definitions.insert(definitions.end(), component.definitions.begin(), component.definitions.end());
         options.insert(options.end(), component.compileOptions.begin(), component.compileOptions.end());
@@ -853,6 +870,19 @@ namespace vix::engine::native
       bool threads = false;
       const auto projectStandard = project.cxxStandard.value_or(CxxStandard::cxx20);
       auto cxxStandard = target.cxxStandard.value_or(projectStandard);
+      const bool hasCxx = std::any_of(target.sources.begin(), target.sources.end(), [&](const auto &source) {
+        return source_language(target, source) == NativeLanguage::cxx;
+      });
+      NativeCompileOptions compile;
+      NativeCompileOptions publicPolicy, privatePolicy;
+      for (const auto &requirement : target.compileRequirements)
+        if (requirement.visibility != UsageVisibility::interface_)
+        {
+          if (const auto field = detail::merge_compile_options(requirement.options, compile, hasCxx, false))
+          { plan.issues.push_back("incompatible native compile requirement '" + std::string{*field} + "' for target " + name); return false; }
+          detail::override_compile_policy(requirement.options,
+              requirement.visibility == UsageVisibility::private_ ? privatePolicy : publicPolicy);
+        }
       std::vector<std::string> sdkCompileOptions;
       for (const auto &group : target.includes)
         if (group.visibility != UsageVisibility::interface_)
@@ -865,8 +895,12 @@ namespace vix::engine::native
           threads = true;
       for (const auto &use : target.uses)
         if (use.visibility != UsageVisibility::interface_)
-          append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads,
-              projectStandard, cxxStandard);
+        {
+          std::string conflict;
+          if (!append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads,
+              projectStandard, cxxStandard, compile, hasCxx, conflict))
+          { plan.issues.push_back("target " + name + ": " + conflict); return false; }
+        }
       for (const auto &requirement : target.sdkRequirements)
         if (requirement.visibility != UsageVisibility::interface_)
           appendSdkCompile(requirement.component, visitedSdkComponents, includes, definitions, sdkCompileOptions);
@@ -875,6 +909,29 @@ namespace vix::engine::native
           appendPublicSdkCompile(use.target, visitedSdkTargets, visitedSdkComponents,
               includes, definitions, sdkCompileOptions);
       if (!plan.issues.empty()) return false;
+      for (const auto &option : sdkCompileOptions)
+      {
+        NativeCompileOptions sdk;
+        if (option == "-fexceptions") sdk.exceptions = true;
+        else if (option == "-fno-exceptions") sdk.exceptions = false;
+        else if (option == "-frtti") sdk.rtti = true;
+        else if (option == "-fno-rtti") sdk.rtti = false;
+        else if (option == "-fPIC" || option == "-fpic") sdk.pic = true;
+        else if (option == "-fno-PIC" || option == "-fno-pic") sdk.pic = false;
+        if (const auto field = detail::merge_compile_options(sdk, compile, hasCxx))
+        { plan.issues.push_back("target " + name + ": incompatible SDK compile requirement '" + std::string{*field} + "'"); return false; }
+      }
+      compile.pic = compile.pic.value_or(target.kind == TargetKind::static_library || target.kind == TargetKind::shared_library);
+      // Explicit owner policy wins over inherited policy; private overrides
+      // public locally without changing what the target exports to consumers.
+      detail::override_compile_policy(publicPolicy, compile);
+      detail::override_compile_policy(privatePolicy, compile);
+      compile.warnings = compile.warnings.value_or(NativeWarningMode::default_);
+      plan.compileRequirements.emplace(name, compile);
+      const auto warningMode = compile.warnings == NativeWarningMode::omit ?
+          DefaultWarningMode::Omitted : DefaultWarningMode::Enabled;
+      const auto cxxPolicy = resolve_gnu_compilation_policy(profile, diagnostics, warningMode, CompilationLanguage::Cxx);
+      const auto cPolicy = resolve_gnu_compilation_policy(profile, diagnostics, warningMode, CompilationLanguage::C);
 
       if (sdkUsage &&
           std::any_of(visitedSdkComponents.begin(), visitedSdkComponents.end(),
@@ -944,12 +1001,9 @@ namespace vix::engine::native
           argv.push_back(cxxStandard == CxxStandard::cxx23 ? "-std=c++23" : "-std=c++20");
         }
         if (target.language) argv.insert(argv.end(), {"-x", isC ? "c" : "c++"});
-        const auto sourcePolicy = isC ? resolve_gnu_compilation_policy(profile, diagnostics,
-            DefaultWarningMode::Enabled, CompilationLanguage::C) : compilationPolicy;
+        const auto &sourcePolicy = isC ? cPolicy : cxxPolicy;
         argv.insert(argv.end(), sourcePolicy.compileOptions.begin(), sourcePolicy.compileOptions.end());
-        if (target.kind == TargetKind::static_library ||
-            target.kind == TargetKind::shared_library)
-          argv.push_back("-fPIC");
+        if (*compile.pic) argv.push_back("-fPIC");
         std::set<std::string> seenIncludeDirectories;
         for (const auto &include : includes)
         {
@@ -976,8 +1030,18 @@ namespace vix::engine::native
         for (const auto &definition : definitions)
           argv.push_back("-D" + definition);
         if (threads) argv.push_back("-pthread");
-        argv.insert(argv.end(), sdkCompileOptions.begin(),
-                    sdkCompileOptions.end());
+        for (const auto &option : sdkCompileOptions)
+          if (!isC || (option != "-fexceptions" && option != "-fno-exceptions" && option != "-frtti" && option != "-fno-rtti"))
+            argv.push_back(option);
+        if (!isC)
+        {
+          if (compile.exceptions) argv.push_back(*compile.exceptions ? "-fexceptions" : "-fno-exceptions");
+          if (compile.rtti) argv.push_back(*compile.rtti ? "-frtti" : "-fno-rtti");
+        }
+        if (compile.warnings == NativeWarningMode::strict)
+          for (const auto option : gnu_strict_warning_options)
+            if (!isC || option != "-Wnon-virtual-dtor") argv.emplace_back(option);
+        if (compile.warningsAsErrors) argv.push_back(*compile.warningsAsErrors ? "-Werror" : "-Wno-error");
         argv.insert(argv.end(), {"-MD", "-MP", "-MF", depfile.string(), "-MQ",
                                  object.string(), "-c", source.string(), "-o",
                                  object.string()});

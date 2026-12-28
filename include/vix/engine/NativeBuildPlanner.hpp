@@ -89,6 +89,7 @@ namespace vix::engine::native
     // Computed native C++ requirements, including public/interface usage.
     // Present for targets with C++ sources, also on a cache-only plan.
     std::map<std::string, CxxStandard> minimumCxxStandards;
+    std::map<std::string, NativeCompileOptions> compileRequirements;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 

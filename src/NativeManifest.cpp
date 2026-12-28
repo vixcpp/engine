@@ -79,12 +79,47 @@ namespace vix::engine::native
       return result;
     }
 
+    std::vector<NativeCompileRequirement> compile_requirements(const Table &root, const std::string &path)
+    {
+      const auto *node = root.get("compile");
+      if (!node) return {};
+      const auto &groups = as_table(*node, path + ".compile");
+      strict_keys(groups, {"private", "public", "interface"}, path + ".compile");
+      std::vector<NativeCompileRequirement> result;
+      for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
+          std::pair{"public"sv, UsageVisibility::public_}, std::pair{"interface"sv, UsageVisibility::interface_}})
+        if (const auto *group = groups.get(key))
+        {
+          const auto field = path + ".compile." + std::string{key};
+          const auto &values = as_table(*group, field);
+          strict_keys(values, {"exceptions", "rtti", "pic", "warnings", "warnings-as-errors"}, field);
+          NativeCompileOptions options;
+          const auto boolean = [&](std::string_view name) -> std::optional<bool> {
+            const auto *value = values.get(name);
+            if (!value) return std::nullopt;
+            if (!value->is_boolean()) fail(ParseErrorCode::wrong_type, field + "." + std::string{name}, "expected a boolean", value);
+            return value->value<bool>();
+          };
+          options.exceptions = boolean("exceptions"); options.rtti = boolean("rtti"); options.pic = boolean("pic");
+          options.warningsAsErrors = boolean("warnings-as-errors");
+          if (const auto warnings = optional_string(values, "warnings", field))
+          {
+            if (*warnings == "default") options.warnings = NativeWarningMode::default_;
+            else if (*warnings == "strict") options.warnings = NativeWarningMode::strict;
+            else if (*warnings == "omit") options.warnings = NativeWarningMode::omit;
+            else fail(ParseErrorCode::invalid_value, field + ".warnings", "expected default, strict or omit", values.get("warnings"));
+          }
+          result.push_back({visibility, options});
+        }
+      return result;
+    }
+
     NativeTarget target_value(const Table &table, const std::string &path, std::int64_t format)
     {
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system"}, path);
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       target.artifact = optional_string(table, "artifact", path);
@@ -115,6 +150,7 @@ namespace vix::engine::native
       target.includes = include_requirements(table, path);
       target.uses = internal_uses(table, path);
       target.definitions = definitions(table, path);
+      target.compileRequirements = compile_requirements(table, path);
       if (const auto *systemNode = table.get("system"))
       {
         const auto &system = as_table(*systemNode, path + ".system");

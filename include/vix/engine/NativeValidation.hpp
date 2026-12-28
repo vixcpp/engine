@@ -32,6 +32,7 @@ namespace vix::engine::native
     invalid_local_use,
     invalid_imported_target,
     invalid_system_requirement,
+    invalid_compile_requirement,
   };
   [[nodiscard]] std::string_view to_string(ProjectValidationCode code) noexcept;
 

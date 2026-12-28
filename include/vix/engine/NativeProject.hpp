@@ -21,6 +21,7 @@ namespace vix::engine::native
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
   enum class SystemRequirementKind { threads };
+  enum class NativeWarningMode { default_, strict, omit };
   [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept
   { return kind == SystemRequirementKind::threads ? "threads" : "unknown"; }
   struct Version
@@ -118,6 +119,22 @@ namespace vix::engine::native
     SystemRequirementKind kind{SystemRequirementKind::threads};
   };
 
+  struct NativeCompileOptions
+  {
+    std::optional<bool> exceptions{}; // C++ sources only.
+    std::optional<bool> rtti{}; // C++ sources only.
+    std::optional<bool> pic{}; // Request PIC; false leaves driver defaults.
+    std::optional<NativeWarningMode> warnings{};
+    std::optional<bool> warningsAsErrors{};
+    friend bool operator==(const NativeCompileOptions &, const NativeCompileOptions &) = default;
+  };
+
+  struct NativeCompileRequirement
+  {
+    UsageVisibility visibility{UsageVisibility::private_};
+    NativeCompileOptions options{};
+  };
+
   struct LocalTargetUse
   {
     UsageVisibility visibility{UsageVisibility::private_};
@@ -154,6 +171,7 @@ namespace vix::engine::native
     std::optional<std::string> artifact{};
     // Format 2: toolchain-owned system capabilities, not package identities.
     std::vector<SystemRequirement> systemRequirements{};
+    std::vector<NativeCompileRequirement> compileRequirements{};
   };
 
   struct TestRegistration
