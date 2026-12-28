@@ -670,6 +670,7 @@ namespace vix::engine::native
     std::map<std::string, std::string> stablePublicationPaths;
     std::optional<fs::path> linkTemporaryDirectory;
     std::map<std::string, bool> dirtyTargets;
+    std::map<std::string, bool> sharedClosures;
     std::map<std::string, bool> cxxObjects;
     std::map<std::string, std::vector<std::string>> compileTaskIds;
 
@@ -716,9 +717,14 @@ namespace vix::engine::native
     {
       const NativeTarget &target = *targets.at(name);
       bool dependencyDirty = false;
+      bool sharedClosure = target.kind == TargetKind::shared_library;
       for (const auto &use : target.uses)
+      {
+        sharedClosure = sharedClosure || sharedClosures.at(use.target);
         if (target.kind == TargetKind::interface_library || use.visibility != UsageVisibility::interface_)
           dependencyDirty = dependencyDirty || dirtyTargets.at(use.target);
+      }
+      sharedClosures[name] = sharedClosure;
 
       const fs::path targetOutput =
           plan.buildRoot / target_artifact_name(target.kind, name);
@@ -1115,6 +1121,38 @@ namespace vix::engine::native
 #endif
       }
 
+      // A shared library's private dependencies are not consumer link
+      // operands, but the linker can still inspect them while resolving its
+      // undefined symbols. Bind their identities without leaking usage flags.
+      bool nativeSharedInputs = false;
+      if (target.kind != TargetKind::static_library && sharedClosure)
+      {
+        std::set<fs::path> observedInputs(linkInputs.begin(), linkInputs.end());
+        std::set<std::string> visited;
+        std::vector<const NativeTarget *> pending;
+        for (auto use = target.uses.rbegin(); use != target.uses.rend(); ++use)
+          if (use->visibility != UsageVisibility::interface_)
+            pending.push_back(targets.at(use->target));
+        while (!pending.empty())
+        {
+          const auto *dependency = pending.back(); pending.pop_back();
+          if (!visited.insert(dependency->name).second) continue;
+          if (visited.size() > linkTraversalBudget)
+          { plan.issues.push_back("shared link evidence exceeds the native planning budget"); return false; }
+          if (dependency->kind == TargetKind::shared_library)
+          {
+            nativeSharedInputs = true;
+            const auto &input = executionArtifacts.at(dependency->name);
+            if (observedInputs.insert(input).second) linkInputs.push_back(input);
+            if (dirtyTargets.at(dependency->name) &&
+                dependencyTasks.insert("link:" + dependency->name).second)
+              targetDeps.push_back("link:" + dependency->name);
+          }
+          for (auto use = dependency->uses.rbegin(); use != dependency->uses.rend(); ++use)
+            pending.push_back(targets.at(use->target));
+        }
+      }
+
       std::vector<std::string> linkArgv;
       if (target.kind == TargetKind::static_library)
       {
@@ -1132,6 +1170,15 @@ namespace vix::engine::native
         linkArgv = {cxxLinkRequired ? plan.compiler : plan.cCompiler};
         linkArgv.insert(linkArgv.end(), compilationPolicy.linkOptions.begin(),
                         compilationPolicy.linkOptions.end());
+        if (nativeSharedInputs)
+        {
+          // Match the final $ORIGIN directory for warm native dependencies.
+          // Relative argv avoids turning commas in project paths into driver
+          // separators, and avoids colon-bearing absolute path prefixes.
+          auto directory = plan.buildRoot.lexically_relative(plan.projectRoot);
+          if (directory.empty()) directory = plan.buildRoot;
+          linkArgv.insert(linkArgv.end(), {"-Xlinker", "-rpath-link", "-Xlinker", directory.string()});
+        }
         if (target.kind == TargetKind::shared_library)
         {
           linkArgv.push_back("-shared");
@@ -1161,6 +1208,7 @@ namespace vix::engine::native
         if (const auto stable = stablePublicationPaths.find(argument); stable != stablePublicationPaths.end())
           argument = stable->second;
       }
+      if (nativeSharedInputs) signatureParts.push_back("native-shared-link-search-staging-first-v1");
       signatureParts.push_back(buildFingerprint);
       const std::string signature = command_hash(signatureParts);
       const fs::path signaturePath = targetOutput.string() + ".vix-signature";
@@ -1227,6 +1275,15 @@ namespace vix::engine::native
         if (!linkTemporaryDirectory)
         { plan.issues.push_back("cannot claim native link staging directory"); return false; }
         const fs::path temporaryOutput = *linkTemporaryDirectory / targetOutput.filename();
+        if (nativeSharedInputs)
+        {
+          // Prefer this operation's new shared outputs; the stable directory
+          // above supplies dependencies which do not need rebuilding.
+          auto directory = linkTemporaryDirectory->lexically_relative(plan.projectRoot);
+          if (directory.empty()) directory = *linkTemporaryDirectory;
+          linkArgv.insert(linkArgv.begin() + 1,
+              {"-Xlinker", "-rpath-link", "-Xlinker", directory.string()});
+        }
         for (std::size_t arg = 0; arg + 1 < linkArgv.size(); ++arg)
           if (linkArgv[arg] == "-o")
             linkArgv[arg + 1] = temporaryOutput.string();
