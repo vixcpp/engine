@@ -97,15 +97,15 @@ namespace vix::engine::native
         overlaps(a.operatingSystems, b.operatingSystems) && overlaps(a.architectures, b.architectures); }
     bool compile_test_has_single_platform_source(const NativeTarget &target)
     {
-      if (target.sourceGroups.empty()) return target.sources.size() == 1;
+      if (target.sourceGroups.empty()) return target.sources.size() + target.configuredSources.size() == 1;
       if (target.sourceGroups.size() > 256) return false;
       bool some = false;
       for (const auto system : systems)
         for (const auto architecture : architectures)
         {
           const auto selected = select_native_sources(target, {system, architecture});
-          if (!selected.valid() || selected.sources.size() > 1) return false;
-          some = some || !selected.sources.empty();
+          if (!selected.valid() || selected.sources.size() + target.configuredSources.size() > 1) return false;
+          some = some || !selected.sources.empty() || !target.configuredSources.empty();
         }
       return some;
     }

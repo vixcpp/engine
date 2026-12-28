@@ -12,6 +12,7 @@ namespace vix::engine::native::detail
   // Pure, bounded byte substitution. No expressions, environment, source
   // lookup, escaping policy, recursive expansion, or user code execution.
   [[nodiscard]] std::optional<std::string> configured_header_issue(const NativeConfiguredHeader &header);
+  [[nodiscard]] std::optional<std::string> configured_source_issue(const NativeConfiguredSource &source);
   [[nodiscard]] std::optional<std::string> render_configured_header(
       std::string_view source, const std::vector<std::pair<std::string, std::string>> &values,
       std::string &diagnostic);

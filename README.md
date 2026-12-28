@@ -650,7 +650,60 @@ write or compilation. After external corruption, Engine may regenerate its own
 build data and conservatively rebuild under existing include-search and
 freshness guards; subsequent unchanged builds perform no work. This regeneration
 does not repair package objects or upstream sources. Projects without configured
-headers perform no template or generated-file reads.
+headers or sources perform no template or generated-file reads.
+
+## Configured Sources
+
+Format 2 also supports deterministic translation units from the same bounded
+byte-template mechanism used for configured headers:
+
+```toml
+[[targets]]
+name = "generated-core"
+kind = "static"
+
+[[targets.configured-sources]]
+input = "templates/value.cpp.in"
+output = "generated/value.cpp"
+values = { VALUE = "41" }
+```
+
+A locally compiled target may contain ordinary sources, configured sources, or
+both. Each configured source has `input`, `output` and optional literal `values`;
+unknown fields are rejected. Its output uses `.c`, `.cc`, `.cpp`, `.cxx` or `.C`.
+The normal language inference, explicit target language, standards, compilation
+requirements and linker-driver selection apply. Configured sources are private
+translation units, without header visibility or propagation to consumers.
+Interface and imported targets cannot compile them.
+
+Inputs remain project-relative source templates. Outputs live under the target's
+owned build tree, independently of configured header directories. They are not
+written into project sources. Only selected targets are prepared; ordinary
+manifest path and source-availability validation still applies to declarations.
+Workspace and package targets retain their owning template roots. Relative
+includes use the generated file's directory and declared include requirements.
+There is no implicit execution, environment substitution or download.
+
+The header and source preparer shares its template storage, atomic replacement,
+symlink checks and content observations. Each target supports at most 256
+configured sources; one plan prepares at most 4096 configured files and 64 MiB
+of output in total, including headers. Existing per-template, value and rendered
+output limits also apply. Byte-identical outputs are not rewritten. All template
+and output observations are checked before execution and publication.
+
+Generated source directories use bounded name/type observations in compile
+command identities. An atomic replacement of a source does not alone change its
+include namespace; its actual bytes and dependency bytes still determine cache
+validity. New quoted-include candidates invalidate that namespace. Unreadable,
+changing or excessive namespaces fail closed (4096 entries and a 4 MiB record
+budget per observed directory). Ordinary source directory policy is unchanged.
+No timestamps are restored to obtain a cache hit.
+
+Compiler checks can use a single configured source. The CLI watches declared
+source templates in `vix dev`, including filenames without a C/C++ extension.
+The CMake compatibility bridge rejects configured sources explicitly.
+External generators and host-tool builds are separate capabilities; this
+mechanism performs only deterministic template substitution.
 
 ## Typed Compile Requirements
 

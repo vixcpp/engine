@@ -202,6 +202,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_system_requirement: return "invalid_system_requirement";
     case ProjectValidationCode::invalid_compile_requirement: return "invalid_compile_requirement";
     case ProjectValidationCode::invalid_configured_header: return "invalid_configured_header";
+    case ProjectValidationCode::invalid_configured_source: return "invalid_configured_source";
     case ProjectValidationCode::invalid_source_condition: return "invalid_source_condition";
     case ProjectValidationCode::invalid_feature: return "invalid_feature";
     }
@@ -272,12 +273,12 @@ namespace vix::engine::native
       if (target.name.empty()) add(result, ProjectValidationCode::invalid_target_name, "target", "target name must be nonempty");
       if (!targets.emplace(target.name, &target).second)
         add(result, ProjectValidationCode::duplicate_target, target.name, "target names must be unique");
-      if (is_compiled(target.kind) && target.sources.empty() && target.sourceGroups.empty() && !target.artifact)
+      if (is_compiled(target.kind) && target.sources.empty() && target.sourceGroups.empty() && target.configuredSources.empty() && !target.artifact)
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "compiled targets require at least one source");
       if (target.artifact)
       {
         if (project.format != 2 || (target.kind != TargetKind::static_library && target.kind != TargetKind::shared_library) ||
-            !target.sources.empty() || !target.sourceGroups.empty() || target.cStandard || target.cxxStandard)
+            !target.sources.empty() || !target.sourceGroups.empty() || !target.configuredSources.empty() || target.cStandard || target.cxxStandard)
           add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
               "imported artifacts require format 2, a static/shared library kind, no sources and no compilation standard");
         if (target.kind == TargetKind::shared_library)
@@ -331,6 +332,21 @@ namespace vix::engine::native
           add(result, ProjectValidationCode::invalid_configured_header, field, "imported targets have no private compilation");
         if (const auto issue = detail::configured_header_issue(header))
           add(result, ProjectValidationCode::invalid_configured_header, field, *issue);
+      }
+      if (target.configuredSources.size() > 256)
+        add(result, ProjectValidationCode::invalid_configured_source, target.name + ".configured-sources", "a target supports at most 256 configured sources");
+      std::set<std::string> configuredSourceNames;
+      for (const auto &source : target.configuredSources)
+      {
+        const auto field = target.name + ".configured-sources";
+        auto name = source.output;
+        for (auto &ch : name) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        if (!configuredSourceNames.insert(name).second)
+          add(result, ProjectValidationCode::invalid_configured_source, field, "configured source output names must be unique ignoring ASCII case within a target");
+        if (project.format != 2 || target.kind == TargetKind::interface_library || target.artifact)
+          add(result, ProjectValidationCode::invalid_configured_source, field, "configured sources require format 2 and a locally compiled target");
+        if (const auto issue = detail::configured_source_issue(source))
+          add(result, ProjectValidationCode::invalid_configured_source, field, *issue);
       }
       std::array<NativeCompileOptions, 3> compileScopes;
       for (const auto &requirement : target.compileRequirements)
@@ -560,6 +576,7 @@ namespace vix::engine::native
     for (const auto &target : project.targets)
     {
       for (const auto &header : target.configuredHeaders) check(header.input, true, target.name + ".configured-headers.input", "template");
+      for (const auto &source : target.configuredSources) check(source.input, true, target.name + ".configured-sources.input", "template");
       for (const auto &source : target.sources) check(source, true, target.name);
       if (target.sourceGroups.size() > 256)
       { add(result, ProjectValidationCode::invalid_source_condition, target.name, "a target supports at most 256 source groups"); continue; }

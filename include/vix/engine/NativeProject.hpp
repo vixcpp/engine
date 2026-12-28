@@ -197,6 +197,13 @@ namespace vix::engine::native
     std::vector<std::pair<std::string, std::string>> values{};
   };
 
+  struct NativeConfiguredSource
+  {
+    std::string input;
+    std::string output;
+    std::vector<std::pair<std::string, std::string>> values{};
+  };
+
   struct NativeFeature
   {
     std::string name;
@@ -245,6 +252,8 @@ namespace vix::engine::native
     std::vector<SourceGroup> sourceGroups{};
     std::vector<std::string> requiresFeatures{}; // All named features must be enabled.
     std::vector<NativeFeatureTargetUse> featureUses{};
+    // Deterministic template outputs compiled as private target sources.
+    std::vector<NativeConfiguredSource> configuredSources{};
   };
 
   struct TestRegistration

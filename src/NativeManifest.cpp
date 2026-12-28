@@ -133,7 +133,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers", "requires-features", "feature-uses"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers", "configured-sources", "requires-features", "feature-uses"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       target.requiresFeatures = feature_names(table, "requires-features", path);
@@ -166,6 +166,18 @@ namespace vix::engine::native
               for (const auto &[key, value] : as_table(*values, field + ".values"))
                 header.values.emplace_back(std::string{key.str()}, string_value(value, field + ".values." + std::string{key.str()}));
             return header;
+          });
+      if (const auto *sources = table.get("configured-sources"))
+        if (as_array(*sources, path + ".configured-sources").size() > 256)
+          fail(ParseErrorCode::invalid_value, path + ".configured-sources", "a target supports at most 256 configured sources", sources);
+      target.configuredSources = table_array<NativeConfiguredSource>(table, "configured-sources", path, false,
+          [&](const Table &item, const std::string &field) {
+            strict_keys(item, {"input", "output", "values"}, field);
+            NativeConfiguredSource source{required_string(item, "input", field), required_string(item, "output", field)};
+            if (const auto *values = item.get("values"))
+              for (const auto &[key, value] : as_table(*values, field + ".values"))
+                source.values.emplace_back(std::string{key.str()}, string_value(value, field + ".values." + std::string{key.str()}));
+            return source;
           });
       target.artifact = optional_string(table, "artifact", path);
       if (const auto standard = optional_string(table, "c-standard", path))

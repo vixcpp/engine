@@ -324,6 +324,7 @@ namespace vix::engine::native
     std::unordered_set<std::string_view> selected;
     for (const auto &artifact : plan.artifacts) selected.insert(artifact.target);
     for (const auto &header : plan.configuredHeaders) selected.insert(header.target);
+    for (const auto &source : plan.configuredSources) selected.insert(source.target);
     for (const auto &[name, identity] : workspace.targetIdentities)
       if (selected.contains(identity)) plan.targetNames.emplace(identity, name);
     for (auto &artifact : plan.artifacts)
@@ -332,6 +333,9 @@ namespace vix::engine::native
     for (auto &header : plan.configuredHeaders)
       if (const auto found = plan.targetNames.find(header.target); found != plan.targetNames.end())
         header.target = found->second;
+    for (auto &source : plan.configuredSources)
+      if (const auto found = plan.targetNames.find(source.target); found != plan.targetNames.end())
+        source.target = found->second;
     plan.requestedTarget = requested.value_or("");
   }
 }

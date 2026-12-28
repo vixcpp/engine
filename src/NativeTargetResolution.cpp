@@ -49,12 +49,15 @@ namespace vix::engine::native
           if (!platform) platform = native_host_source_platform();
           conditional = select_native_sources(target, *platform);
           if (!conditional.valid()) { languages.issues = std::move(conditional.issues); return languages; }
-          if (conditional.sources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
+          if (conditional.sources.empty() && target.configuredSources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
           { languages.issues.push_back("native target has no sources for the selected platform: " + target.name); return languages; }
           sources = &conditional.sources;
         }
         for (const auto &source : *sources)
           if (source_language(target, source) == NativeLanguage::c) languages.c = true;
+          else languages.cxx = true;
+        for (const auto &source : target.configuredSources)
+          if (source_language(target, source.output) == NativeLanguage::c) languages.c = true;
           else languages.cxx = true;
         if (target.artifact && target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx)
           languages.cxx = true;

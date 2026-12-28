@@ -37,6 +37,7 @@ namespace vix::engine::native
     invalid_configured_header,
     invalid_source_condition,
     invalid_feature,
+    invalid_configured_source,
   };
   [[nodiscard]] std::string_view to_string(ProjectValidationCode code) noexcept;
 

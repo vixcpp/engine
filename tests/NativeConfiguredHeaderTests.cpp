@@ -77,6 +77,48 @@ visibility="private"
 )";
   void model()
   {
+    const auto source = n::parse_native_manifest_text(R"(format=2
+[project]
+name="configured-source"
+[[targets]]
+name="app"
+kind="executable"
+[[targets.configured-sources]]
+input="main.cpp.in"
+output="main.cpp"
+values={VALUE="41"}
+)");
+    require(source.valid() && n::validate_native_project(*source.value).valid(), "configured source declaration was rejected");
+    auto invalidSource = *source.value;
+    invalidSource.format = 1;
+    require(!n::validate_native_project(invalidSource).valid(), "configured sources escaped format-version validation");
+    invalidSource = *source.value; invalidSource.targets.front().kind = n::TargetKind::interface_library;
+    require(!n::validate_native_project(invalidSource).valid(), "an interface target compiles configured sources");
+    invalidSource = *source.value; invalidSource.targets.front().configuredSources.front().output = "../escape.cpp";
+    const auto escape = n::validate_native_project(invalidSource);
+    require(!escape.valid() && std::any_of(escape.issues.begin(), escape.issues.end(), [](const auto &item) {
+      return item.code == n::ProjectValidationCode::invalid_configured_source;
+    }), "configured source traversal lacks its structured validation error");
+    invalidSource = *source.value; invalidSource.targets.front().configuredSources.front().output = "output.hpp";
+    require(!n::validate_native_project(invalidSource).valid(), "header was accepted as a generated translation unit");
+    invalidSource = *source.value;
+    invalidSource.targets.front().configuredSources.push_back({"other.in", "MAIN.cpp", {}});
+    require(!n::validate_native_project(invalidSource).valid(), "portable configured source output collision was accepted");
+    auto unknownSource = std::string{R"(format=2
+[project]
+name="unknown-source-property"
+[[targets]]
+name="app"
+kind="executable"
+[[targets.configured-sources]]
+input="main.cpp.in"
+output="main.cpp"
+visibility="public"
+)"};
+    const auto unknownResult = n::parse_native_manifest_text(unknownSource);
+    require(!unknownResult.valid() && unknownResult.issues.front().code == n::ParseErrorCode::unknown_field &&
+        unknownResult.issues.front().fieldPath.find("visibility") != std::string::npos,
+        "configured source silently accepted a header-only visibility field");
     auto parsed = n::parse_native_manifest_text(manifest);
     if (!parsed.valid()) for (const auto &issue : parsed.issues) std::cerr << issue.fieldPath << ": " << issue.message << '\n';
     require(parsed.valid() && n::validate_native_project(*parsed.value).valid(), "configured header manifest was rejected");
@@ -118,6 +160,209 @@ visibility="private"
   {
     if (!result.success()) { std::cerr << result.diagnostic << '\n'; for (const auto &task : result.execution.taskResults) std::cerr << task.output; }
     require(result.success(), "configured native build failed");
+  }
+  void configured_sources_contract(const fs::path &root, const std::string &self)
+  {
+    const std::string declaration = R"(format=2
+[project]
+name="generated-cpp"
+[[targets]]
+name="core"
+kind="static"
+includes={private=["include"]}
+[[targets.configured-sources]]
+input="source.in"
+output="nested/value.cpp"
+values={VALUE="41"}
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.cpp", "extra.cpp"]
+uses={private=["core"]}
+[[targets]]
+name="unused"
+kind="static"
+default-build=false
+[[targets.configured-sources]]
+input="missing-template.in"
+output="unused.cpp"
+[[tests]]
+name="compiles"
+target="unused"
+kind="compile-pass"
+)";
+    write(root / "vix.toml", declaration);
+    write(root / "include/control.hpp", "inline constexpr int adjustment=0;\n");
+    write(root / "source.in", "#include \"control.hpp\"\nint value(){return @VALUE@+adjustment;}\n");
+    write(root / "missing-template.in", "@UNKNOWN_IN_AN_UNSELECTED_TARGET@\n");
+    write(root / "main.cpp", "int value();int extra();int main(){return value()+extra();}\n");
+    write(root / "extra.cpp", "int extra(){return 0;}\n");
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    Engine engine;
+    const auto before = engine.build(request); check(before);
+    require(before.plan.configuredSources.size() == 1 && before.plan.configuredHeaders.empty() && before.plan.configuredSources.front().written,
+        "generated source missing or an unselected template was read");
+    const auto source = before.plan.configuredSources.front().path;
+    const auto executable = std::find_if(before.plan.artifacts.begin(), before.plan.artifacts.end(), [](const auto &item) { return item.target == "app"; })->path;
+    const auto run = [&](int value) {
+      process::Command command; command.argv = {executable.string()}; const auto result = process::execute(command);
+      require(result.started && result.exitCode == value, "linked executable does not match configured source bytes");
+    };
+    run(41);
+    const auto timestamp = fs::last_write_time(source);
+    const auto warm = engine.build(request); check(warm);
+    require(warm.plan.tasks.empty() && !warm.plan.configuredSources.front().written && fs::last_write_time(source) == timestamp,
+        "unchanged generated source was rewritten or rebuilt");
+    for (const auto value : {42, 41})
+    {
+      auto changed = declaration; changed.replace(changed.find("VALUE=\"41\""), 10, "VALUE=\"" + std::to_string(value) + "\"");
+      write(root / "vix.toml", changed);
+      const auto built = engine.build(request); check(built); run(value);
+      require(std::none_of(built.plan.tasks.begin(), built.plan.tasks.end(), [](const auto &task) {
+        return task.id.starts_with("compile:app:");
+      }), "configured source change recompiled unrelated translation units");
+      if (value == 41)
+        require(std::none_of(built.plan.tasks.begin(), built.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) &&
+            std::any_of(built.plan.tasks.begin(), built.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Archive; }) &&
+            std::any_of(built.plan.tasks.begin(), built.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Link; }),
+            "return to a cached generated source did not update archive and executable");
+    }
+    write(source.parent_path() / "control.hpp", "inline constexpr int adjustment=1;\n");
+    const auto priority = engine.build(request); check(priority); run(42);
+    require(std::any_of(priority.plan.tasks.begin(), priority.plan.tasks.end(), [](const auto &task) { return task.id == "compile:core:0"; }),
+        "a newly preferred quoted include did not invalidate generated source compilation");
+    fs::remove(source.parent_path() / "control.hpp");
+    check(engine.build(request)); run(41);
+    for (unsigned index = 0; index < 4096; ++index)
+      write(source.parent_path() / ("namespace-limit-" + std::to_string(index)), "");
+    const auto limited = engine.build(request);
+    require(!limited.success() && limited.diagnostic.find("include namespace") != std::string::npos,
+        "generated include namespace exceeded its resource limits without failing closed");
+    for (unsigned index = 0; index < 4096; ++index)
+      fs::remove(source.parent_path() / ("namespace-limit-" + std::to_string(index)));
+    check(engine.build(request)); run(41);
+    const auto recovered = engine.build(request); check(recovered); require(recovered.plan.tasks.empty(), "generated source did not become current");
+    const auto oldExecutable = sha256_file(executable);
+    write(root / "source.in", "int value(){return 99;}\n");
+    const auto stale = engine.execute_native_plan(recovered.plan, {});
+    require(!stale.success() && stale.execution.tasksRun == 0 && sha256_file(executable) == oldExecutable,
+        "changed template reused an earlier plan or overwrote its published executable");
+    write(root / "source.in", "#include \"control.hpp\"\nint value(){return @VALUE@+adjustment;}\n");
+    write(source, "int value(){return 99;}\n"); fs::last_write_time(source, timestamp);
+    check(engine.build(request)); run(41);
+    fs::remove(source);
+    check(engine.build(request)); run(41);
+    auto left = std::async(std::launch::async, [&] { return engine.build(request); });
+    auto right = std::async(std::launch::async, [&] { return engine.build(request); });
+    const auto first = left.get(), second = right.get(); check(first); check(second);
+    require(first.plan.tasks.empty() && second.plan.tasks.empty(), "concurrent current generated source builds did extra work");
+    fs::remove(source);
+    const auto external = root.parent_path() / "external-value.cpp";
+    write(external, "int value(){return 99;}\n");
+    fs::create_symlink(external, source);
+    const auto aliased = engine.build(request);
+    require(!aliased.success() && sha256_file(external) == sha256_hex("int value(){return 99;}\n") && sha256_file(executable) == oldExecutable,
+        "generated source followed a symlink or damaged its target");
+    fs::remove(source);
+    check(engine.build(request)); run(41);
+    request.compiler = self;
+    const auto ownedBaseline = engine.build(request); check(ownedBaseline);
+    const auto ownedExecutable = std::find_if(ownedBaseline.plan.artifacts.begin(), ownedBaseline.plan.artifacts.end(), [](const auto &item) { return item.target == "app"; })->path;
+    const auto ownedIdentity = sha256_file(ownedExecutable);
+    process::Command ownedCommand; ownedCommand.argv = {ownedExecutable.string()};
+    require(ownedIdentity.has_value() && process::execute(ownedCommand).exitCode == 41,
+        "mutation fixture lacks a valid published baseline executable");
+    auto changedNamespace = declaration;
+    changedNamespace.insert(changedNamespace.find("[[targets.configured-sources]]"), "definitions={private=[\"VIX_MUTATE_INCLUDE_NAMESPACE=1\"]}\n");
+    write(root / "vix.toml", changedNamespace);
+    const auto namespaceMutation = engine.build(request);
+    require(!namespaceMutation.success() && namespaceMutation.diagnostic.find("native include search path changed during compilation") != std::string::npos &&
+        sha256_file(ownedExecutable) == ownedIdentity &&
+        std::any_of(namespaceMutation.execution.taskResults.begin(), namespaceMutation.execution.taskResults.end(), [](const auto &task) {
+          return task.taskId == "compile:core:0" && task.started && task.exitCode == 0;
+        }), "real compilation certified an include namespace changed after planning");
+    fs::remove(namespaceMutation.plan.configuredSources.front().path.parent_path() / "control.hpp");
+    write(root / "vix.toml", declaration); check(engine.build(request));
+    auto mutated = declaration;
+    mutated.insert(mutated.find("[[targets.configured-sources]]"), "definitions={private=[\"VIX_MUTATE_SOURCE=1\"]}\n");
+    write(root / "vix.toml", mutated);
+    const auto mutation = engine.build(request);
+    require(!mutation.success() && mutation.diagnostic.find("configuration input changed") != std::string::npos &&
+        sha256_file(ownedExecutable) == ownedIdentity && sha256_file(executable) == oldExecutable &&
+        std::any_of(mutation.execution.taskResults.begin(), mutation.execution.taskResults.end(), [](const auto &task) {
+          return task.taskId.starts_with("compile:core:") && task.started && task.exitCode == 0;
+        }), "real compilation accepted changed generated source evidence");
+    for (const auto &publication : mutation.plan.publications)
+      require(!fs::exists(publication.temporaryPath), "failed generated source build retained temporary artifacts");
+    require(process::execute(ownedCommand).exitCode == 41, "failed generated-source publication changed prior executable behavior");
+    write(root / "vix.toml", declaration); request.compiler = VIX_ENGINE_TEST_COMPILER;
+    check(engine.build(request)); run(41);
+    // A generated source is a valid single translation unit for compiler checks.
+    write(root / "missing-template.in", "static_assert(true);\n");
+    const auto checked = engine.check_native_compile_test(request, "compiles"); check(checked);
+    require(checked.execution.tasksRun == 1 && checked.plan.artifacts.empty(), "configured source compiler check was cached or linked");
+    write(root / "member/vix.toml", declaration);
+    write(root / "member/main.cpp", "int value();int extra();int main(){return value()+extra();}\n");
+    write(root / "member/extra.cpp", "int extra(){return 0;}\n");
+    write(root / "member/source.in", "int value(){return @VALUE@;}\n");
+    fs::create_directories(root / "member/include");
+    write(root / "member/missing-template.in", "@UNKNOWN_IN_AN_UNSELECTED_TARGET@\n");
+    write(root / "vix.toml", "format=2\n[project]\nname=\"source-workspace\"\n[[workspace.members]]\nname=\"member\"\npath=\"member\"\n");
+    const auto workspace = engine.build(request); check(workspace);
+    require(workspace.plan.configuredSources.size() == 1 && workspace.plan.configuredSources.front().target == "member::core",
+        "workspace configured source lost its owner identity");
+    process::Command command;
+    for (const auto &artifact : workspace.plan.artifacts) if (artifact.target == "member::app") command.argv = {artifact.path.string()};
+    require(!command.argv.empty() && process::execute(command).exitCode == 41, "workspace generated source used the root template");
+  }
+  void configured_c_sources_contract(const fs::path &root)
+  {
+    write(root / "vix.toml", R"(format=2
+[project]
+name="mixed-generated-source"
+[[targets]]
+name="mixed"
+kind="executable"
+c-standard="c11"
+sources=["main.cpp"]
+[[targets.configured-headers]]
+input="api.in"
+output="value.h"
+visibility="private"
+[[targets.configured-sources]]
+input="value.in"
+output="nested/value.c"
+values={VALUE="41"}
+[[targets]]
+name="c-only"
+kind="executable"
+default-build=false
+c-standard="c11"
+[[targets.configured-sources]]
+input="main.in"
+output="main.c"
+values={VALUE="42"}
+)");
+    write(root / "api.in", "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint value(void);\n#ifdef __cplusplus\n}\n#endif\n");
+    write(root / "main.cpp", "#include <value.h>\nint main(){return value();}\n");
+    write(root / "value.in", "#include <value.h>\n#if defined(__cplusplus) || __STDC_VERSION__ != 201112L\n#error wrong_generated_c_language\n#endif\nint value(void){return @VALUE@;}\n");
+    write(root / "main.in", "#if defined(__cplusplus) || __STDC_VERSION__ != 201112L\n#error wrong_generated_c_only_language\n#endif\nint main(void){return @VALUE@;}\n");
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.profile = "release";
+    Engine engine;
+    const auto mixed = engine.build(request); check(mixed);
+    require(mixed.plan.minimumCStandards.at("mixed") == n::CStandard::c11 && mixed.plan.minimumCxxStandards.contains("mixed"),
+        "generated C source was omitted from mixed-language requirements");
+    process::Command command; command.argv = {mixed.plan.artifacts.front().path.string()};
+    require(process::execute(command).exitCode == 41, "generated C source did not link through the C++ driver");
+    request.target = "c-only"; request.compiler = "missing-unused-cxx-compiler";
+    const auto cOnly = engine.build(request); check(cOnly);
+    require(cOnly.plan.minimumCxxStandards.empty() && cOnly.plan.minimumCStandards.at("c-only") == n::CStandard::c11,
+        "C-only generated source required an unused C++ compiler");
+    command.argv = {cOnly.plan.artifacts.front().path.string()};
+    require(process::execute(command).exitCode == 42, "generated C-only executable has the wrong content");
+    const auto warm = engine.build(request); check(warm);
+    require(warm.plan.tasks.empty() && !warm.plan.configuredSources.front().written, "generated C-only build did extra work");
   }
   void build_contract(const fs::path &root)
   {
@@ -163,6 +408,8 @@ visibility="private"
     blocked.replace(blocked.find("VALUE=\"41\""), 10, "VALUE=\"43\"");
     write(root / "vix.toml", blocked);
     const auto failedPublication = engine.build(request);
+    if (failedPublication.diagnostic.find("atomically publish configured header") == std::string::npos)
+      std::cerr << "unexpected publication failure: " << failedPublication.diagnostic << '\n';
     require(!failedPublication.success() && failedPublication.diagnostic.find("atomically publish configured header") != std::string::npos &&
         sha256_file(header) == headerBeforeFailure && sha256_file(executable) == artifactBeforeFailure,
         "failed configured publication replaced a complete header or executable");
@@ -385,6 +632,18 @@ int main(int argc, char **argv)
         }
       if (!modified) return 222;
     }
+    if (std::find(arguments.begin(), arguments.end(), "-DVIX_MUTATE_INCLUDE_NAMESPACE=1") != arguments.end())
+    {
+      const auto source = std::find(arguments.begin(), arguments.end(), "-c");
+      if (source != arguments.end() && source + 1 != arguments.end() && (source + 1)->find(".vix-generated") != std::string::npos)
+        write(fs::path{*(source + 1)}.parent_path() / "control.hpp", "inline constexpr int adjustment=1;\n");
+    }
+    if (std::find(arguments.begin(), arguments.end(), "-DVIX_MUTATE_SOURCE=1") != arguments.end())
+    {
+      const auto source = std::find(arguments.begin(), arguments.end(), "-c");
+      if (source != arguments.end() && source + 1 != arguments.end() && (source + 1)->find(".vix-generated") != std::string::npos)
+        write(*(source + 1), "int value(){return 99;}\n");
+    }
     process::Command command; command.argv = {VIX_ENGINE_TEST_COMPILER};
     command.argv.insert(command.argv.end(), arguments.begin(), arguments.end());
     const auto result = process::execute(command);
@@ -396,9 +655,11 @@ int main(int argc, char **argv)
   rendering(); model();
 #ifdef VIX_ENGINE_TEST_COMPILER
   Root root; build_contract(root.path);
+  configured_sources_contract(root.path / "sources", fs::absolute(argv[0]).string());
   execution_mutation_contract(root.path / "execution", fs::absolute(argv[0]).string());
   concurrent_contract(root.path / "concurrent");
   c_contract(root.path / "c");
+  configured_c_sources_contract(root.path / "c-sources");
   small_templates_contract(root.path / "small");
 #endif
 }

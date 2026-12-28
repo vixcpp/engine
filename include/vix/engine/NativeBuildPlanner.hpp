@@ -94,7 +94,7 @@ namespace vix::engine::native
     std::map<std::string, CxxStandard> minimumCxxStandards;
     std::map<std::string, CStandard> minimumCStandards; // Only targets compiling C.
     std::map<std::string, NativeCompileOptions> compileRequirements;
-    struct ConfiguredHeaderOutput
+    struct ConfiguredFileOutput
     {
       std::string target;
       std::string relativePath;
@@ -102,7 +102,9 @@ namespace vix::engine::native
       bool written{false};
       UsageVisibility visibility{UsageVisibility::private_};
     };
-    std::vector<ConfiguredHeaderOutput> configuredHeaders;
+    using ConfiguredHeaderOutput = ConfiguredFileOutput;
+    std::vector<ConfiguredFileOutput> configuredHeaders;
+    std::vector<ConfiguredFileOutput> configuredSources;
     struct CompilerCheck
     {
       NativeTestKind kind{NativeTestKind::compile_fail};
