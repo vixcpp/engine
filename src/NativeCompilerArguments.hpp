@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_NATIVE_COMPILER_ARGUMENTS_HPP
 #define VIX_ENGINE_NATIVE_COMPILER_ARGUMENTS_HPP
 #include "NativeCompileRequirements.hpp"
+#include "NativeMacroDefinition.hpp"
 #include <filesystem>
 
 namespace vix::engine::native::detail
@@ -52,12 +53,19 @@ namespace vix::engine::native::detail
       else if (const auto definition = scalar("-D"))
       {
         if (definition->empty()) { reject(); return result; }
+        // GCC and Clang differ on command-line macro-name line splices.
+        // A portable reserved-identity check cannot guess their interpretation.
+        if (std::string_view{*definition}.substr(0, definition->find('=')).find_first_of("\r\n") != std::string::npos)
+        { reject(); return result; }
         result.arguments.push_back("-D" + *definition); result.definitions.push_back(*definition);
+        if (native_macro_identifier(*definition) == "NDEBUG") result.requirements.assertions = false;
       }
       else if (const auto undefined = scalar("-U"))
       {
-        if (undefined->empty() || *undefined == "_GLIBCXX_USE_CXX11_ABI") { reject(); return result; }
+        if (undefined->empty() || undefined->find_first_of("\r\n") != std::string::npos ||
+            native_macro_identifier(*undefined) == "_GLIBCXX_USE_CXX11_ABI") { reject(); return result; }
         result.arguments.push_back("-U" + *undefined);
+        if (native_macro_identifier(*undefined) == "NDEBUG") result.requirements.assertions = true;
       }
       else
       {

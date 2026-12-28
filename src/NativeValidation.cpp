@@ -1,6 +1,7 @@
 #include <vix/engine/NativeValidation.hpp>
 #include "NativeCompileRequirements.hpp"
 #include "PortableOutputPath.hpp"
+#include "NativeMacroDefinition.hpp"
 #include "ConfiguredHeaderTemplate.hpp"
 #include "NativeSourceSelectionInternal.hpp"
 #include "NativeFeatureNames.hpp"
@@ -115,10 +116,8 @@ namespace vix::engine::native
         {
           const auto equal = definition.find('=');
           const std::string_view macro(definition.data(), equal == std::string::npos ? definition.size() : equal);
-          const bool identifier = !macro.empty() &&
-            ((macro.front() >= 'A' && macro.front() <= 'Z') || (macro.front() >= 'a' && macro.front() <= 'z') || macro.front() == '_') &&
-            std::all_of(macro.begin() + 1, macro.end(), [](char c) { return alnum(c) || c == '_'; });
-          if (!identifier || definition.starts_with("-D") || definition.starts_with("/D"))
+          const auto identifier = detail::native_macro_identifier(definition);
+          if (!identifier || *identifier != macro || definition.starts_with("-D") || definition.starts_with("/D"))
             add(result, ProjectValidationCode::invalid_compile_definition, subject, "compile definition must be a logical NAME or NAME=value, not a compiler option");
         }
       }

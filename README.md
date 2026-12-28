@@ -896,6 +896,41 @@ contract and are not supported by this backend. This validation also applies
 to consumed SDK link-option lists; library paths belong in resolved SDK inputs.
 External CMake projects retain their own option policies.
 
+## Native Assertion Requirements
+
+Format 2 compilation requirements can explicitly enable or disable the initial
+standard assertion state for both C and C++:
+
+```toml
+[[targets]]
+name = "unit-tests"
+kind = "executable"
+sources = ["tests.cpp"]
+compile = { private = { assertions = true } }
+```
+
+The GCC/Clang backend applies `-UNDEBUG` after Release profile definitions when
+assertions are enabled, or `-DNDEBUG` when they are disabled. Absence preserves
+the existing profile behavior. Public/interface requirements propagate like
+other semantic compilation constraints; contradictory requirements fail instead
+of depending on target traversal order. An explicit `NDEBUG` definition conflicts
+with enabled assertions even if its value is zero. Source code remains free to
+change its own macro state; this option controls the initial compilation state.
+The exact commands remain part of normal object/cache and link-input identities.
+
+Temporary `-c -UNDEBUG` / `-c -DNDEBUG` arguments keep their significant order
+and remain scoped to the selected target. They cannot contradict a declared
+assertion requirement. Macro spelling checks preserve literal argv while also
+recognizing reserved identifiers with whitespace or function-like forms. Distinct
+extended identifiers are not mistaken for reserved prefixes. Macro declarators
+containing line breaks are rejected because qualified GCC and Clang drivers
+interpret command-line name splicing differently; literal arguments are never
+rewritten to guess a common meaning. SDK ABI
+constraints therefore cannot be bypassed by spelling the ABI macro differently.
+The native-to-CMake bridge continues to reject typed compilation requirements
+it cannot preserve. Other native toolchain backends must supply their own
+assertion-flag mapping; this is not a cross-platform qualification claim.
+
 ## Native Artifact Names and Shared Versions
 
 Format 2 keeps logical target identities separate from produced filenames:

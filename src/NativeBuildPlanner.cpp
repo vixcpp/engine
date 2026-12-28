@@ -7,6 +7,7 @@
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
 #include "NativeCompilerArguments.hpp"
+#include "NativeMacroDefinition.hpp"
 
 #include <vix/engine/CompilationPolicy.hpp>
 #include <vix/engine/ToolIdentity.hpp>
@@ -1552,6 +1553,9 @@ namespace vix::engine::native
         if (const auto field = detail::merge_compile_options(sdk, compile, hasCxx))
         { plan.issues.push_back("target " + name + ": incompatible SDK compile requirement '" + std::string{*field} + "'"); return false; }
       }
+      if (compile.assertions.value_or(false) && std::any_of(definitions.begin(), definitions.end(),
+          [](const auto &definition) { return detail::native_macro_identifier(definition) == "NDEBUG"; }))
+      { plan.issues.push_back("target " + name + ": enabled assertions contradict an explicit NDEBUG definition"); return false; }
       auto requestedRequirements = compile;
       if (const auto field = detail::merge_compile_options(extra.requirements, requestedRequirements, hasCxx))
       { plan.issues.push_back("compiler arguments contradict native requirement '" + std::string{*field} + "' for target " + name); return false; }
@@ -1588,16 +1592,16 @@ namespace vix::engine::native
         abiDefinitions.insert(abiDefinitions.end(), extra.definitions.begin(), extra.definitions.end());
         for (const auto &definition : abiDefinitions)
         {
-          if (definition == abiMacro ||
-              definition.starts_with(std::string{abiMacro} + "="))
+          const auto text = detail::trim_native_macro_space(definition);
+          if (detail::native_macro_identifier(text) == abiMacro)
           {
-            const auto value = definition == abiMacro
-                                   ? std::string{"1"}
-                                   : definition.substr(abiMacro.size() + 1);
+            const auto suffix = detail::trim_native_macro_space(text.substr(abiMacro.size()));
+            const auto value = suffix.empty() ? std::string_view{"1"} : suffix.front() == '=' ?
+                detail::trim_native_macro_space(suffix.substr(1)) : std::string_view{"unsupported macro shape"};
             if (value != sdkUsage->libstdcxxAbi)
             {
               plan.issues.emplace_back(
-                  "native target " + name + " selects libstdc++ ABI " + value +
+                  "native target " + name + " selects libstdc++ ABI " + std::string{value} +
                   " but the selected Vix SDK uses ABI " + sdkUsage->libstdcxxAbi);
               return false;
             }

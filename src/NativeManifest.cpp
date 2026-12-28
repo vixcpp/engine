@@ -106,7 +106,7 @@ namespace vix::engine::native
         {
           const auto field = path + ".compile." + std::string{key};
           const auto &values = as_table(*group, field);
-          strict_keys(values, {"exceptions", "rtti", "pic", "warnings", "warnings-as-errors"}, field);
+          strict_keys(values, {"exceptions", "rtti", "pic", "warnings", "warnings-as-errors", "assertions"}, field);
           NativeCompileOptions options;
           const auto boolean = [&](std::string_view name) -> std::optional<bool> {
             const auto *value = values.get(name);
@@ -115,7 +115,7 @@ namespace vix::engine::native
             return value->value<bool>();
           };
           options.exceptions = boolean("exceptions"); options.rtti = boolean("rtti"); options.pic = boolean("pic");
-          options.warningsAsErrors = boolean("warnings-as-errors");
+          options.warningsAsErrors = boolean("warnings-as-errors"); options.assertions = boolean("assertions");
           if (const auto warnings = optional_string(values, "warnings", field))
           {
             if (*warnings == "default") options.warnings = NativeWarningMode::default_;

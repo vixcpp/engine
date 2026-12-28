@@ -166,6 +166,7 @@ namespace vix::engine::native
     std::optional<bool> pic{}; // Request PIC; false leaves driver defaults.
     std::optional<NativeWarningMode> warnings{};
     std::optional<bool> warningsAsErrors{};
+    std::optional<bool> assertions{}; // Initial NDEBUG state for C and C++.
     friend bool operator==(const NativeCompileOptions &, const NativeCompileOptions &) = default;
   };
 

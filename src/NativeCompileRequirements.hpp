@@ -27,6 +27,7 @@ namespace vix::engine::native::detail
     if (cxx && !merge_compile_value(from.exceptions, into.exceptions)) return "exceptions";
     if (cxx && !merge_compile_value(from.rtti, into.rtti)) return "rtti";
     if (!merge_compile_value(from.pic, into.pic)) return "pic";
+    if (!merge_compile_value(from.assertions, into.assertions)) return "assertions";
     if (policies && !merge_compile_value(from.warnings, into.warnings)) return "warnings";
     if (policies && !merge_compile_value(from.warningsAsErrors, into.warningsAsErrors)) return "warnings-as-errors";
     return std::nullopt;
