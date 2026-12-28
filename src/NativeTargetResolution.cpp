@@ -1,4 +1,5 @@
 #include <vix/engine/NativeTargetResolution.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 
 #include <map>
 #include <utility>
@@ -36,10 +37,22 @@ namespace vix::engine::native
     { languages.issues.emplace_back("native project has no buildable targets"); return languages; }
     const auto selection = resolve_targets(*targets, requested, defaultTargets.empty() ? roots : defaultTargets);
     if (!selection.valid()) { languages.issues = selection.issues; return languages; }
+    std::optional<NativeSourcePlatform> platform;
     for (const auto &target : *targets)
       if (selection.selected.contains(target.name))
       {
-        for (const auto &source : target.sources)
+        NativeSourceSelection conditional;
+        const auto *sources = &target.sources;
+        if (!target.sourceGroups.empty())
+        {
+          if (!platform) platform = native_host_source_platform();
+          conditional = select_native_sources(target, *platform);
+          if (!conditional.valid()) { languages.issues = std::move(conditional.issues); return languages; }
+          if (conditional.sources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
+          { languages.issues.push_back("native target has no sources for the selected platform: " + target.name); return languages; }
+          sources = &conditional.sources;
+        }
+        for (const auto &source : *sources)
           if (source_language(target, source) == NativeLanguage::c) languages.c = true;
           else languages.cxx = true;
         if (target.artifact && target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx)

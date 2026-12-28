@@ -1,7 +1,9 @@
 #include <vix/engine/NativeValidation.hpp>
 #include "NativeCompileRequirements.hpp"
 #include "ConfiguredHeaderTemplate.hpp"
+#include "NativeSourceSelectionInternal.hpp"
 #include <set>
+#include <map>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -109,6 +111,25 @@ namespace vix::engine::native
           if (normalized.empty()) add(result, ProjectValidationCode::invalid_path, target.name, "source must be a normalized project-relative path that stays within the project root");
           else if (!sources.insert(normalized).second) add(result, ProjectValidationCode::duplicate_source, target.name, "duplicate normalized source path: " + normalized);
         }
+        std::map<std::string, std::vector<const NativeTarget::SourceGroup *>> conditionalSources;
+        if (target.sourceGroups.size() <= 256)
+        {
+          for (const auto &group : target.sourceGroups)
+            for (const auto &source : group.sources)
+            {
+              const auto normalized = normalize_project_relative_path(source);
+              if (normalized.empty())
+              { add(result, ProjectValidationCode::invalid_path, target.name + ".source-groups", "conditional sources must remain project-relative"); continue; }
+              if (sources.contains(normalized))
+                add(result, ProjectValidationCode::duplicate_source, target.name, "conditional source duplicates an unconditional source: " + normalized);
+              auto &previous = conditionalSources[normalized];
+              if (std::any_of(previous.begin(), previous.end(), [&](const auto *other) {
+                    return detail::source_group_conditions_overlap(group, *other);
+                  }))
+                add(result, ProjectValidationCode::duplicate_source, target.name, "conditional source groups overlap for source: " + normalized);
+              previous.push_back(&group);
+            }
+        }
         if (target.artifact && normalize_project_relative_path(*target.artifact).empty())
           add(result, ProjectValidationCode::invalid_path, target.name + ".artifact",
               "imported artifact must be a project-relative path that remains inside the project root");
@@ -179,6 +200,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_system_requirement: return "invalid_system_requirement";
     case ProjectValidationCode::invalid_compile_requirement: return "invalid_compile_requirement";
     case ProjectValidationCode::invalid_configured_header: return "invalid_configured_header";
+    case ProjectValidationCode::invalid_source_condition: return "invalid_source_condition";
     }
     return "unknown_constraint";
   }
@@ -237,12 +259,12 @@ namespace vix::engine::native
       if (target.name.empty()) add(result, ProjectValidationCode::invalid_target_name, "target", "target name must be nonempty");
       if (!targets.emplace(target.name, &target).second)
         add(result, ProjectValidationCode::duplicate_target, target.name, "target names must be unique");
-      if (is_compiled(target.kind) && target.sources.empty() && !target.artifact)
+      if (is_compiled(target.kind) && target.sources.empty() && target.sourceGroups.empty() && !target.artifact)
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "compiled targets require at least one source");
       if (target.artifact)
       {
         if (project.format != 2 || (target.kind != TargetKind::static_library && target.kind != TargetKind::shared_library) ||
-            !target.sources.empty() || target.cStandard || target.cxxStandard)
+            !target.sources.empty() || !target.sourceGroups.empty() || target.cStandard || target.cxxStandard)
           add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
               "imported artifacts require format 2, a static/shared library kind, no sources and no compilation standard");
         if (target.kind == TargetKind::shared_library)
@@ -257,8 +279,20 @@ namespace vix::engine::native
             add(result, ProjectValidationCode::invalid_imported_target, target.name + ".definitions",
                 "imported targets have no private compilation; expose definitions as public/interface requirements");
       }
-      if (target.kind == TargetKind::interface_library && !target.sources.empty())
+      if (target.kind == TargetKind::interface_library && (!target.sources.empty() || !target.sourceGroups.empty()))
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "interface targets cannot declare compiled sources");
+      if ((!target.sourceGroups.empty() && project.format != 2) || target.sourceGroups.size() > 256)
+        add(result, ProjectValidationCode::invalid_source_condition, target.name + ".source-groups", "source groups require format 2 and at most 256 groups per target");
+      if (target.sourceGroups.size() <= 256)
+      {
+        for (const auto &group : target.sourceGroups)
+        {
+          if (group.sources.empty())
+            add(result, ProjectValidationCode::invalid_target_sources, target.name + ".source-groups", "source groups require a nonempty source list");
+          if (!detail::valid_source_group_condition(group))
+            add(result, ProjectValidationCode::invalid_source_condition, target.name + ".source-groups.when", "source groups require known, unique OS/architecture values and at least one condition");
+        }
+      }
       for (const auto &requirement : target.systemRequirements)
       {
         if (project.format != 2 || requirement.kind != SystemRequirementKind::threads)
@@ -430,7 +464,7 @@ namespace vix::engine::native
       else if (found->second->kind != TargetKind::executable)
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration target must be executable");
       else if (test.kind == NativeTestKind::compile_fail &&
-          (found->second->defaultBuild || found->second->sources.size() != 1 || found->second->artifact))
+          (found->second->defaultBuild || !detail::compile_test_has_single_platform_source(*found->second) || found->second->artifact))
         add(result, ProjectValidationCode::invalid_test, test.name, "compile-fail requires one source on an executable target with default-build=false");
     }
     validate_project_paths(project, result);
@@ -439,7 +473,8 @@ namespace vix::engine::native
 
   ProjectValidationResult validate_native_project_paths(const NativeProject &project,
                                                  const std::filesystem::path &projectRoot,
-                                                 bool requireExistingSources)
+                                                 bool requireExistingSources,
+                                                 const NativeSourcePlatform *platform)
   {
     ProjectValidationResult result;
     std::error_code ec;
@@ -449,7 +484,8 @@ namespace vix::engine::native
       add(result, ProjectValidationCode::invalid_path, projectRoot.string(), "project root cannot be canonicalized");
       return result;
     }
-    auto check = [&](const std::string &raw, bool file, const std::string &subject, std::string_view role = "source")
+    std::optional<NativeSourcePlatform> host;
+    auto check = [&](const std::string &raw, bool file, const std::string &subject, std::string_view role = "source", bool available = true)
     {
       const auto normalized = normalize_project_relative_path(raw);
       if (normalized.empty())
@@ -480,7 +516,7 @@ namespace vix::engine::native
           return;
         }
       }
-      if (file && requireExistingSources && !std::filesystem::is_regular_file(full, ec))
+      if (file && requireExistingSources && available && !std::filesystem::is_regular_file(full, ec))
       {
         ec.clear();
         add(result, ProjectValidationCode::invalid_path, subject, std::string{role} + " file does not exist");
@@ -493,6 +529,17 @@ namespace vix::engine::native
     {
       for (const auto &header : target.configuredHeaders) check(header.input, true, target.name + ".configured-headers.input", "template");
       for (const auto &source : target.sources) check(source, true, target.name);
+      if (target.sourceGroups.size() > 256)
+      { add(result, ProjectValidationCode::invalid_source_condition, target.name, "a target supports at most 256 source groups"); continue; }
+      for (const auto &group : target.sourceGroups)
+      {
+        if (!platform && !host) host = native_host_source_platform();
+        const auto selected = native_source_group_matches(group, platform ? *platform : *host);
+        if (!selected)
+        { add(result, ProjectValidationCode::invalid_source_condition, target.name, "source-group selection requires known target platform facts"); continue; }
+        for (const auto &source : group.sources)
+          check(source, true, target.name + ".source-groups", "source", *selected);
+      }
       if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact");
       for (const auto &group : target.includes)
         for (const auto &include : group.paths) check(include, false, target.name);

@@ -18,6 +18,34 @@ namespace vix::engine::native
   enum class CxxStandard { cxx20, cxx23 };
   enum class CStandard { c99, c11, c17 };
   enum class NativeLanguage { c, cxx };
+  enum class NativeOperatingSystem { linux_, windows, macos, android, wasi };
+  enum class NativeArchitecture { x86_64, aarch64, x86_32, arm32, riscv64, wasm32, wasm64 };
+  [[nodiscard]] constexpr std::string_view to_string(NativeOperatingSystem value) noexcept
+  {
+    switch (value)
+    {
+    case NativeOperatingSystem::linux_: return "linux";
+    case NativeOperatingSystem::windows: return "windows";
+    case NativeOperatingSystem::macos: return "macos";
+    case NativeOperatingSystem::android: return "android";
+    case NativeOperatingSystem::wasi: return "wasi";
+    }
+    return "unknown";
+  }
+  [[nodiscard]] constexpr std::string_view to_string(NativeArchitecture value) noexcept
+  {
+    switch (value)
+    {
+    case NativeArchitecture::x86_64: return "x86_64";
+    case NativeArchitecture::aarch64: return "aarch64";
+    case NativeArchitecture::x86_32: return "i686";
+    case NativeArchitecture::arm32: return "arm";
+    case NativeArchitecture::riscv64: return "riscv64";
+    case NativeArchitecture::wasm32: return "wasm32";
+    case NativeArchitecture::wasm64: return "wasm64";
+    }
+    return "unknown";
+  }
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
   enum class NativeTestKind { run, compile_fail };
@@ -183,6 +211,13 @@ namespace vix::engine::native
     std::vector<NativeCompileRequirement> compileRequirements{};
     bool defaultBuild{true}; // Format 2: explicit selection/dependencies still build it.
     std::vector<NativeConfiguredHeader> configuredHeaders{};
+    struct SourceGroup
+    {
+      std::vector<std::string> sources;
+      std::vector<NativeOperatingSystem> operatingSystems;
+      std::vector<NativeArchitecture> architectures;
+    };
+    std::vector<SourceGroup> sourceGroups{};
   };
 
   struct TestRegistration

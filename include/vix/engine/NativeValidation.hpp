@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_NATIVE_VALIDATION_HPP
 #define VIX_ENGINE_NATIVE_VALIDATION_HPP
 #include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -34,6 +35,7 @@ namespace vix::engine::native
     invalid_system_requirement,
     invalid_compile_requirement,
     invalid_configured_header,
+    invalid_source_condition,
   };
   [[nodiscard]] std::string_view to_string(ProjectValidationCode code) noexcept;
 
@@ -58,6 +60,7 @@ namespace vix::engine::native
   [[nodiscard]] ProjectValidationResult validate_native_project(const NativeProject &project);
   [[nodiscard]] ProjectValidationResult validate_native_project_paths(
       const NativeProject &project, const std::filesystem::path &root,
-      bool requireExistingSources = true);
+      bool requireExistingSources = true,
+      const NativeSourcePlatform *platform = nullptr);
 }
 #endif

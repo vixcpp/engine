@@ -1,4 +1,5 @@
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/Process.hpp>
@@ -53,6 +54,14 @@ namespace vix::engine::native
       constexpr std::string_view arch{"aarch64"};
 #elif defined(__i386__) || defined(_M_IX86)
       constexpr std::string_view arch{"i686"};
+#elif defined(__arm__) || defined(_M_ARM)
+      constexpr std::string_view arch{"arm"};
+#elif defined(__riscv) && __riscv_xlen == 64
+      constexpr std::string_view arch{"riscv64"};
+#elif defined(__wasm32__)
+      constexpr std::string_view arch{"wasm32"};
+#elif defined(__wasm64__)
+      constexpr std::string_view arch{"wasm64"};
 #else
       constexpr std::string_view arch{"unknown"};
 #endif
@@ -66,6 +75,10 @@ namespace vix::engine::native
 #endif
 #elif defined(__APPLE__)
       return std::string{arch} + "-macos";
+#elif defined(__ANDROID__)
+      return std::string{arch} + "-android";
+#elif defined(__wasi__)
+      return std::string{arch} + "-wasi";
 #elif defined(__linux__)
 #if defined(__GLIBC__)
       return std::string{arch} + "-linux-gnu";
@@ -76,6 +89,9 @@ namespace vix::engine::native
       return std::string{arch} + "-unknown";
 #endif
     }
+
+    NativeSourcePlatform native_host_source_platform()
+    { return native_source_platform_from_identity(native_platform_identity()); }
 
 #ifndef _WIN32
     static std::string first_token_after(std::string_view text, std::string_view marker)

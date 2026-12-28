@@ -1,4 +1,5 @@
 #include <vix/engine/NativeTargetResolution.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 
 #include <vix/engine/CompilationPolicy.hpp>
@@ -715,13 +716,30 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+    std::map<std::string, std::vector<std::string>> conditionalSources;
+    std::optional<NativeSourcePlatform> sourcePlatform;
+    for (const auto &name : selected)
+    {
+      const auto &target = *targets.at(name);
+      if (target.sourceGroups.empty()) continue;
+      if (!sourcePlatform) sourcePlatform = native_host_source_platform();
+      auto sources = select_native_sources(target, *sourcePlatform);
+      if (!sources.valid()) { plan.issues = std::move(sources.issues); return plan; }
+      if (sources.sources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
+      { plan.issues.push_back("native target has no sources for the selected platform: " + name); return plan; }
+      conditionalSources.emplace(name, std::move(sources.sources));
+    }
+    const auto sourcesOf = [&](const NativeTarget &target) -> const std::vector<std::string> & {
+      const auto found = conditionalSources.find(target.name);
+      return found == conditionalSources.end() ? target.sources : found->second;
+    };
     if (compileTest)
     {
       const auto found = targets.find(compileTest->target);
       if (!requestedTarget || *requestedTarget != compileTest->target || found == targets.end() ||
           compileTest->kind != NativeTestKind::compile_fail || compileTest->expectedDiagnostic.empty() ||
           compileTest->expectedDiagnostic.size() > 1024 || !compileTest->arguments.empty() ||
-          found->second->kind != TargetKind::executable || found->second->defaultBuild || found->second->sources.size() != 1)
+          found->second->kind != TargetKind::executable || found->second->defaultBuild || sourcesOf(*found->second).size() != 1)
       { plan.issues.push_back("compile-fail requires an explicitly selected, nondefault executable with one source and an expected diagnostic"); return plan; }
     }
     // Every selected target must retain a distinct artifact destination, even
@@ -747,7 +765,7 @@ namespace vix::engine::native
 
     bool needsC = false;
     for (const auto &name : selected)
-      for (const auto &source : targets.at(name)->sources)
+      for (const auto &source : sourcesOf(*targets.at(name)))
         if (source_language(*targets.at(name), source) == NativeLanguage::c)
         {
           if (project.format == 1)
@@ -1011,7 +1029,8 @@ namespace vix::engine::native
       bool threads = false;
       const auto projectStandard = project.cxxStandard.value_or(CxxStandard::cxx20);
       auto cxxStandard = target.cxxStandard.value_or(projectStandard);
-      const bool hasCxx = std::any_of(target.sources.begin(), target.sources.end(), [&](const auto &source) {
+      const auto &sources = sourcesOf(target);
+      const bool hasCxx = std::any_of(sources.begin(), sources.end(), [&](const auto &source) {
         return source_language(target, source) == NativeLanguage::cxx;
       });
       NativeCompileOptions compile;
@@ -1114,11 +1133,11 @@ namespace vix::engine::native
         }
       }
 
-      for (std::size_t index = 0; index < target.sources.size(); ++index)
+      for (std::size_t index = 0; index < sources.size(); ++index)
       {
         const fs::path source =
-            (plan.projectRoot / target.sources[index]).lexically_normal();
-        const auto language = source_language(target, target.sources[index]);
+            (plan.projectRoot / sources[index]).lexically_normal();
+        const auto language = source_language(target, sources[index]);
         const bool isC = language == NativeLanguage::c;
         if (!isC && !cxxObjects[name]) plan.minimumCxxStandards.emplace(name, cxxStandard);
         cxxObjects[name] = cxxObjects[name] || !isC;
@@ -1751,6 +1770,9 @@ namespace vix::engine::native
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
         source = (entry.sourceRoot / source).lexically_normal().string();
+      for (auto &group : target.sourceGroups)
+        for (auto &source : group.sources)
+          source = (entry.sourceRoot / source).lexically_normal().string();
       for (auto &group : target.includes)
         for (auto &include : group.paths)
           include = (entry.sourceRoot / include).lexically_normal().string();

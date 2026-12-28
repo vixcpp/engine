@@ -1,4 +1,5 @@
 #include <vix/engine/NativeManifest.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/detail/ManifestReader.hpp>
 #include <limits>
 namespace vix::engine::native
@@ -119,7 +120,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       if (const auto *selected = table.get("default-build"))
@@ -166,6 +167,45 @@ namespace vix::engine::native
         fail(ParseErrorCode::invalid_value, path + ".kind", "unknown target kind", &kindNode);
       if (const auto *sources = table.get("sources"))
         target.sources = string_array(*sources, path + ".sources");
+      if (const auto *groups = table.get("source-groups"))
+        if (as_array(*groups, path + ".source-groups").size() > 256)
+          fail(ParseErrorCode::invalid_value, path + ".source-groups", "a target supports at most 256 source groups", groups);
+      target.sourceGroups = table_array<NativeTarget::SourceGroup>(table, "source-groups", path, false,
+          [&](const Table &group, const std::string &field) {
+            strict_keys(group, {"sources", "when"}, field);
+            NativeTarget::SourceGroup result;
+            result.sources = string_array(required(group, "sources", field), field + ".sources");
+            const auto &when = as_table(required(group, "when", field), field + ".when");
+            strict_keys(when, {"os", "architecture"}, field + ".when");
+            for (const auto key : {"os", "architecture"})
+              if (const auto *node = when.get(key))
+              {
+                const auto name = field + ".when." + key;
+                const auto &values = as_array(*node, name);
+                if (values.empty()) fail(ParseErrorCode::invalid_value, name, "platform selection must not be empty", node);
+                if (values.size() > (std::string_view{key} == "os" ? 5U : 7U))
+                  fail(ParseErrorCode::invalid_value, name, "platform selection exceeds the supported value count", node);
+                std::size_t index = 0;
+                for (const auto &entry : values)
+                {
+                  const auto element = name + "[" + std::to_string(index++) + "]";
+                  const auto value = string_value(entry, element);
+                  if (std::string_view{key} == "os")
+                  {
+                    const auto parsed = parse_native_operating_system(value);
+                    if (!parsed) fail(ParseErrorCode::invalid_value, element, "expected linux, windows, macos, android or wasi", &entry);
+                    result.operatingSystems.push_back(*parsed);
+                  }
+                  else
+                  {
+                    const auto parsed = parse_native_architecture(value);
+                    if (!parsed) fail(ParseErrorCode::invalid_value, element, "expected x86_64, aarch64, i686, arm, riscv64, wasm32 or wasm64", &entry);
+                    result.architectures.push_back(*parsed);
+                  }
+                }
+              }
+            return result;
+          });
       if (const auto standard = optional_string(table, "cxx-standard", path))
         target.cxxStandard = standard_value(*standard, path + ".cxx-standard", table.get("cxx-standard"));
       target.includes = include_requirements(table, path);

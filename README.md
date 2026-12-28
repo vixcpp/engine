@@ -290,6 +290,64 @@ CMake script for exact nonzero expectations. The script observes the program
 directly; environment setup occurs outside that observation so a signal cannot
 be mistaken for an expected numeric failure.
 
+## Platform Source Groups
+
+Format 2 can add source files when explicit platform predicates match:
+
+```toml
+[[targets]]
+name = "files"
+kind = "static"
+sources = ["src/FilesCommon.cpp"]
+
+[[targets.source-groups]]
+sources = ["src/FilesWindows.cpp"]
+when = { os = ["windows"] }
+
+[[targets.source-groups]]
+sources = ["src/FilesPosix.cpp"]
+when = { os = ["linux", "macos", "android", "wasi"] }
+```
+
+A group requires nonempty sources and at least one predicate. `os` accepts
+`linux`, `windows`, `macos`, `android`, and `wasi`. `architecture` accepts
+`x86_64`, `aarch64`, `i686`, `arm`, `riscv64`, `wasm32`, and `wasm64`;
+`arm64` is an input alias for `aarch64`. Values on one axis are alternatives;
+different axes must both match. Empty explicit lists, unknown values, duplicate
+values, unknown fields, and conditions outside format 2 are rejected. There
+are at most 256 groups per target.
+
+Unconditional sources come first, followed by matched groups in declaration
+order. Source order remains significant. A path cannot occur unconditionally
+and conditionally, or in groups whose predicates overlap. Mutually exclusive
+groups can reuse a logical source path. All declarations must remain inside
+their source root, including symlink containment; inactive groups do not require
+their source files to exist. A selected compiled target must still have at least
+one active source. Interface and imported targets cannot declare source groups.
+
+Language selection, standards, object keys, dependency tracking, library
+production, and successful-link evidence use the effective source list. Inactive
+C++ sources do not force a C++ compiler for a C-only closure. Members preserve
+their own source roots and language defaults. Compile-fail targets must select
+at most one translation unit on every described platform, and exactly one on
+the platform actually checked.
+
+`NativeSourceSelection.hpp` provides pure selection against a supplied
+`NativeSourcePlatform`, without files, processes, or terminal output. Unknown
+required facts produce an incomplete-selection error; they are not guessed.
+A known exclusion on another axis suffices to exclude a group. The host helper
+uses Engine's canonical platform identity, including distinct Android and WASI
+identities. Compiler triples require toolchain resolution; the identity decoder
+is not a triple parser.
+
+The currently qualified native build path applies its host platform after the
+existing native-toolchain restrictions. This adds source selection, not new
+cross-compilation or platform execution support. Explicit Windows, macOS,
+Android, and WASI contexts can be analyzed independently; executing native builds
+on those platforms still requires their toolchain qualification. These source
+groups currently support OS and architecture predicates, without profile,
+compiler, feature, ABI, or expression evaluation.
+
 ## Negative Compilation Tests
 
 Format 2 can register syntax-only compiler checks. Declare exactly one source

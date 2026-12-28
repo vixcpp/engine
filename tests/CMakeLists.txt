@@ -36,6 +36,11 @@ target_link_libraries(vix_engine_native_compile_requirements_tests PRIVATE vix::
 add_test(NAME vix_engine_native_compile_requirements_tests COMMAND vix_engine_native_compile_requirements_tests)
 set_tests_properties(vix_engine_native_compile_requirements_tests PROPERTIES TIMEOUT 120)
 
+add_executable(vix_engine_native_source_selection_tests NativeSourceSelectionTests.cpp)
+target_link_libraries(vix_engine_native_source_selection_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_source_selection_tests COMMAND vix_engine_native_source_selection_tests)
+set_tests_properties(vix_engine_native_source_selection_tests PROPERTIES TIMEOUT 120)
+
 add_executable(vix_engine_native_configured_header_tests NativeConfiguredHeaderTests.cpp)
 target_link_libraries(vix_engine_native_configured_header_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_native_configured_header_tests COMMAND vix_engine_native_configured_header_tests)
@@ -82,6 +87,9 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
   else()
     find_program(VIX_ENGINE_TEST_C_COMPILER NAMES clang cc HINTS "${_native_compiler_directory}" REQUIRED)
   endif()
+  target_compile_definitions(vix_engine_native_source_selection_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
   target_compile_definitions(vix_engine_native_compile_requirements_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
     VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
