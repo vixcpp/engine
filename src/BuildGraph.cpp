@@ -1397,6 +1397,8 @@ namespace vix::engine
 
   std::string BuildGraph::fingerprint() const
   {
+    for (const auto &[id, task] : tasks_)
+    { (void)id; if (task.generation) return {}; }
     std::uint64_t h = FNV_OFFSET;
 
     for (const auto &id : sorted_node_ids())
@@ -1453,6 +1455,10 @@ namespace vix::engine
 
   bool BuildGraph::save(const fs::path &path) const
   {
+    // The legacy graph format has no generation recipe/provenance fields.
+    // Refuse a lossy export before touching an existing graph file.
+    for (const auto &[id, task] : tasks_)
+    { (void)id; if (task.generation) return false; }
     std::ostringstream out;
     out << BUILD_GRAPH_MAGIC << "\n";
     out << "project=" << escape_field(config_.projectDir.string()) << "\n";

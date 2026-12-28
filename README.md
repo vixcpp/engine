@@ -705,6 +705,79 @@ The CMake compatibility bridge rejects configured sources explicitly.
 External generators and host-tool builds are separate capabilities; this
 mechanism performs only deterministic template substitution.
 
+## Resolved Generated-File Tasks
+
+The low-level Engine task API supports owned generated-file sets. For example,
+with a generator executable that accepts an input and a header output path:
+
+```cpp
+#include <vix/engine/Engine.hpp>
+
+const auto root = std::filesystem::absolute(".");
+auto recipe = std::make_shared<vix::engine::GeneratedFilesTask>();
+recipe->stateRoot = root / "build/generation/header";
+recipe->inputs = {{root / "schema.txt"}};
+recipe->outputs = {"generated.hpp"};
+
+vix::engine::BuildTask task;
+task.id = "generate:header";
+task.kind = vix::engine::BuildTaskKind::Generate;
+task.workingDirectory = root;
+task.inheritEnvironment = false;
+task.command = {"my-generator", "{input:0}", "{output:0}"};
+task.generation = recipe;
+vix::engine::Options options;
+options.tasks = {task};
+auto result = vix::engine::Engine{}.execute(options);
+```
+
+The ordinary task scheduler resolves `deps`, detects cycles and runs independent
+generators in parallel. A `GeneratedFileInput` can instead name a `producer` task
+and its declared `output`; the producer must be a direct dependency. Whole argv
+entries `{input:N}`, `{output:N}` and `{output-root}` bind file paths without a
+shell. Other arguments remain literal. Recipes are immutable during execution.
+`isolatedWorkingDirectory` can run the child in a private operation workspace,
+with a contained `workingSubdirectory`, while retaining the logical source/tool
+resolution anchor. Intermediate workspace files are cleaned with the operation.
+The child receives only the explicitly supplied environment and closed stdin;
+normal exit zero, complete process evidence and a complete output set are required.
+Existing process cancellation and time limits apply. Generation opts into finite
+owned group/job completion, including descendants that close their output pipes.
+Incomplete retirement refuses publication; descendants that deliberately escape
+OS ownership remain outside this non-sandboxed contract.
+Custom task executors cannot certify these results.
+
+Each result's `generatedFiles` owns structured file identities, a content-identified
+result-directory reference and fresh input observations. Tool bytes, resolved
+locations, ordered arguments, input contents, generated dependencies, working
+directory, explicit environment and configuration participate in the generation
+identity. Compatible tool observations share the existing bounded fingerprint
+session within one scheduling operation; post-execution gates use fresh sessions.
+Every cache read verifies the output bytes. Returns to an earlier
+input state can reuse its verified result. Regeneration that produces identical
+bytes and executable modes preserves the result path, avoiding path-induced
+consumer invalidation.
+
+Processes write declared outputs into an operation-owned staging directory.
+Regular files and their declared parent directories are supported; symlinks,
+hardlinks, special files and undeclared outputs are rejected. Complete sets
+are published before their atomic success receipt. A failed or interrupted
+operation does not certify partial data or overwrite a different valid set.
+Concurrent operations own separate staging directories and can admit identical
+complete content safely. Cleanup removes only the current operation's staging
+data. An ungraceful process termination may leave unreferenced staging data;
+it is never accepted as a successful result.
+
+The limits per task are 256 inputs/outputs/argv/environment entries, 1 MiB of
+declaration text, 64 MiB of total observed tool/input bytes, 64 MiB of dependency output bytes, 64 MiB of output
+bytes, 4096 output-tree entries and portable relative output names of at most
+1024 bytes. Reads use bounded streaming hashes. These tasks are not a sandbox:
+the selected program retains the caller's OS permissions. Authors must declare
+all relevant source, tool and runtime inputs; Engine cannot infer arbitrary
+hidden files, network use or nondeterminism inside an external program.
+The legacy CMake graph adapter and graph-file format reject these recipes
+instead of silently discarding their publication and provenance contracts.
+
 ## Typed Compile Requirements
 
 Format 2 supports `compile` groups on targets. For example:

@@ -17,6 +17,7 @@
 #ifndef VIX_ENGINE_BUILD_TASK_HPP
 #define VIX_ENGINE_BUILD_TASK_HPP
 
+#include <vix/engine/GeneratedFiles.hpp>
 #include <cstdint>
 #include <chrono>
 #include <filesystem>
@@ -145,6 +146,9 @@ namespace vix::engine
     // signals, timeouts or cache skips. Mutually exclusive with an exact
     // nonzero expectedExitCode; zero retains its existing default meaning.
     bool expectNonzeroExit{false};
+    // Built-in generation recipe. Literal argv may reference whole-argument
+    // {input:N}, {output:N}, and {output-root} placeholders. No shell expansion.
+    std::shared_ptr<const GeneratedFilesTask> generation{};
 
     [[nodiscard]] bool accepts_exit_code(int value) const noexcept
     { return expectNonzeroExit ? value > 0 && value <= 255 : value == expectedExitCode; }

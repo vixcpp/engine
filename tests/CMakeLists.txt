@@ -325,6 +325,11 @@ add_executable(vix_engine_graph_invalidation_tests
 target_link_libraries(vix_engine_graph_invalidation_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_graph_invalidation_tests COMMAND vix_engine_graph_invalidation_tests)
 
+add_executable(vix_engine_generated_files_tests GeneratedFilesTests.cpp)
+target_link_libraries(vix_engine_generated_files_tests PRIVATE vix::engine vix::env)
+add_test(NAME vix_engine_generated_files_tests COMMAND vix_engine_generated_files_tests)
+set_tests_properties(vix_engine_generated_files_tests PROPERTIES TIMEOUT 60)
+
 # Keep assertion-based regression checks active in optimized test builds.
 get_property(_engine_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _engine_test_targets)

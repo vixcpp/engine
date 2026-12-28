@@ -681,6 +681,14 @@ namespace vix::engine
 
   BuildGraphExecutorResult BuildGraphExecutor::run_target(BuildGraph &graph) const
   {
+    for (const auto &[id, task] : graph.tasks())
+    {
+      (void)id;
+      if (task.generation)
+        return make_failed_result(options_, BuildGraphExecutorStatus::InvalidGraph, 2,
+            "Native generated-file tasks require Engine-owned generation execution, not the CMake graph adapter.");
+    }
+
     BuildGraphExecutorResult result;
     result.target = options_.target;
 

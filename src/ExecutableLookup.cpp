@@ -35,12 +35,12 @@ namespace vix::engine
 #endif
     }
 
-    std::vector<fs::path> executable_candidates(const fs::path &name)
+    std::vector<fs::path> executable_candidates(const fs::path &name, const ExecutableSearchEnvironment &environment)
     {
 #ifdef _WIN32
       if (name.has_extension()) return {name};
       std::vector<fs::path> names;
-      const std::string extensions = vix::env::get_or("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+      const std::string extensions = environment.pathExtensions.value_or(".COM;.EXE;.BAT;.CMD");
       std::size_t start = 0;
       while (start < extensions.size())
       {
@@ -53,6 +53,7 @@ namespace vix::engine
       }
 #endif
 #ifndef _WIN32
+      (void)environment;
       std::vector<fs::path> names{name};
 #endif
       return names;
@@ -61,9 +62,18 @@ namespace vix::engine
 
   std::optional<fs::path> resolve_executable_on_path(const fs::path &name, const fs::path &workingDirectory)
   {
+    ExecutableSearchEnvironment environment;
+    if (const auto value = vix::env::get("PATH")) environment.path = value.value();
+    if (const auto value = vix::env::get("PATHEXT")) environment.pathExtensions = value.value();
+    return resolve_executable_on_path(name, workingDirectory, environment);
+  }
+
+  std::optional<fs::path> resolve_executable_on_path(const fs::path &name, const fs::path &workingDirectory,
+      const ExecutableSearchEnvironment &environment)
+  {
     if (name.empty() || name.native().find(fs::path::value_type{}) != fs::path::string_type::npos)
       return std::nullopt;
-    const auto names = executable_candidates(name);
+    const auto names = executable_candidates(name, environment);
     auto selected = [&](const fs::path &directory) -> std::optional<fs::path>
     {
       for (const auto &candidateName : names)
@@ -90,7 +100,7 @@ namespace vix::engine
     };
     if (name.has_parent_path()) return selected({});
 
-    const auto path = vix::env::get("PATH");
+    const auto &path = environment.path;
 #ifdef _WIN32
     if (!path) return std::nullopt;
     constexpr char separator = ';';

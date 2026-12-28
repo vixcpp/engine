@@ -46,6 +46,7 @@ namespace vix::engine
     bool captureComplete{true};
     std::string errorMessage;
     bool timedOut{false};
+    std::shared_ptr<const GeneratedFileSet> generatedFiles{};
   };
 
   /**

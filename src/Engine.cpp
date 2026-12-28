@@ -1,9 +1,12 @@
 #include "ProcessSignals.hpp"
+#include "GeneratedFilesOperation.hpp"
+#include <map>
 #include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/diagnostics/BuildAnalysis.hpp>
 #include <iterator>
+#include <algorithm>
 
 #include <cstddef>
 #include <exception>
@@ -19,7 +22,7 @@ namespace vix::engine
     void analyze_task_evidence(ExecutionResult &result, const Options &options)
     {
       vix::diagnostics::DiagnosticBatch batch;
-      std::unordered_map<std::string_view, BuildTaskKind> kinds;
+      std::unordered_map<std::string_view, const BuildTask *> kinds;
       bool indexed = false;
       for (const auto &completed : result.taskResults)
       {
@@ -45,12 +48,26 @@ namespace vix::engine
         if (!indexed)
         {
           kinds.reserve(options.tasks.size());
-          for (const auto &task : options.tasks) kinds.emplace(task.id, task.kind);
+          for (const auto &task : options.tasks) kinds.emplace(task.id, &task);
           indexed = true;
         }
         const auto task = kinds.find(completed.taskId);
-        if (task == kinds.end() || (task->second != BuildTaskKind::Compile &&
-            task->second != BuildTaskKind::Link && task->second != BuildTaskKind::Archive)) continue;
+        if (task != kinds.end() && task->second->generation && completed.state == BuildTaskState::Failed &&
+            !completed.timedOut && !completed.interrupted)
+        {
+          Diagnostic finding;
+          finding.identity = "engine.generated_files";
+          finding.category = vix::diagnostics::Category::build;
+          finding.origin = "engine"; finding.basis = vix::diagnostics::ClaimBasis::observed;
+          finding.title = completed.errorMessage.empty() ? "Generated-file task failed" : completed.errorMessage;
+          finding.notes.push_back("task: " + completed.taskId);
+          if (completed.started) finding.notes.push_back("exit code: " + std::to_string(completed.exitCode));
+          finding.evidence.push_back({completed.taskId + ":process", 0, 0, completed.evidenceComplete});
+          if (!batch.add(std::move(finding))) break;
+          continue;
+        }
+        if (task == kinds.end() || (task->second->kind != BuildTaskKind::Compile &&
+            task->second->kind != BuildTaskKind::Link && task->second->kind != BuildTaskKind::Archive)) continue;
         auto findings = vix::diagnostics::analyze_build_output(completed.output,
             completed.state == BuildTaskState::Failed && completed.exitCode != 0 && !completed.timedOut);
         batch.complete = batch.complete && findings.complete && completed.evidenceComplete && completed.captureComplete;
@@ -126,9 +143,26 @@ namespace vix::engine
         return invalid_plan("task time limit cannot be negative");
       if (task.timeout.count() > 0 && options.taskExecutor)
         return invalid_plan("task time limits require Engine-owned process execution");
+      if (task.generation)
+      {
+        if (options.taskExecutor) return invalid_plan("generated-file publication requires Engine-owned process execution");
+        if (const auto issue = detail::generated_files_task_issue(task); !issue.empty()) return invalid_plan(issue);
+      }
       if (!byId.emplace(task.id, IndexedTask{&task}).second)
         return invalid_plan("duplicate task id: " + task.id);
     }
+
+    for (const auto &task : options.tasks)
+      if (task.generation)
+        for (const auto &input : task.generation->inputs)
+          if (!input.producer.empty())
+          {
+            const auto producer = byId.find(input.producer);
+            if (producer == byId.end() || !producer->second.task->generation ||
+                std::find(producer->second.task->generation->outputs.begin(), producer->second.task->generation->outputs.end(), input.output) ==
+                    producer->second.task->generation->outputs.end())
+              return invalid_plan("generated input does not name a declared producer output: " + input.producer + "/" + input.output);
+          }
 
     {
       // The index is complete before traversal, so node addresses stay stable.
@@ -203,6 +237,11 @@ namespace vix::engine
       }
     };
 
+    std::unique_ptr<detail::GeneratedToolObservations> generationTools;
+    if (std::any_of(options.tasks.begin(), options.tasks.end(), [](const auto &task) { return static_cast<bool>(task.generation); }))
+      generationTools = std::make_unique<detail::GeneratedToolObservations>();
+    std::mutex generationMutex;
+    std::map<std::string, std::shared_ptr<const GeneratedFileSet>> generatedFiles;
     const auto summary = scheduler.run(
         [&](BuildTask &task)
         {
@@ -270,17 +309,58 @@ namespace vix::engine
             emit({EventKind::TaskFinished, {}, requested.id});
             return out;
           }
+          std::unique_ptr<detail::GeneratedFilesOperation> generation;
+          const auto *processTask = &task;
+          if (requested.generation)
+          {
+            std::map<std::string, std::shared_ptr<const GeneratedFileSet>> dependencies;
+            {
+              std::lock_guard<std::mutex> lock(generationMutex);
+              for (const auto &id : requested.deps)
+                if (const auto found = generatedFiles.find(id); found != generatedFiles.end()) dependencies.emplace(*found);
+            }
+            try { generation = std::make_unique<detail::GeneratedFilesOperation>(requested, dependencies, options.useCache, *generationTools); }
+            catch (const std::exception &error)
+            { out.errorMessage = std::string{"cannot prepare generated files: "} + error.what(); }
+            if (generation && !generation->issue().empty()) out.errorMessage = generation->issue();
+            if (!out.errorMessage.empty())
+            {
+              out.state = BuildTaskState::Failed; out.exitCode = 1; out.output = out.errorMessage;
+              emit({EventKind::TaskFinished, {}, requested.id}); return out;
+            }
+            if (generation->cached())
+            {
+              if (poll_stop(&stop)) { out.state = BuildTaskState::Failed; out.exitCode = 130; out.interrupted = true; }
+              else
+              {
+                out.generatedFiles = generation->cached(); out.state = BuildTaskState::Skipped;
+                std::lock_guard<std::mutex> lock(generationMutex); generatedFiles.emplace(out.taskId, out.generatedFiles);
+              }
+              emit({EventKind::TaskFinished, {}, requested.id}); return out;
+            }
+            processTask = &generation->prepared_task();
+          }
+          if (generation && poll_stop(&stop))
+          {
+            out.state = BuildTaskState::Failed; out.exitCode = 130; out.interrupted = true;
+            emit({EventKind::TaskFinished, {}, requested.id}); return out;
+          }
           process::Command command;
-          command.argv = task.command;
+          command.argv = processTask->command;
           command.workingDirectory =
-              task.workingDirectory.empty() ? options.projectDir : task.workingDirectory;
-          command.environment = task.environment;
-          command.inheritEnvironment = task.inheritEnvironment;
+              processTask->workingDirectory.empty() ? options.projectDir : processTask->workingDirectory;
+          command.environment = processTask->environment;
+          command.inheritEnvironment = processTask->inheritEnvironment;
           process::ObservationOptions observationOptions;
           observationOptions.stopContext = &stop;
           observationOptions.pollStop = poll_stop;
           observationOptions.ownProcessGroup = true;
           observationOptions.timeout = requested.timeout;
+          if (generation)
+          {
+            observationOptions.standardInput = std::string_view{};
+            observationOptions.retireDescendantsOnExit = true;
+          }
           const auto observed = process::observe(command, observationOptions);
           out.stdoutEvidence = observed.stdoutEvidence;
           out.stderrEvidence = observed.stderrEvidence;
@@ -306,6 +386,27 @@ namespace vix::engine
             out.output += observed.descendantPipeRetained
                 ? "process descendants retained output pipes"
                 : "process output evidence was incomplete";
+          if (generation && out.state == BuildTaskState::Done)
+          {
+            if (poll_stop(&stop)) { out.state = BuildTaskState::Failed; out.exitCode = 130; out.interrupted = true; }
+            else
+            {
+              try { out.generatedFiles = generation->publish(); }
+              catch (const std::exception &error) { out.errorMessage = error.what(); }
+              if (!out.generatedFiles)
+              {
+                // Keep the observed process exit status. The task fails at
+                // publication; aggregate status converts a failed zero to one.
+                out.state = BuildTaskState::Failed;
+                if (out.errorMessage.empty()) out.errorMessage = generation->issue();
+                out.output += out.errorMessage;
+              }
+              else
+              { std::lock_guard<std::mutex> lock(generationMutex); generatedFiles.emplace(out.taskId, out.generatedFiles); }
+            }
+          }
+          if (generation && poll_stop(&stop))
+          { out.state = BuildTaskState::Failed; out.exitCode = 130; out.interrupted = true; out.generatedFiles.reset(); }
           emit({EventKind::TaskFinished, {}, requested.id});
           return out;
         });
