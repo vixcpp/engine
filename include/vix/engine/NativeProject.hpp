@@ -8,6 +8,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <variant>
 #include <utility>
@@ -19,6 +20,9 @@ namespace vix::engine::native
   enum class NativeLanguage { c, cxx };
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
+  enum class SystemRequirementKind { threads };
+  [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept
+  { return kind == SystemRequirementKind::threads ? "threads" : "unknown"; }
   struct Version
   {
     std::uint64_t major{0};
@@ -108,6 +112,12 @@ namespace vix::engine::native
     std::string component;
   };
 
+  struct SystemRequirement
+  {
+    UsageVisibility visibility{UsageVisibility::private_};
+    SystemRequirementKind kind{SystemRequirementKind::threads};
+  };
+
   struct LocalTargetUse
   {
     UsageVisibility visibility{UsageVisibility::private_};
@@ -140,6 +150,8 @@ namespace vix::engine::native
     // Format 2: a prebuilt static/shared library, relative to its source root.
     // language declares the linker-driver requirement; C++ is the safe default.
     std::optional<std::string> artifact{};
+    // Format 2: toolchain-owned system capabilities, not package identities.
+    std::vector<SystemRequirement> systemRequirements{};
   };
 
   struct TestRegistration

@@ -1,0 +1,191 @@
+#include <vix/engine/Engine.hpp>
+#include <vix/engine/Process.hpp>
+#include <algorithm>
+#include <cassert>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+
+namespace fs = std::filesystem;
+using namespace vix::engine;
+namespace
+{
+  struct TempRoot
+  {
+    fs::path path;
+    TempRoot()
+    {
+      for (unsigned attempt = 0; attempt < 100; ++attempt)
+      {
+        const auto candidate = fs::temp_directory_path() / ("vix-native-system-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate)) { path = candidate; return; }
+      }
+      throw std::runtime_error("cannot create isolated native system fixture");
+    }
+    TempRoot(const TempRoot &) = delete;
+    TempRoot &operator=(const TempRoot &) = delete;
+    ~TempRoot() { std::error_code error; fs::remove_all(path, error); }
+  };
+  void write(const fs::path &path, std::string_view text)
+  { fs::create_directories(path.parent_path()); std::ofstream out(path, std::ios::binary); out << text; assert(out.good()); }
+  void check(const NativeBuildResult &built)
+  {
+    if (!built.success())
+    { std::cerr << built.diagnostic << '\n'; for (const auto &task : built.execution.taskResults) std::cerr << task.output; }
+    assert(built.success());
+  }
+  bool threaded(const BuildTask &task)
+  { return std::find(task.command.begin(), task.command.end(), "-pthread") != task.command.end(); }
+  std::size_t count(const NativeBuildResult &built, BuildTaskKind kind)
+  { return static_cast<std::size_t>(std::count_if(built.plan.tasks.begin(), built.plan.tasks.end(),
+      [&](const auto &task) { return task.kind == kind; })); }
+  void run(const NativeBuildResult &built, std::string_view target, std::string_view expected = {})
+  {
+    const auto found = std::find_if(built.plan.artifacts.begin(), built.plan.artifacts.end(),
+        [&](const auto &artifact) { return artifact.target == target; });
+    assert(found != built.plan.artifacts.end());
+    process::Command command; command.argv = {found->path.string()};
+    const auto result = process::execute(command);
+    if (!result.success()) std::cerr << result.output;
+    assert(result.success() && result.output == expected);
+  }
+  void private_static_dependency(const fs::path &root)
+  {
+    write(root / "vix.toml", R"(format=2
+[project]
+name="private-system"
+[[targets]]
+name="library"
+kind="static"
+sources=["value.c"]
+system={private=["threads"]}
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.c"]
+uses={private=["library"]}
+[[targets]]
+name="plain"
+kind="executable"
+sources=["plain.c"]
+)");
+    const std::string original = R"(#include <pthread.h>
+#ifndef _REENTRANT
+#error the library's private thread compilation requirement is missing
+#endif
+static void *work(void *result) { *(int *)result=41; return 0; }
+int value(void) {
+  pthread_t worker; int result=0;
+  if(pthread_create(&worker,0,work,&result)!=0) return -1;
+  if(pthread_join(worker,0)!=0) return -2;
+  return result;
+}
+)";
+    write(root / "value.c", original);
+    write(root / "main.c", "#include <stdio.h>\n#ifdef _REENTRANT\n#error private requirement leaked\n#endif\nint value(void);int main(void){printf(\"%d\\n\",value());}\n");
+    write(root / "plain.c", "#ifdef _REENTRANT\n#error sibling requirement leaked\n#endif\nint main(void){return 0;}\n");
+    NativeBuildRequest request;
+    request.projectRoot = root; request.profile = "release"; request.compiler = "/missing-unused-cxx";
+    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.jobs = 2;
+    Engine engine;
+    const auto first = engine.build(request); check(first); run(first, "app", "41\n"); run(first, "plain");
+    assert(count(first, BuildTaskKind::Compile) == 3 && count(first, BuildTaskKind::Archive) == 1);
+    for (const auto &task : first.plan.tasks)
+    {
+      if (task.kind == BuildTaskKind::Compile) assert(threaded(task) == (task.id == "compile:library:0"));
+      if (task.kind == BuildTaskKind::Link) assert(threaded(task) == (task.id == "link:app"));
+      if (task.kind == BuildTaskKind::Archive) assert(!threaded(task));
+    }
+    const auto warm = engine.build(request); check(warm); assert(warm.plan.tasks.empty());
+    const auto timestamp = fs::last_write_time(root / "value.c");
+    auto changed = original; changed.replace(changed.find("=41"), 3, "=42");
+    write(root / "value.c", changed); fs::last_write_time(root / "value.c", timestamp);
+    const auto second = engine.build(request); check(second); run(second, "app", "42\n");
+    assert(count(second, BuildTaskKind::Compile) == 1 && count(second, BuildTaskKind::Archive) == 1 && count(second, BuildTaskKind::Link) == 1);
+    write(root / "value.c", original); fs::last_write_time(root / "value.c", timestamp);
+    const auto restored = engine.build(request); check(restored); run(restored, "app", "41\n");
+    assert(count(restored, BuildTaskKind::Compile) == 0 && count(restored, BuildTaskKind::Archive) == 1 && count(restored, BuildTaskKind::Link) == 1);
+    const auto final = engine.build(request); check(final); assert(final.plan.tasks.empty());
+  }
+  void scoped_cpp_requirements(const fs::path &root)
+  {
+    const std::string main = R"(#include <thread>
+#ifndef _REENTRANT
+#error public or interface thread requirement was lost
+#endif
+int main(){int value=0;std::thread worker([&]{value=42;});worker.join();return value==42?0:1;}
+)";
+    write(root / "main.cpp", main);
+    auto publicMain = "int answer();\n" + main;
+    constexpr std::string_view returned = "return value==42?0:1;";
+    publicMain.replace(publicMain.find(returned), returned.size(), "return value==42 && answer()==42?0:1;");
+    write(root / "public-main.cpp", publicMain);
+    write(root / "library.cpp", R"(#include <thread>
+#ifndef _REENTRANT
+#error public thread requirement is missing for its owner
+#endif
+int answer(){int value=0;std::thread worker([&]{value=42;});worker.join();return value;}
+)");
+    write(root / "shared-main.cpp", "#ifdef _REENTRANT\n#error private shared requirement leaked\n#endif\nint answer();int main(){return answer()==42?0:1;}\n");
+    write(root / "vix.toml", R"(format=2
+[project]
+name="scoped-system"
+[[targets]]
+name="thread-api"
+kind="interface"
+system={interface=["threads"]}
+[[targets]]
+name="wire"
+kind="interface"
+uses={interface=["thread-api"]}
+[[targets]]
+name="indirect"
+kind="executable"
+sources=["main.cpp"]
+uses={private=["wire"]}
+[[targets]]
+name="public-library"
+kind="static"
+sources=["library.cpp"]
+system={public=["threads"]}
+[[targets]]
+name="public-consumer"
+kind="executable"
+sources=["public-main.cpp"]
+uses={private=["public-library"]}
+[[targets]]
+name="shared-library"
+kind="shared"
+sources=["library.cpp"]
+system={private=["threads"]}
+[[targets]]
+name="shared-consumer"
+kind="executable"
+sources=["shared-main.cpp"]
+uses={private=["shared-library"]}
+)");
+    Engine engine;
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.jobs = 2;
+    for (const auto *profile : {"debug", "release"})
+    {
+      request.profile = profile;
+      const auto built = engine.build(request); check(built);
+      for (const auto *target : {"indirect", "public-consumer", "shared-consumer"}) run(built, target);
+      for (const auto &task : built.plan.tasks)
+      {
+        if (task.kind == BuildTaskKind::Compile || task.kind == BuildTaskKind::Link)
+          assert(threaded(task) == (task.id.find("shared-consumer") == std::string::npos));
+        if (task.kind == BuildTaskKind::Archive) assert(!threaded(task));
+      }
+      const auto warm = engine.build(request); check(warm); assert(warm.plan.tasks.empty());
+    }
+  }
+}
+int main()
+{
+  TempRoot temporary;
+  private_static_dependency(temporary.path / "private");
+  scoped_cpp_requirements(temporary.path / "scoped");
+}

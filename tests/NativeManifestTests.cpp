@@ -1,4 +1,5 @@
 #include <vix/engine/NativeManifest.hpp>
+#include <vix/engine/NativeValidation.hpp>
 #include <cassert>
 #include <chrono>
 #include <fstream>
@@ -19,8 +20,48 @@ source="git"
 repository="https://example.invalid/project.git"
 revision={commit="0123456789012345678901234567890123456789"}
 )";
+namespace
+{
+  void system_requirements_contract()
+  {
+    const std::string prefix = "format=2\n[project]\nname=\"system\"\n[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n";
+    const auto parsed = n::parse_native_manifest_text(prefix + "system={private=[\"threads\"]}\n");
+    assert(parsed.valid() && n::validate_native_project(*parsed.value).valid());
+    const auto &requirement = parsed.value->targets.front().systemRequirements.front();
+    assert(requirement.kind == n::SystemRequirementKind::threads && requirement.visibility == n::UsageVisibility::private_);
+    assert(n::to_string(requirement.kind) == "threads");
+    for (const auto &[suffix, code, field] : {
+        std::tuple{"system={private=[\"pthread\"]}", n::ParseErrorCode::invalid_value, "targets[0].system.private[0]"},
+        std::tuple{"system={private=[\"-lpthread\"]}", n::ParseErrorCode::invalid_value, "targets[0].system.private[0]"},
+        std::tuple{"system={private=[17]}", n::ParseErrorCode::wrong_type, "targets[0].system.private[0]"},
+        std::tuple{"system={private=\"threads\"}", n::ParseErrorCode::wrong_type, "targets[0].system.private"},
+        std::tuple{"system={privte=[\"threads\"]}", n::ParseErrorCode::unknown_field, "targets[0].system.privte"},
+        std::tuple{"system=17", n::ParseErrorCode::wrong_type, "targets[0].system"}})
+    {
+      const auto rejected = n::parse_native_manifest_text(prefix + suffix, "invalid-system.toml");
+      assert(!rejected.valid() && rejected.issues.front().code == code && rejected.issues.front().fieldPath == field);
+      assert(rejected.issues.front().location && rejected.issues.front().location->source == "invalid-system.toml");
+    }
+    auto legacy = prefix; legacy.replace(legacy.find("format=2"), 8, "format=1");
+    const auto refused = n::parse_native_manifest_text(legacy + "system={private=[\"threads\"]}");
+    assert(!refused.valid() && refused.issues.front().code == n::ParseErrorCode::unknown_field);
+    auto project = *parsed.value;
+    project.format = 1;
+    auto invalid = n::validate_native_project(project);
+    assert(!invalid.valid() && invalid.issues.front().code == n::ProjectValidationCode::invalid_system_requirement);
+    project = *parsed.value;
+    project.targets.front().systemRequirements.front().kind = static_cast<n::SystemRequirementKind>(99);
+    invalid = n::validate_native_project(project);
+    assert(!invalid.valid() && invalid.issues.front().code == n::ProjectValidationCode::invalid_system_requirement);
+    project = *parsed.value;
+    project.targets.front().systemRequirements.front().visibility = n::UsageVisibility::public_;
+    invalid = n::validate_native_project(project);
+    assert(!invalid.valid() && invalid.issues.front().code == n::ProjectValidationCode::invalid_visibility);
+  }
+}
 int main()
 {
+  system_requirements_contract();
   n::NativeProject localOnly{1, "local", std::nullopt, {}, {}};
   assert(localOnly.packages.empty());
   auto value = n::parse_native_manifest_text(manifest, "virtual-cell-1");

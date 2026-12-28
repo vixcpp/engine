@@ -172,6 +172,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_workspace_member: return "invalid_workspace_member";
     case ProjectValidationCode::invalid_local_use: return "invalid_local_use";
     case ProjectValidationCode::invalid_imported_target: return "invalid_imported_target";
+    case ProjectValidationCode::invalid_system_requirement: return "invalid_system_requirement";
     }
     return "unknown_constraint";
   }
@@ -250,6 +251,15 @@ namespace vix::engine::native
       }
       if (target.kind == TargetKind::interface_library && !target.sources.empty())
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "interface targets cannot declare compiled sources");
+      for (const auto &requirement : target.systemRequirements)
+      {
+        if (project.format != 2 || requirement.kind != SystemRequirementKind::threads)
+          add(result, ProjectValidationCode::invalid_system_requirement, target.name + ".system",
+              "system requirements need format 2 and a supported capability (threads)");
+        if (!valid_visibility(requirement.visibility) || !visibility_allowed(target.kind, requirement.visibility))
+          add(result, ProjectValidationCode::invalid_visibility, target.name + ".system",
+              "system requirement visibility is invalid for this target kind");
+      }
       for (const auto &group : target.includes)
       {
         if (!valid_visibility(group.visibility)) add(result, ProjectValidationCode::invalid_visibility, target.name, "unknown include visibility");

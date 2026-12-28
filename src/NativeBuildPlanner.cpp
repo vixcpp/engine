@@ -241,7 +241,7 @@ namespace vix::engine::native
     void append_requirements(const std::map<std::string, const NativeTarget *> &targets,
                              const std::string &name, std::set<std::string> &visited,
                              std::vector<std::string> &includes,
-                             std::vector<std::string> &definitions)
+                             std::vector<std::string> &definitions, bool &threads)
     {
       std::vector<const NativeTarget *> pending{targets.at(name)};
       while (!pending.empty())
@@ -254,6 +254,9 @@ namespace vix::engine::native
         for (const auto &group : target->definitions)
           if (group.visibility != UsageVisibility::private_)
             definitions.insert(definitions.end(), group.values.begin(), group.values.end());
+        for (const auto &requirement : target->systemRequirements)
+          if (requirement.visibility != UsageVisibility::private_ && requirement.kind == SystemRequirementKind::threads)
+            threads = true;
         for (auto use = target->uses.rbegin(); use != target->uses.rend(); ++use)
           if (use->visibility != UsageVisibility::private_) pending.push_back(targets.at(use->target));
       }
@@ -824,6 +827,7 @@ namespace vix::engine::native
       std::set<std::string> visitedRequirements;
       std::set<std::string> visitedSdkTargets, visitedSdkComponents;
       std::vector<std::string> includes, definitions;
+      bool threads = false;
       std::vector<std::string> sdkCompileOptions;
       for (const auto &group : target.includes)
         if (group.visibility != UsageVisibility::interface_)
@@ -831,9 +835,12 @@ namespace vix::engine::native
       for (const auto &group : target.definitions)
         if (group.visibility != UsageVisibility::interface_)
           definitions.insert(definitions.end(), group.values.begin(), group.values.end());
+      for (const auto &requirement : target.systemRequirements)
+        if (requirement.visibility != UsageVisibility::interface_ && requirement.kind == SystemRequirementKind::threads)
+          threads = true;
       for (const auto &use : target.uses)
         if (use.visibility != UsageVisibility::interface_)
-          append_requirements(targets, use.target, visitedRequirements, includes, definitions);
+          append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads);
       for (const auto &requirement : target.sdkRequirements)
         if (requirement.visibility != UsageVisibility::interface_)
           appendSdkCompile(requirement.component, visitedSdkComponents, includes, definitions, sdkCompileOptions);
@@ -941,6 +948,7 @@ namespace vix::engine::native
         }
         for (const auto &definition : definitions)
           argv.push_back("-D" + definition);
+        if (threads) argv.push_back("-pthread");
         argv.insert(argv.end(), sdkCompileOptions.begin(),
                     sdkCompileOptions.end());
         argv.insert(argv.end(), {"-MD", "-MP", "-MF", depfile.string(), "-MQ",
@@ -1166,6 +1174,10 @@ namespace vix::engine::native
             for (const auto &requirement : dependency.sdkRequirements)
               if (requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library)
                 appendSdkLink(requirement.component);
+            for (const auto &requirement : dependency.systemRequirements)
+              if ((requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library) &&
+                  requirement.kind == SystemRequirementKind::threads)
+                linkLibraries.push_back("-pthread");
             continue;
           }
           if (!withinLinkBudget()) return;
@@ -1188,6 +1200,9 @@ namespace vix::engine::native
           if (use.visibility != UsageVisibility::interface_) appendLinkDependency(use.target);
         for (const auto &requirement : target.sdkRequirements)
           if (requirement.visibility != UsageVisibility::interface_) appendSdkLink(requirement.component);
+        for (const auto &requirement : target.systemRequirements)
+          if (requirement.visibility != UsageVisibility::interface_ && requirement.kind == SystemRequirementKind::threads)
+            linkLibraries.push_back("-pthread");
       }
       if (!plan.issues.empty())
         return false;

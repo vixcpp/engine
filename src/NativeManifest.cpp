@@ -84,7 +84,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact"}, path);
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       target.artifact = optional_string(table, "artifact", path);
@@ -115,6 +115,25 @@ namespace vix::engine::native
       target.includes = include_requirements(table, path);
       target.uses = internal_uses(table, path);
       target.definitions = definitions(table, path);
+      if (const auto *systemNode = table.get("system"))
+      {
+        const auto &system = as_table(*systemNode, path + ".system");
+        strict_keys(system, {"private", "public", "interface"}, path + ".system");
+        for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
+            std::pair{"public"sv, UsageVisibility::public_}, std::pair{"interface"sv, UsageVisibility::interface_}})
+          if (const auto *values = system.get(key))
+          {
+            const auto &requirements = as_array(*values, path + ".system." + std::string{key});
+            for (std::size_t index = 0; index < requirements.size(); ++index)
+            {
+              const auto field = path + ".system." + std::string{key} + "[" + std::to_string(index) + "]";
+              const auto &value = requirements[index];
+              if (string_value(value, field) != "threads")
+                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads", &value);
+              target.systemRequirements.push_back({visibility, SystemRequirementKind::threads});
+            }
+          }
+      }
       target.localUses = table_array<LocalTargetUse>(table, "local-uses", path, false,
           [](const Table &use, const std::string &usePath)
           {

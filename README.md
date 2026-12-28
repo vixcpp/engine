@@ -278,6 +278,33 @@ directly; environment setup occurs outside that observation so a signal cannot
 be mistaken for an expected numeric failure. This does not define compile-fail
 test registrations.
 
+## System Requirements
+
+Format 2 targets can declare toolchain-owned capabilities with the same
+visibility scopes as other usage requirements:
+
+```toml
+[[targets]]
+name = "worker"
+kind = "static"
+sources = ["worker.cpp"]
+system = { private = ["threads"] }
+```
+
+`threads` is the currently supported capability. It is neither a package name
+nor a CMake target spelling. Unknown names and invalid visibility scopes are
+rejected. The native Linux GCC/Clang backend supplies `-pthread` to compilation
+and linkage where required. Public and interface requirements propagate to
+consumers; private requirements affect their owner. A static library's private
+link requirements also reach its consumers because archiving cannot satisfy
+them. Private shared-library requirements do not leak to consumers. Archive
+commands never receive compiler or linker thread options.
+
+These declarations do not acquire packages or require an installed Vix SDK.
+The CLI's CMake compatibility bridge delegates to `Threads::Threads` from
+CMake's `FindThreads` module. Other native platforms still require the portable
+toolchain implementation; accepting a manifest does not qualify a backend.
+
 ## Prebuilt Native Libraries
 
 In format 2, a static library target can name a project-relative `artifact`
