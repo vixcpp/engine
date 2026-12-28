@@ -281,6 +281,12 @@ namespace vix::engine::native
     std::vector<NativeCompileRequirement> compileRequirements;
   };
 
+  struct NativeSharedVersion
+  {
+    std::string version;
+    std::string abi;
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -328,6 +334,9 @@ namespace vix::engine::native
     NativeBuildRole artifactRole{NativeBuildRole::target}; // Imported binary role, never inferred from a filename.
     NativeProfileBoolean interproceduralOptimizationProfiles{};
     std::vector<NativePlatformRequirements> platformRequirements{};
+    std::optional<std::string> outputName{};
+    std::optional<std::string> libraryPrefix{};
+    std::optional<NativeSharedVersion> sharedVersion{};
   };
 
   [[nodiscard]] inline std::optional<bool> native_interprocedural_optimization(

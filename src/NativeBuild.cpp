@@ -78,7 +78,6 @@ namespace vix::engine
     bool retain_published_compile_inputs(const native::NativeBuildPlan &plan,
         native::NativeBuildInputSnapshot &snapshot, std::string &diagnostic)
     {
-      snapshot = plan.inputSnapshot;
       InputFingerprintSession observations;
       ObjectCache cache(plan.buildRoot);
       for (const auto &publication : plan.publications)
@@ -222,7 +221,10 @@ namespace vix::engine
     // A failed/cancelled execution still passes through publication to retire
     // this operation's temporary files. Existing final artifacts stay intact.
     const auto previousFailure = result.diagnostic;
-    result.published = native::publish_native_plan_outputs(plan, result.execution, result.diagnostic);
+    std::optional<native::NativeBuildInputSnapshot> publishedInputs;
+    if (!plan.inspections.empty()) publishedInputs.emplace();
+    result.published = native::publish_native_plan_outputs(plan, result.execution, result.diagnostic,
+        publishedInputs ? &*publishedInputs : nullptr);
     if (!previousFailure.empty() && !result.execution.success()) result.diagnostic = previousFailure;
     if (!result.published && result.execution.success()) fail(result, result.diagnostic);
     if (result.published && ((options.stopRequested && options.stopRequested->load()) ||
@@ -232,7 +234,7 @@ namespace vix::engine
     std::map<std::filesystem::path, std::string> inspectedContents;
     if (result.success() && !plan.inspections.empty())
     {
-      native::NativeBuildInputSnapshot inputs;
+      auto &inputs = *publishedInputs;
       if (!retain_published_compile_inputs(plan, inputs, result.diagnostic))
       { result.published = false; fail(result, result.diagnostic); return result; }
       auto inspectionOptions = options;

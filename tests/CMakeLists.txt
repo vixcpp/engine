@@ -379,6 +379,14 @@ target_compile_definitions(vix_engine_native_platform_requirements_tests PRIVATE
 add_test(NAME vix_engine_native_platform_requirements_tests COMMAND vix_engine_native_platform_requirements_tests)
 set_tests_properties(vix_engine_native_platform_requirements_tests PROPERTIES TIMEOUT 120)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(vix_engine_native_artifact_naming_tests NativeArtifactNamingTests.cpp)
+  target_link_libraries(vix_engine_native_artifact_naming_tests PRIVATE vix::engine)
+  target_compile_definitions(vix_engine_native_artifact_naming_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  add_test(NAME vix_engine_native_artifact_naming_tests COMMAND vix_engine_native_artifact_naming_tests)
+  set_tests_properties(vix_engine_native_artifact_naming_tests PROPERTIES TIMEOUT 120)
+endif()
+
 # Keep assertion-based regression checks active in optimized test builds.
 get_property(_engine_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _engine_test_targets)

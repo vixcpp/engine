@@ -1,5 +1,6 @@
 #include <vix/engine/NativeValidation.hpp>
 #include "NativeCompileRequirements.hpp"
+#include "PortableOutputPath.hpp"
 #include "ConfiguredHeaderTemplate.hpp"
 #include "NativeSourceSelectionInternal.hpp"
 #include "NativeFeatureNames.hpp"
@@ -356,6 +357,45 @@ namespace vix::engine::native
     std::unordered_map<std::string, const NativeTarget *> targets;
     for (const auto &target : project.targets)
     {
+      const auto artifactField = target.name + (target.outputName ? ".output-name" : target.libraryPrefix ? ".library-prefix" : ".shared-version");
+      const auto validStem = [](std::string_view name) {
+        return !name.empty() && name.size() <= 128 && name.find('/') == name.npos && !detail::portable_output_path_issue(name);
+      };
+      if ((target.outputName || target.libraryPrefix || target.sharedVersion) &&
+          (project.format != 2 || target.artifact || target.kind == TargetKind::interface_library))
+        add(result, ProjectValidationCode::invalid_target_kind_semantics, artifactField,
+            "native artifact naming requires format 2 and a locally compiled target");
+      if (target.outputName && !validStem(*target.outputName))
+        add(result, ProjectValidationCode::invalid_path, artifactField, "output-name must be one portable filename component of at most 128 bytes");
+      if (target.libraryPrefix && ((target.kind != TargetKind::static_library && target.kind != TargetKind::shared_library) ||
+          (!target.libraryPrefix->empty() && !validStem(*target.libraryPrefix))))
+        add(result, ProjectValidationCode::invalid_target_kind_semantics, target.name + ".library-prefix",
+            "library-prefix requires a local library and an empty or portable filename prefix");
+      if (target.sharedVersion)
+      {
+        const auto versionNumber = [](std::string_view text) {
+          if (text.empty() || text.size() > 43) return false;
+          unsigned components = 0;
+          for (std::size_t start = 0; start < text.size();)
+          {
+            const auto end = text.find('.', start);
+            const auto part = text.substr(start, end == text.npos ? text.size() - start : end - start);
+            if (++components > 4 || part.empty() || part.size() > 10 || (part.size() > 1 && part.front() == '0') ||
+                !std::all_of(part.begin(), part.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) return false;
+            if (end == text.npos) return true;
+            start = end + 1;
+          }
+          return false;
+        };
+        if (target.kind != TargetKind::shared_library || !versionNumber(target.sharedVersion->version) || !versionNumber(target.sharedVersion->abi))
+          add(result, ProjectValidationCode::invalid_target_kind_semantics, target.name + ".shared-version",
+              "shared-version requires a local shared library and explicit version/abi values of one to four canonical decimal components");
+      }
+      if ((target.outputName || target.libraryPrefix || target.sharedVersion) &&
+          target.outputName.value_or(target.name).size() +
+              (target.kind == TargetKind::executable ? 4 : target.libraryPrefix.value_or("lib").size() + 4) +
+              (target.sharedVersion ? 1 + std::max(target.sharedVersion->version.size(), target.sharedVersion->abi.size()) : 0) > 255)
+        add(result, ProjectValidationCode::invalid_path, artifactField, "the complete native artifact filename must fit within 255 bytes");
       if (project.format != 2 && !target.defaultBuild)
         add(result, ProjectValidationCode::invalid_target_kind_semantics, target.name + ".default-build", "default build selection requires format 2");
       if (target.cStandard && (project.format < 2 || !valid_c_standard(*target.cStandard)))

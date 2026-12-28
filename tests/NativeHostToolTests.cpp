@@ -81,7 +81,7 @@ arguments=["--seed","{input:0}","{output:0}","{output:1}"]
 inputs=["seed"]
 outputs=["include/bootstrap.hpp","seed-value"]
 )";
-    const auto hostManifest = std::string{R"([[targets]]
+    auto hostManifest = std::string{R"([[targets]]
 name="tool-lib"
 kind=")"} + (shared ? "shared" : "static") + R"("
 sources=["helper.cpp"]
@@ -94,6 +94,9 @@ sources=["codegen.cpp"]
 uses={private=["tool-lib"]}
 generated-includes=[{generator="seed",path="include",visibility="private"}]
 )";
+    const std::string versionFields = shared && workspace ?
+        "output-name=\"tool, api\"\nlibrary-prefix=\"\"\nshared-version={version=\"1.2.3\",abi=\"1\"}\n" : "";
+    if (!versionFields.empty()) hostManifest.insert(hostManifest.find("sources="), versionFields);
     if (workspace) write(tools / "vix.toml", "format=2\n[project]\nname=\"tools\"\n" + seedManifest + hostManifest);
     write(tools / "helper.cpp", "#ifdef TARGET_ONLY\n#error target definitions leaked to host library\n#endif\nint base(){return 30;}\n");
     write(tools / "codegen.cpp", R"(#include <fstream>
@@ -166,6 +169,24 @@ int main(){std::cout<<generated_value;}
     require(sawHost, "no actual host build tasks were executed");
     const auto warm = Engine{}.build(request); check(warm); run(warm, "41");
     require(warm.execution.tasksRun == 0, "unchanged host tool or generated consumers rebuilt");
+    if (!versionFields.empty())
+    {
+      const auto runtime = std::find_if(warm.preparation.hostArtifacts.begin(), warm.preparation.hostArtifacts.end(),
+          [](const auto &value) { return value.kind == native::TargetKind::shared_library; });
+      require(runtime != warm.preparation.hostArtifacts.end() && runtime->aliases.size() == 2, "versioned host library aliases were not retained");
+      const auto alias = runtime->aliases.front();
+      const auto observed = std::find_if(warm.preparation.inputs.observations.begin(), warm.preparation.inputs.observations.end(),
+          [&](const auto &value) { return value.path == alias; });
+      require(observed != warm.preparation.inputs.observations.end() && observed->symbolicTargetAtLoad == runtime->path.filename(),
+          "production host preparation omitted the literal runtime alias identity");
+      native::NativeBuildPlan gate; gate.configurationInputs = warm.preparation.inputs.observations;
+      std::string diagnostic;
+      fs::remove(alias); fs::create_symlink(runtime->path, alias);
+      require(!native::native_plan_configuration_matches(gate, diagnostic) && diagnostic.find("alias changed") != std::string::npos,
+          "a changed host alias was accepted because its resolved bytes remained identical");
+      fs::remove(alias); fs::create_symlink(runtime->path.filename(), alias);
+      require(native::native_plan_configuration_matches(gate, diagnostic), "restoring the runtime alias did not restore its observed contract");
+    }
     if (!workspace)
     {
       auto defaults = request; defaults.target.reset();
@@ -202,6 +223,7 @@ int main(){std::cout<<generated_value;}
     request.host.compiler = VIX_ENGINE_TEST_COMPILER;
     const auto manifest = tools / "vix.toml"; const auto previous = read(manifest);
     auto imported = previous;
+    if (!versionFields.empty()) imported.erase(imported.find(versionFields), versionFields.size());
     const std::string source = "sources=[\"helper.cpp\"]";
     imported.replace(imported.find(source), source.size(), "artifact=\"unused.a\"");
     if (shared) imported.replace(imported.find("kind=\"shared\""), std::string_view{"kind=\"shared\""}.size(), "kind=\"static\"");

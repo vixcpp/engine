@@ -160,6 +160,22 @@ language="c"
     const auto rejected = n::parse_native_manifest_text(text);
     assert(!rejected.valid() && rejected.issues.front().code == code && rejected.issues.front().fieldPath == field);
   }
+  const auto named = n::parse_native_manifest_text(R"(format=2
+[project]
+name="named"
+[[targets]]
+name="internal"
+kind="shared"
+sources=["library.cpp"]
+output-name="public-api"
+library-prefix=""
+shared-version={version="1.2.3",abi="1"}
+)");
+  assert(named.valid());
+  assert(named.value->targets.front().outputName == "public-api");
+  assert(named.value->targets.front().libraryPrefix == "");
+  assert(named.value->targets.front().sharedVersion->version == "1.2.3");
+  assert(named.value->targets.front().sharedVersion->abi == "1");
   auto analyze = [] { for (unsigned i = 0; i != 100; ++i) assert(n::parse_native_manifest_text(manifest).valid()); };
   std::thread first(analyze), second(analyze);
   first.join(); second.join();

@@ -34,6 +34,8 @@ namespace vix::engine::native
     // Optional file-locator binding for tool paths that may themselves be
     // symlinks. Byte verification also follows the original declared path.
     std::optional<std::filesystem::path> resolvedPathAtLoad{};
+    // Optional literal symlink identity in addition to its resolved contents.
+    std::optional<std::filesystem::path> symbolicTargetAtLoad{};
   };
 
   struct NativeBuildInputSnapshot
@@ -48,6 +50,10 @@ namespace vix::engine::native
       std::string identity;
     };
     std::vector<IncludeNamespace> includeNamespaces;
+    // Published runtime artifacts retained across later execution stages.
+    std::map<std::filesystem::path, std::string> artifactContents{};
+    std::map<std::filesystem::path, std::string> publicationRecords{};
+    std::map<std::filesystem::path, std::filesystem::path> artifactAliases{};
   };
 
   struct NativeGeneratedTargetInputs
@@ -70,6 +76,9 @@ namespace vix::engine::native
     std::filesystem::path path;
     bool imported{false}; // Available input, not produced or owned by this build.
     NativeBuildRole role{NativeBuildRole::target};
+    // Relative same-directory aliases are published with the primary library.
+    // Paths describe the complete set; the success receipt binds their targets.
+    std::vector<std::filesystem::path> aliases{};
   };
 
   struct NativeBuildPlan
@@ -109,9 +118,12 @@ namespace vix::engine::native
       {
         std::filesystem::path temporaryPath;
         std::filesystem::path finalPath;
+        // When present, this is a declared relative alias to the primary file.
+        // It is created by Engine, never inferred from arbitrary tool output.
+        std::optional<std::filesystem::path> symbolicTarget{};
       };
-      // One successful link can publish associated files. Their complete byte
-      // identities join the same success receipt; no independent cache layer.
+      // One successful link can publish associated files and relative aliases.
+      // File bytes and alias targets join its existing success receipt.
       std::vector<AdditionalOutput> additionalOutputs{};
     };
     std::filesystem::path projectRoot;
@@ -233,6 +245,11 @@ namespace vix::engine::native
   publish_native_plan_outputs(const NativeBuildPlan &plan,
                               const vix::engine::ExecutionResult &result,
                               std::string &diagnostic);
+  // Retain actual successful publication evidence for a subsequent owned
+  // execution stage. The existing overload and receipt formats are preserved.
+  [[nodiscard]] bool publish_native_plan_outputs(const NativeBuildPlan &plan,
+      const vix::engine::ExecutionResult &result, std::string &diagnostic,
+      NativeBuildInputSnapshot *publishedInputs);
 } // namespace vix::engine::native
 
 #endif

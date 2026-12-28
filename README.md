@@ -769,7 +769,7 @@ data. An ungraceful process termination may leave unreferenced staging data;
 it is never accepted as a successful result.
 
 The limits per task are 256 inputs/outputs/argv/environment entries, 1 MiB of
-declaration text, 64 MiB of total observed tool/input bytes, 64 MiB of dependency output bytes, 64 MiB of output
+declaration text, 64 MiB of distinct resolved tool/input bytes, 64 MiB of dependency output bytes, 64 MiB of output
 bytes, 4096 output-tree entries and portable relative output names of at most
 1024 bytes. Reads use bounded streaming hashes. These tasks are not a sandbox:
 the selected program retains the caller's OS permissions. Authors must declare
@@ -895,6 +895,58 @@ before a cached artifact can be reused. Declare prebuilt static libraries with
 contract and are not supported by this backend. This validation also applies
 to consumed SDK link-option lists; library paths belong in resolved SDK inputs.
 External CMake projects retain their own option policies.
+
+## Native Artifact Names and Shared Versions
+
+Format 2 keeps logical target identities separate from produced filenames:
+
+```toml
+[[targets]]
+name = "internal-library"
+kind = "shared"
+sources = ["library.cpp"]
+output-name = "public-api"
+library-prefix = ""
+shared-version = { version = "1.2.3", abi = "1" }
+```
+
+`output-name` is a portable filename stem, independent of workspace qualification
+or package target identity. `library-prefix` overrides the backend's library
+prefix, including an explicit empty prefix. These declarations require a locally
+compiled target; interface and imported targets cannot invent produced filenames.
+Targets and all aliases must have distinct destinations. A conflicting explicit
+name is rejected instead of being silently renamed. Compiled objects retain
+their normal target-specific identities when an output is renamed.
+
+The current Linux ELF backend produces `public-api.so.1.2.3`, with SONAME
+`public-api.so.1` and relative aliases `public-api.so.1` and `public-api.so` to
+the primary file. `version` and `abi` are explicit canonical decimal identifiers
+of one to four components, at most ten digits each. Engine does not infer ABI
+compatibility from these declarations. The default Linux prefix remains `lib`.
+An executable receives its declared stem directly; an archive retains `.a`.
+The final filename is bounded to 255 bytes, with stems/prefixes of at most 128
+bytes. Other object formats require their own toolchain naming policy.
+
+Aliases are Engine-owned publication outputs. Their literal relative targets
+join the primary bytes and ordered link inputs in the existing success receipt.
+A missing or altered alias invalidates the set. Partial or obstructed publication
+cannot leave a successful receipt, and a retry reuses valid compiled objects.
+Transitive links can consume staged SONAMEs before final publication; runtime
+closures can be relocated together without their original build directory.
+`NativePlannedArtifact::aliases` exposes the declared alias paths to consumers.
+Former version files are not deleted implicitly.
+The entire selected host closure reserves its filenames before any preparation
+stage executes. Equal local names in different workspace members remain
+qualified, and host/target contexts retain independent output namespaces.
+
+Host-tool generation retains both the resolved contents and literal alias
+bindings through final publication. Every logical input remains represented in
+the generated-file identity. Repeated aliases to the same resolved file share
+the 64 MiB distinct-content admission budget; their paths, resolved locations,
+content and executable modes are still verified. The independent limits on
+input count, declaration bytes and generated outputs remain effective.
+The CMake compatibility projection preserves `OUTPUT_NAME`, `PREFIX`, `VERSION`
+and `SOVERSION`; external CMake projects retain their own configuration.
 
 ## Platform Usage Requirements
 
@@ -1254,7 +1306,12 @@ binds the actual tool and machine-input SHA-256 identities, ordered arguments,
 environment and configuration; verified reports are reused without another
 inspection. The returned `sourceContentIdentity` identifies those machine bytes.
 The compiler's discovered dependency closure is retained through inspection,
-including headers first observed during compilation. A changed input or failed
+including headers first observed during compilation.
+Validated runtime-artifact bytes, literal library aliases and the corresponding
+successful-publication receipts are also retained and checked after inspection.
+A successful inspector cannot certify an altered dependency or link receipt.
+Receipts are read as bounded regular files (at most 512 bytes), including when
+requalifying missing, malformed or legacy metadata. A changed input or failed
 inspection fails the requested build without certifying a report; a previously
 successful link can still be reused on retry. Reports use bounded stdout capture
 (8 MiB) and a private, verified output set. The tool and declared input set are

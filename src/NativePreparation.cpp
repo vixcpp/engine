@@ -1,8 +1,10 @@
 #include <vix/engine/Engine.hpp>
+#include "NativeArtifactNaming.hpp"
 #include <vix/engine/InterruptionScope.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/ObjectCache.hpp>
 #include <vix/env/Get.hpp>
 #include <algorithm>
 #include <iterator>
@@ -186,13 +188,38 @@ namespace vix::engine
           contextTools, "native-host-tools", SanitizerMode::None);
       if (cancelled()) return result;
     }
+    if (result.hostContext)
+    {
+      const auto &root = result.hostContext->backendDir;
+      std::set<fs::path> destinations{root / "objects", root / ".vix-runtime", root / ".vix-staging", root / ".vix-generators"};
+      for (const auto &[node, name] : request.plan.hostNodes)
+        if (request.plan.selection.selected.contains(node))
+        {
+          const auto &target = targets.at(name)->target;
+          if (!target.configuredHeaders.empty() || !target.configuredSources.empty()) destinations.insert(root / ".vix-generated");
+        }
+      for (const auto &[node, name] : request.plan.hostNodes)
+        if (request.plan.selection.selected.contains(node))
+        {
+          const auto &target = targets.at(name)->target;
+          if (target.artifact || target.kind == native::TargetKind::interface_library) continue;
+          const auto names = native::detail::linux_native_artifact_names(target, name);
+          if (!native::detail::reserve_native_artifact_names(names, root, destinations))
+          { fail(result, "host artifacts have conflicting output/alias filenames across preparation stages: " + target.name + ".output-name"); return result; }
+        }
+    }
     std::map<std::string, std::shared_ptr<const GeneratedFileSet>> outputs;
     std::map<std::string, native::NativePlannedArtifact> hostArtifacts;
     std::map<fs::path, native::NativeConfigurationInput> observations;
-    const auto record = [&](const fs::path &file, const fs::path &resolved, const std::string &sha) {
-      const auto [found, inserted] = observations.emplace(file, native::NativeConfigurationInput{file, sha, false, {}, resolved});
-      if (!inserted && (found->second.sha256 != sha || found->second.resolvedPathAtLoad != resolved))
+    const auto record = [&](const fs::path &file, const fs::path &resolved, const std::string &sha,
+        const std::optional<fs::path> &symbolic = std::nullopt) {
+      const auto [found, inserted] = observations.emplace(file, native::NativeConfigurationInput{file, sha, false, {}, resolved, symbolic});
+      if (!inserted && (found->second.sha256 != sha || found->second.resolvedPathAtLoad != resolved ||
+          (symbolic && found->second.symbolicTargetAtLoad && found->second.symbolicTargetAtLoad != symbolic)))
       { fail(result, "generator input observations changed during native preparation", ExecutionStatus::Failed, 1); return false; }
+      // A later byte observation may add evidence; absence of locator facts
+      // must never erase an earlier literal alias binding.
+      if (symbolic) found->second.symbolicTargetAtLoad = symbolic;
       return true;
     };
     const auto preparedFor = [&](native::NativeBuildRole role) {
@@ -291,7 +318,25 @@ namespace vix::engine
         std::string diagnostic;
         if (!native::native_plan_configuration_matches(verified, diagnostic)) { fail(result, diagnostic, ExecutionStatus::Failed, 1); return result; }
         result.inputs.hostInputs.push_back(std::move(verified.inputSnapshot));
-        for (const auto &artifact : verified.artifacts) hostArtifacts.insert_or_assign(artifact.target, artifact);
+        InputFingerprintSession runtimeInputs;
+        for (const auto &artifact : verified.artifacts)
+        {
+          if (!artifact.aliases.empty())
+          {
+            std::error_code error;
+            const auto primary = fs::canonical(artifact.path, error);
+            const auto sha = error ? std::nullopt : runtimeInputs.sha256_file_identity_bounded(primary, 64 * 1024 * 1024);
+            if (!sha) { fail(result, "cannot observe host library aliases", ExecutionStatus::Failed, 1); return result; }
+            for (const auto &alias : artifact.aliases)
+            {
+              const auto target = fs::read_symlink(alias, error);
+              if (error || target != artifact.path.filename() || fs::canonical(alias, error) != primary || error ||
+                  !record(alias, primary, *sha, artifact.path.filename()))
+              { fail(result, "host library alias changed after publication", ExecutionStatus::Failed, 1); return result; }
+            }
+          }
+          hostArtifacts.insert_or_assign(artifact.target, artifact);
+        }
         completed.insert(hostBatch.begin(), hostBatch.end());
         continue;
       }
@@ -354,7 +399,10 @@ namespace vix::engine
           for (const auto &dependency : closure.selected)
             if (dependency != resolved.hostTarget)
               if (const auto artifact = hostArtifacts.find(dependency); artifact != hostArtifacts.end())
+              {
                 recipe->inputs.push_back({artifact->second.path, {}, {}});
+                for (const auto &alias : artifact->second.aliases) recipe->inputs.push_back({alias, {}, {}});
+              }
         }
         task.generation = std::move(recipe); stage.tasks.push_back(std::move(task));
       }

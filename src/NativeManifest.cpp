@@ -269,9 +269,18 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
+      target.outputName = optional_string(table, "output-name", path);
+      target.libraryPrefix = optional_string(table, "library-prefix", path);
+      if (const auto *version = table.get("shared-version"))
+      {
+        const auto field = path + ".shared-version";
+        const auto &value = as_table(*version, field);
+        strict_keys(value, {"version", "abi"}, field);
+        target.sharedVersion = NativeSharedVersion{required_string(value, "version", field), required_string(value, "abi", field)};
+      }
       target.requiresFeatures = feature_names(table, "requires-features", path);
       if (const auto *host = table.get("host-tool"))
       {

@@ -1,3 +1,4 @@
+#include "PortableOutputPath.hpp"
 #include "GeneratedFilesOperation.hpp"
 #include "FileReplacement.hpp"
 #include <vix/engine/ContentHash.hpp>
@@ -35,20 +36,8 @@ namespace vix::engine::detail
       return name;
     }
     bool relative_name(std::string_view value)
-    {
-      if (value.empty() || value.size() > 1024 || native::normalize_project_relative_path(value) != value) return false;
-      for (const auto &component : path(value))
-      {
-        const auto name = text(component);
-        if (name.empty() || name.back() == '.' || name.back() == ' ' || name.find_first_of("<>\"|?*") != std::string::npos ||
-            std::any_of(name.begin(), name.end(), [](unsigned char c) { return c < 32 || c == 127; })) return false;
-        auto stem = name.substr(0, name.find('.'));
-        for (auto &c : stem) if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
-            (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.back() >= '1' && stem.back() <= '9')) return false;
-      }
-      return true;
-    }
+    { return value.size() <= 1024 && !native::detail::portable_output_path_issue(value); }
+
     bool directory(const fs::path &value)
     {
       std::error_code error;
@@ -278,16 +267,20 @@ namespace vix::engine::detail
       if (error) return false;
       const auto resolved = fs::canonical(logical, error);
       if (error || !fs::is_regular_file(resolved, error) || error) return false;
+      const auto previous = std::find_if(inputs.begin(), inputs.end(), [&](const auto &input) { return input.resolved == resolved; });
+      const bool unique = previous == inputs.end();
+      const auto available = unique ? byteLimit - inputBytes : byteLimit;
       const auto size = fs::file_size(resolved, error);
-      if (error || size > byteLimit - inputBytes) return false;
-      const auto sha = observations.sha256_file_identity_bounded(resolved, byteLimit - inputBytes);
+      if (error || size > available) return false;
+      const auto sha = observations.sha256_file_identity_bounded(resolved, available);
       if (!sha || fs::canonical(logical, error) != resolved || error) return false;
       const auto observedSize = fs::file_size(resolved, error);
-      if (error || observedSize > byteLimit - inputBytes) return false;
+      if (error || observedSize > available) return false;
       const auto status = fs::status(resolved, error);
       if (error || !fs::is_regular_file(status)) return false;
       const bool executable = (status.permissions() & (fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec)) != fs::perms::none;
-      inputBytes += observedSize;
+      if (!unique && (previous->sha != *sha || previous->executable != executable)) return false;
+      if (unique) inputBytes += observedSize;
       inputs.push_back({logical, resolved, *sha, executable}); material += *sha;
       return true;
     }

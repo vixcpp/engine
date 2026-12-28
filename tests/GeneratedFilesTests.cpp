@@ -262,6 +262,25 @@ namespace
     auto recipe = std::make_shared<GeneratedFilesTask>(*options.tasks.front().generation); recipe->inputs = {{tooLarge}};
     options.tasks.front().generation = recipe;
     const auto refused = Engine{}.execute(options); require(!refused.success() && !refused.taskResults.front().started, "oversized source input started a generator");
+#ifndef _WIN32
+    // Aliases add locator identities, not additional copies of file contents.
+    // The resource budget still rejects too much distinct resolved content.
+    const auto aliased = root / "aliased input";
+    write(aliased, ""); fs::resize_file(aliased, 22 * 1024 * 1024);
+    fs::create_symlink(aliased.filename(), root / "first alias");
+    fs::create_symlink(aliased.filename(), root / "second alias");
+    options.tasks = {generator(root, self, "alias-budget")};
+    auto aliases = std::make_shared<GeneratedFilesTask>(*options.tasks.front().generation);
+    aliases->inputs.push_back({aliased}); aliases->inputs.push_back({root / "first alias"}); aliases->inputs.push_back({root / "second alias"});
+    options.tasks.front().generation = aliases;
+    const auto aliasBudget = Engine{}.execute(options); check(aliasBudget);
+    const auto aliasWarm = Engine{}.execute(options); check(aliasWarm);
+    require(aliasWarm.tasksRun == 0, "compatible alias observations did not reuse their verified generated result");
+    const auto extra = root / "distinct input"; write(extra, ""); fs::resize_file(extra, 43 * 1024 * 1024);
+    aliases->inputs.push_back({extra});
+    const auto overBudget = Engine{}.execute(options);
+    require(!overBudget.success() && !overBudget.taskResults.front().started, "alias accounting removed the distinct-content resource bound");
+#endif
     require(!sha256_file_bounded(root / "input with spaces", 2) && sha256_file_bounded(root / "input with spaces", 3) == sha256_hex("41\n"),
         "bounded SHA stream accepted truncation or changed the digest");
   }

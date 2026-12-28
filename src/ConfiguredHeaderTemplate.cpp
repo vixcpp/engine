@@ -1,4 +1,5 @@
 #include "ConfiguredHeaderTemplate.hpp"
+#include "PortableOutputPath.hpp"
 #include <vix/engine/NativeValidation.hpp>
 #include <algorithm>
 #include <map>
@@ -38,26 +39,8 @@ namespace vix::engine::native::detail
     for (auto &ch : first) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
     if (input.empty() || first == ".vix")
       return "configured file input must remain in project sources, outside .vix build state";
-    if (output.empty() || output != outputPath)
-      return "configured file output must be a normalized relative path";
-    // Manifest paths use normalized '/' separators on every host. Validate
-    // their bytes without interpreting UTF-8 through a host locale or drive API.
-    for (std::size_t begin = 0; begin < output.size();)
-    {
-      const auto slash = output.find('/', begin);
-      const auto component = std::string_view{output}.substr(begin,
-          slash == std::string::npos ? output.size() - begin : slash - begin);
-      begin = slash == std::string::npos ? output.size() : slash + 1;
-      if (component.empty() || component.back() == '.' || component.back() == ' ' ||
-          component.find_first_of("<>\"|?*") != std::string::npos ||
-          std::any_of(component.begin(), component.end(), [](unsigned char ch) { return ch < 32 || ch == 127; }))
-        return "configured file output contains a nonportable path component";
-      auto stem = std::string{component.substr(0, component.find('.'))};
-      for (auto &ch : stem) if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-      if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
-          (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.back() >= '1' && stem.back() <= '9'))
-        return "configured file output contains a reserved Windows device name";
-    }
+    if (const auto issue = portable_output_path_issue(outputPath))
+      return "configured file output " + std::string{*issue};
     const auto dot = output.find_last_of('.');
     const auto slash = output.find_last_of('/');
     const auto extension = dot == std::string::npos || (slash != std::string::npos && dot < slash)
