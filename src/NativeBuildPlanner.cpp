@@ -46,6 +46,18 @@ namespace vix::engine::native
   {
     std::atomic<unsigned long long> operationCounter{0};
 
+    void append_system_link_option(SystemRequirementKind kind, std::vector<std::string> &options)
+    {
+      // This planner is currently qualified for the GNU-compatible Linux
+      // backend. These names refer to toolchain-owned platform capabilities,
+      // never a search for undeclared package providers.
+      switch (kind)
+      {
+      case SystemRequirementKind::threads: options.push_back("-pthread"); break;
+      case SystemRequirementKind::math: options.push_back("-lm"); break;
+      }
+    }
+
 #ifdef VIX_INPUT_FINGERPRINT_METRICS
     struct NativePlanningMetrics
     {
@@ -1437,9 +1449,8 @@ namespace vix::engine::native
               if (requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library)
                 appendSdkLink(requirement.component);
             for (const auto &requirement : dependency.systemRequirements)
-              if ((requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library) &&
-                  requirement.kind == SystemRequirementKind::threads)
-                linkLibraries.push_back("-pthread");
+              if (requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library)
+                append_system_link_option(requirement.kind, linkLibraries);
             continue;
           }
           if (!withinLinkBudget()) return;
@@ -1463,8 +1474,8 @@ namespace vix::engine::native
         for (const auto &requirement : target.sdkRequirements)
           if (requirement.visibility != UsageVisibility::interface_) appendSdkLink(requirement.component);
         for (const auto &requirement : target.systemRequirements)
-          if (requirement.visibility != UsageVisibility::interface_ && requirement.kind == SystemRequirementKind::threads)
-            linkLibraries.push_back("-pthread");
+          if (requirement.visibility != UsageVisibility::interface_)
+            append_system_link_option(requirement.kind, linkLibraries);
       }
       if (!plan.issues.empty())
         return false;

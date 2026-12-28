@@ -49,10 +49,17 @@ namespace vix::engine::native
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
   enum class NativeTestKind { run, compile_fail };
-  enum class SystemRequirementKind { threads };
+  enum class SystemRequirementKind { threads, math };
   enum class NativeWarningMode { default_, strict, omit };
   [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept
-  { return kind == SystemRequirementKind::threads ? "threads" : "unknown"; }
+  {
+    switch (kind)
+    {
+    case SystemRequirementKind::threads: return "threads";
+    case SystemRequirementKind::math: return "math";
+    }
+    return "unknown";
+  }
   struct Version
   {
     std::uint64_t major{0};

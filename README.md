@@ -645,18 +645,23 @@ sources = ["worker.cpp"]
 system = { private = ["threads"] }
 ```
 
-`threads` is the currently supported capability. It is neither a package name
-nor a CMake target spelling. Unknown names and invalid visibility scopes are
+The supported capabilities are `threads` and `math`. They are neither package
+names nor CMake target spellings. Unknown names and invalid visibility scopes are
 rejected. The native Linux GCC/Clang backend supplies `-pthread` to compilation
-and linkage where required. Public and interface requirements propagate to
+and linkage for `threads`, and `-lm` only to linkage for `math`.
+Public and interface requirements propagate to
 consumers; private requirements affect their owner. A static library's private
 link requirements also reach its consumers because archiving cannot satisfy
 them. Private shared-library requirements do not leak to consumers. Archive
-commands never receive compiler or linker thread options.
+commands never receive these compiler or linker options.
 
 These declarations do not acquire packages or require an installed Vix SDK.
 The CLI's CMake compatibility bridge delegates to `Threads::Threads` from
-CMake's `FindThreads` module. Other native platforms still require the portable
+CMake's `FindThreads` module and supplies `m` for `math` on Unix toolchains;
+on Windows the toolchain's CRT supplies the mathematical functions.
+These capabilities use the toolchain's platform libraries, not a general
+library search or a substitute for declared package dependencies.
+Other native platforms still require the portable
 toolchain implementation; accepting a manifest does not qualify a backend.
 
 ## Prebuilt Native Libraries

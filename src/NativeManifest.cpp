@@ -248,9 +248,11 @@ namespace vix::engine::native
             {
               const auto field = path + ".system." + std::string{key} + "[" + std::to_string(index) + "]";
               const auto &value = requirements[index];
-              if (string_value(value, field) != "threads")
-                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads", &value);
-              target.systemRequirements.push_back({visibility, SystemRequirementKind::threads});
+              const auto name = string_value(value, field);
+              if (name != "threads" && name != "math")
+                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads or math", &value);
+              target.systemRequirements.push_back({visibility,
+                  name == "threads" ? SystemRequirementKind::threads : SystemRequirementKind::math});
             }
           }
       }

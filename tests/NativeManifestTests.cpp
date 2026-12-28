@@ -30,9 +30,15 @@ namespace
     const auto &requirement = parsed.value->targets.front().systemRequirements.front();
     assert(requirement.kind == n::SystemRequirementKind::threads && requirement.visibility == n::UsageVisibility::private_);
     assert(n::to_string(requirement.kind) == "threads");
+    const auto math = n::parse_native_manifest_text(prefix + "system={private=[\"math\"]}\n");
+    assert(math.valid() && n::validate_native_project(*math.value).valid());
+    assert(math.value->targets.front().systemRequirements.front().kind == n::SystemRequirementKind::math &&
+        n::to_string(n::SystemRequirementKind::math) == "math");
     for (const auto &[suffix, code, field] : {
         std::tuple{"system={private=[\"pthread\"]}", n::ParseErrorCode::invalid_value, "targets[0].system.private[0]"},
         std::tuple{"system={private=[\"-lpthread\"]}", n::ParseErrorCode::invalid_value, "targets[0].system.private[0]"},
+        std::tuple{"system={private=[\"-lm\"]}", n::ParseErrorCode::invalid_value, "targets[0].system.private[0]"},
+        std::tuple{"system={private=[\"m\"]}", n::ParseErrorCode::invalid_value, "targets[0].system.private[0]"},
         std::tuple{"system={private=[17]}", n::ParseErrorCode::wrong_type, "targets[0].system.private[0]"},
         std::tuple{"system={private=\"threads\"}", n::ParseErrorCode::wrong_type, "targets[0].system.private"},
         std::tuple{"system={privte=[\"threads\"]}", n::ParseErrorCode::unknown_field, "targets[0].system.privte"},

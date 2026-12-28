@@ -308,9 +308,9 @@ namespace vix::engine::native
       }
       for (const auto &requirement : target.systemRequirements)
       {
-        if (project.format != 2 || requirement.kind != SystemRequirementKind::threads)
+        if (project.format != 2 || to_string(requirement.kind) == "unknown")
           add(result, ProjectValidationCode::invalid_system_requirement, target.name + ".system",
-              "system requirements need format 2 and a supported capability (threads)");
+              "system requirements need format 2 and a supported capability (threads or math)");
         if (!valid_visibility(requirement.visibility) || !visibility_allowed(target.kind, requirement.visibility))
           add(result, ProjectValidationCode::invalid_visibility, target.name + ".system",
               "system requirement visibility is invalid for this target kind");

@@ -182,10 +182,80 @@ uses={private=["shared-library"]}
       const auto warm = engine.build(request); check(warm); assert(warm.plan.tasks.empty());
     }
   }
+  void math_link_requirements(const fs::path &root)
+  {
+    const std::string manifest = R"(format=2
+[project]
+name="math-system"
+[[targets]]
+name="math-api"
+kind="interface"
+system={interface=["math"]}
+[[targets]]
+name="math-wire"
+kind="interface"
+uses={interface=["math-api"]}
+[[targets]]
+name="library"
+kind="static"
+sources=["value.c"]
+uses={private=["math-wire"]}
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.c"]
+uses={private=["library"]}
+[[targets]]
+name="shared"
+kind="shared"
+sources=["value.c"]
+system={private=["math"]}
+[[targets]]
+name="shared-consumer"
+kind="executable"
+sources=["main.c"]
+uses={private=["shared"]}
+[[targets]]
+name="plain"
+kind="executable"
+sources=["plain.c"]
+)";
+    write(root / "vix.toml", manifest);
+    write(root / "value.c", "#include <math.h>\nvolatile double input=0.5;\nint answer(void){double x=sin(input);return x>0.47&&x<0.49?41:0;}\n");
+    write(root / "main.c", "#include <stdio.h>\nint answer(void);int main(void){int result=answer();printf(\"%d\\n\",result);return result==41?0:1;}\n");
+    write(root / "plain.c", "int main(void){return 0;}\n");
+    NativeBuildRequest request; request.projectRoot = root; request.profile = "release";
+    request.compiler = "/missing-unused-cxx"; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.jobs = 2;
+    Engine engine;
+    const auto built = engine.build(request); check(built);
+    run(built, "app", "41\n"); run(built, "shared-consumer", "41\n"); run(built, "plain");
+    for (const auto &task : built.plan.tasks)
+    {
+      const bool linkedMath = std::find(task.command.begin(), task.command.end(), "-lm") != task.command.end();
+      assert(linkedMath == (task.id == "link:app" || task.id == "link:shared"));
+      assert(!threaded(task));
+    }
+    const auto warm = engine.build(request); check(warm); assert(warm.plan.tasks.empty());
+    // Removing an explicit link requirement must invalidate the receipt even
+    // though every source and cached object remains byte-for-byte unchanged.
+    auto removed = manifest;
+    removed.replace(removed.find("system={interface=[\"math\"]}"), std::string{"system={interface=[\"math\"]}"}.size(), "");
+    write(root / "vix.toml", removed);
+    request.target = "app";
+    const auto failed = engine.build(request);
+    assert(!failed.success() && count(failed, BuildTaskKind::Compile) == 0 && count(failed, BuildTaskKind::Link) == 1);
+    assert(std::any_of(failed.execution.taskResults.begin(), failed.execution.taskResults.end(), [](const auto &task) {
+      return task.output.find("sin") != std::string::npos && task.output.find("undefined") != std::string::npos;
+    }));
+    write(root / "vix.toml", manifest);
+    const auto recovered = engine.build(request); check(recovered); run(recovered, "app", "41\n");
+    assert(recovered.plan.tasks.empty());
+  }
 }
 int main()
 {
   TempRoot temporary;
   private_static_dependency(temporary.path / "private");
   scoped_cpp_requirements(temporary.path / "scoped");
+  math_link_requirements(temporary.path / "math");
 }
