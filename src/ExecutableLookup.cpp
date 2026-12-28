@@ -73,7 +73,18 @@ namespace vix::engine
         if (!executable_candidate(candidate)) continue;
         std::error_code ec;
         const auto absolute = fs::absolute(candidate, ec);
-        if (!ec) return absolute.lexically_normal();
+        if (!ec)
+        {
+          const auto normalized = absolute.lexically_normal();
+          if (normalized == absolute) return normalized;
+          // A directory symlink followed by '..' can name a different parent
+          // after lexical normalization. Preserve the actual selection, and
+          // never erase the final basename used by compiler driver modes.
+          std::error_code parentError;
+          if (fs::equivalent(absolute.parent_path(), normalized.parent_path(), parentError) && !parentError)
+            return normalized;
+          return absolute;
+        }
       }
       return std::nullopt;
     };
