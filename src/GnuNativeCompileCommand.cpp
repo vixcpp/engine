@@ -1,0 +1,47 @@
+#include "GnuNativeCompileCommand.hpp"
+#include <set>
+
+namespace vix::engine::native::detail
+{
+  GnuNativeCompileCommand make_gnu_native_compile_command(const GnuNativeCompileInput &input)
+  {
+    GnuNativeCompileCommand result;
+    auto &argv = result.arguments;
+    auto &directories = result.includeDirectories;
+    const bool isC = input.language == NativeLanguage::c;
+    argv.emplace_back(input.compiler);
+    directories.push_back(input.source.parent_path());
+    if (isC)
+      argv.push_back(input.cStandard == CStandard::c99 ? "-std=c99" : input.cStandard == CStandard::c11 ? "-std=c11" : "-std=c17");
+    else argv.push_back(input.cxxStandard == CxxStandard::cxx23 ? "-std=c++23" : "-std=c++20");
+    if (input.forceLanguage) argv.insert(argv.end(), {"-x", isC ? "c" : "c++"});
+    argv.insert(argv.end(), input.policy.compileOptions.begin(), input.policy.compileOptions.end());
+    if (input.options.pic.value_or(false)) argv.push_back("-fPIC");
+    std::set<std::string> seen;
+    for (const auto &include : input.includes)
+    {
+      const auto directory = (input.projectRoot / include).lexically_normal();
+      if (!seen.insert(directory.string()).second) continue;
+      argv.insert(argv.end(), {"-I", directory.string()}); directories.push_back(directory);
+    }
+    if (input.sdkInclude && seen.insert(input.sdkInclude->string()).second)
+    { argv.insert(argv.end(), {"-I", input.sdkInclude->string()}); directories.push_back(*input.sdkInclude); }
+    for (const auto &definition : input.definitions) argv.push_back("-D" + definition);
+    if (input.threads) argv.push_back("-pthread");
+    for (const auto &option : input.sdkOptions)
+      if (!isC || (option != "-fexceptions" && option != "-fno-exceptions" && option != "-frtti" && option != "-fno-rtti"))
+        argv.push_back(option);
+    if (!isC)
+    {
+      if (input.options.exceptions) argv.push_back(*input.options.exceptions ? "-fexceptions" : "-fno-exceptions");
+      if (input.options.rtti) argv.push_back(*input.options.rtti ? "-frtti" : "-fno-rtti");
+    }
+    if (input.options.warnings == NativeWarningMode::strict)
+      for (const auto option : gnu_strict_warning_options)
+        if (!isC || option != "-Wnon-virtual-dtor") argv.emplace_back(option);
+    if (input.options.warningsAsErrors) argv.push_back(*input.options.warningsAsErrors ? "-Werror" : "-Wno-error");
+    argv.insert(argv.end(), {"-MD", "-MP", "-MF", input.depfile.string(), "-MQ", input.object.string(),
+        "-c", input.source.string(), "-o", input.object.string()});
+    return result;
+  }
+}

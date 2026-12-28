@@ -22,6 +22,11 @@ add_executable(vix_engine_model_tests
 target_link_libraries(vix_engine_model_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_model_tests COMMAND vix_engine_model_tests)
 
+add_executable(vix_engine_native_compile_command_tests
+  NativeCompileCommandTests.cpp ../src/GnuNativeCompileCommand.cpp)
+target_include_directories(vix_engine_native_compile_command_tests PRIVATE ../include)
+add_test(NAME vix_engine_native_compile_command_tests COMMAND vix_engine_native_compile_command_tests)
+
 add_executable(vix_engine_native_test_registration_tests NativeTestRegistrationTests.cpp)
 target_link_libraries(vix_engine_native_test_registration_tests PRIVATE vix::engine vix::env)
 add_test(NAME vix_engine_native_test_registration_tests COMMAND vix_engine_native_test_registration_tests)

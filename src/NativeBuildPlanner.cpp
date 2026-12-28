@@ -7,6 +7,7 @@
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include "NativeCompileRequirements.hpp"
+#include "GnuNativeCompileCommand.hpp"
 #include <vix/engine/NativeUsage.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
@@ -988,63 +989,24 @@ namespace vix::engine::native
           return false;
         }
         const fs::path depfile = object.string() + ".d";
-        std::vector<std::string> argv{isC ? plan.cCompiler : plan.compiler};
-        std::vector<fs::path> includeDirectories{source.parent_path()};
-        if (isC)
-        {
-          const auto standard = target.cStandard.value_or(project.cStandard.value_or(CStandard::c17));
-          argv.push_back(standard == CStandard::c99 ? "-std=c99" : standard == CStandard::c11 ? "-std=c11" :
-              "-std=c17");
-        }
-        else
-        {
-          argv.push_back(cxxStandard == CxxStandard::cxx23 ? "-std=c++23" : "-std=c++20");
-        }
-        if (target.language) argv.insert(argv.end(), {"-x", isC ? "c" : "c++"});
-        const auto &sourcePolicy = isC ? cPolicy : cxxPolicy;
-        argv.insert(argv.end(), sourcePolicy.compileOptions.begin(), sourcePolicy.compileOptions.end());
-        if (*compile.pic) argv.push_back("-fPIC");
-        std::set<std::string> seenIncludeDirectories;
-        for (const auto &include : includes)
-        {
-          const auto directory = (plan.projectRoot / include).lexically_normal();
-          if (!seenIncludeDirectories.insert(directory.string()).second)
-            continue;
-          argv.push_back("-I");
-          argv.push_back(directory.string());
-          includeDirectories.push_back(directory);
-        }
+        std::optional<fs::path> sdkInclude;
         if (!sdkPrefix.empty())
         {
           std::error_code includeError;
-          const fs::path sdkInclude =
-              fs::absolute(sdkPrefix).lexically_normal() / "include";
-          if (fs::is_directory(sdkInclude, includeError) && !includeError &&
-              seenIncludeDirectories.insert(sdkInclude.string()).second)
-          {
-            argv.push_back("-I");
-            argv.push_back(sdkInclude.string());
-            includeDirectories.push_back(sdkInclude);
-          }
+          const auto directory = fs::absolute(sdkPrefix).lexically_normal() / "include";
+          if (fs::is_directory(directory, includeError) && !includeError) sdkInclude = directory;
         }
-        for (const auto &definition : definitions)
-          argv.push_back("-D" + definition);
-        if (threads) argv.push_back("-pthread");
-        for (const auto &option : sdkCompileOptions)
-          if (!isC || (option != "-fexceptions" && option != "-fno-exceptions" && option != "-frtti" && option != "-fno-rtti"))
-            argv.push_back(option);
-        if (!isC)
-        {
-          if (compile.exceptions) argv.push_back(*compile.exceptions ? "-fexceptions" : "-fno-exceptions");
-          if (compile.rtti) argv.push_back(*compile.rtti ? "-frtti" : "-fno-rtti");
-        }
-        if (compile.warnings == NativeWarningMode::strict)
-          for (const auto option : gnu_strict_warning_options)
-            if (!isC || option != "-Wnon-virtual-dtor") argv.emplace_back(option);
-        if (compile.warningsAsErrors) argv.push_back(*compile.warningsAsErrors ? "-Werror" : "-Wno-error");
-        argv.insert(argv.end(), {"-MD", "-MP", "-MF", depfile.string(), "-MQ",
-                                 object.string(), "-c", source.string(), "-o",
-                                 object.string()});
+        auto command = detail::make_gnu_native_compile_command({
+            .compiler = isC ? plan.cCompiler : plan.compiler,
+            .language = language, .forceLanguage = target.language.has_value(),
+            .cxxStandard = cxxStandard,
+            .cStandard = target.cStandard.value_or(project.cStandard.value_or(CStandard::c17)),
+            .policy = isC ? cPolicy : cxxPolicy, .options = compile, .threads = threads,
+            .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
+            .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
+            .sdkInclude = std::move(sdkInclude)});
+        auto &argv = command.arguments;
+        auto &includeDirectories = command.includeDirectories;
         const std::string includeIdentity =
             include_directory_identity(includeDirectories);
         const std::string cmdHash = sha256_hex(command_hash(argv) + includeIdentity);
