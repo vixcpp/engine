@@ -28,7 +28,7 @@ namespace
 }
 int main()
 {
-  const auto root=fs::temp_directory_path()/("vix-shared-link,root-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const auto root=fs::temp_directory_path()/("vix-shared-link,root: space-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   fs::create_directories(root);
   write(root/"vix.toml",R"(format=1
 [project]

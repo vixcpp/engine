@@ -123,4 +123,33 @@ int main()
   assert(!vix::engine::dependency_file_matches(depfile, source, object,
                                                dependencies));
   assert(dependencies == sentinel);
+  // GCC/Clang leave colons in path components even with -MQ. The actual
+  // rule separator is followed by whitespace; a drive colon is path data.
+  for (const auto &[rule, expected] : std::vector<std::pair<std::string, std::string>>{
+      {"C:/build/main.o: C:/repo/main.cpp\n", "C:/build/main.o"},
+      {"/tmp/build:variant/main.o: /tmp/source:variant/main.cpp\n", "/tmp/build:variant/main.o"},
+      {"/tmp/build:\\ variant/main.o: /tmp/source:\\ variant/main.cpp\n", "/tmp/build: variant/main.o"},
+      {"/tmp/build\\:escaped/main.o: /tmp/source\\:escaped/main.cpp\n", "/tmp/build:escaped/main.o"},
+      {"main.o:main.cpp header.hpp\n", "main.o"}})
+  {
+    const auto parsed = vix::engine::parse_dependency_file_text(rule);
+    assert(parsed && parsed->valid());
+    assert(parsed->target == vix::engine::normalize_dependency_path(fs::path{expected}));
+  }
+#ifndef _WIN32
+  const auto colonRoot = temporary.path / "source: variant";
+  fs::create_directories(colonRoot);
+  const auto colonSource = colonRoot / "main.cpp";
+  const auto colonHeader = colonRoot / "header.hpp";
+  const auto colonObject = colonRoot / "main.o";
+  write(colonSource, "int main(){return 0;}\n");
+  write(colonHeader, "#pragma once\n");
+  write(colonObject, "object\n");
+  write(depfile, escaped(colonObject) + ": " + escaped(colonSource) + " " +
+                 escaped(colonHeader) + "\n" + escaped(colonHeader) + ":\n");
+  dependencies.clear();
+  assert(vix::engine::dependency_file_matches(depfile, colonSource, colonObject, dependencies));
+  assert((dependencies == std::vector<fs::path>{colonHeader}));
+#endif
+
 }

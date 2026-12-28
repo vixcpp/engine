@@ -125,6 +125,7 @@ namespace vix::engine
     static std::size_t find_unescaped_colon(const std::string &line)
     {
       bool escaped = false;
+      std::size_t firstColon = std::string::npos;
 
       for (std::size_t i = 0; i < line.size(); ++i)
       {
@@ -143,10 +144,19 @@ namespace vix::engine
         }
 
         if (c == ':')
-          return i;
+        {
+          if (firstColon == std::string::npos)
+            firstColon = i;
+          // GCC and Clang do not quote path colons with -MQ, including
+          // Windows drive letters. Their rule separator precedes whitespace
+          // or the end of a phony rule; whitespace in a path is escaped.
+          if (i + 1 == line.size() || is_space(line[i + 1]))
+            return i;
+        }
       }
 
-      return std::string::npos;
+      // Preserve compact rules such as "main.o:main.cpp".
+      return firstColon;
     }
 
     static std::string trim_copy(const std::string &value)
