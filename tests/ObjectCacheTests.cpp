@@ -213,6 +213,8 @@ namespace
     InputFingerprintSession planning;
     const auto first = planning.sha256_file_identity(file);
     require(first == sha256_hex("tool-A"), "SHA observation does not identify exact bytes");
+    require(!planning.sha256_file_identity_bounded(file, 5) && planning.sha256_file_identity_bounded(file, 6) == first,
+        "bounded SHA session reused a file exceeding the caller's byte limit");
     require(planning.sha256_file_identity(file) == first, "unchanged SHA observation changed its value");
     const auto inputKey = planning.compute_input_hash(file, {});
     require(inputKey == ObjectCache::compute_input_hash(file, {}), "SHA observations changed existing FNV cache keys");

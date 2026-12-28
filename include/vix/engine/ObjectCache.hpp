@@ -97,6 +97,7 @@ namespace vix::engine
     // SHA-256 over exact file bytes, with the same operation-scoped observation
     // policy and retention budget. No reuse across compilation/publication.
     std::optional<std::string> sha256_file_identity(const fs::path &path);
+    std::optional<std::string> sha256_file_identity_bounded(const fs::path &path, std::uintmax_t maxBytes);
     bool valid() const noexcept;
 
   private:

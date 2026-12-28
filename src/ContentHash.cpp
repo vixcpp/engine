@@ -1,6 +1,7 @@
 #include <vix/engine/ContentHash.hpp>
 #include <array>
 #include <fstream>
+#include <limits>
 #include <cstdint>
 #include <algorithm>
 #include <cstring>
@@ -135,6 +136,8 @@ namespace vix::engine
     return state.finish();
   }
   std::optional<std::string> sha256_file(const std::filesystem::path &path)
+  { return sha256_file_bounded(path, std::numeric_limits<std::uintmax_t>::max()); }
+  std::optional<std::string> sha256_file_bounded(const std::filesystem::path &path, std::uintmax_t maxBytes)
   {
     std::error_code error;
     if (!std::filesystem::is_regular_file(path, error) || error) return std::nullopt;
@@ -142,8 +145,14 @@ namespace vix::engine
     if (!input) return std::nullopt;
     Sha256State state;
     std::array<char, 65536> buffer{};
+    std::uintmax_t readBytes = 0;
     while (input.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || input.gcount())
-      state.update(std::string_view{buffer.data(), static_cast<std::size_t>(input.gcount())});
+    {
+      const auto count = static_cast<std::size_t>(input.gcount());
+      if (count > maxBytes - readBytes) return std::nullopt;
+      readBytes += count;
+      state.update(std::string_view{buffer.data(), count});
+    }
     if (input.bad() || !input.eof()) return std::nullopt;
     return state.finish();
   }

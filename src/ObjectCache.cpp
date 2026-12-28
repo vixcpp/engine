@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -607,7 +608,8 @@ namespace vix::engine
     std::map<std::string, RetainedSha256> retainedSha256;
 #endif
 
-    std::optional<std::string> sha256(const fs::path &path)
+    std::optional<std::string> sha256(const fs::path &path,
+        std::uintmax_t maxBytes = std::numeric_limits<std::uintmax_t>::max())
     {
       if (failed) return std::nullopt;
 #if defined(__linux__) || defined(__APPLE__)
@@ -618,10 +620,12 @@ namespace vix::engine
       const auto before = observe_input_file(absolute);
       if (!before) { failed = true; return std::nullopt; }
       if (!before->present) { retainedSha256.erase(key); return std::nullopt; }
+      if (before->target.st_size < 0 || static_cast<std::uintmax_t>(before->target.st_size) > maxBytes)
+        return std::nullopt;
       const auto previous = retainedSha256.find(key);
       if (previous != retainedSha256.end() && same_input_observation(previous->second.observation, *before))
         return previous->second.digest;
-      const auto digest = sha256_file(absolute);
+      const auto digest = sha256_file_bounded(absolute, maxBytes);
       const auto after = observe_input_file(absolute);
       if (!digest || !after || !same_input_observation(*before, *after))
       { failed = true; return std::nullopt; }
@@ -633,10 +637,10 @@ namespace vix::engine
       // all bytes on every request until a stronger file observation exists.
       std::error_code error;
       const auto size = fs::file_size(path, error);
-      if (error) return std::nullopt;
+      if (error || size > maxBytes) return std::nullopt;
       const auto modified = fs::last_write_time(path, error);
       if (error) return std::nullopt;
-      const auto digest = sha256_file(path);
+      const auto digest = sha256_file_bounded(path, maxBytes);
       const auto currentSize = fs::file_size(path, error);
       if (!digest || error || size != currentSize) { failed = true; return std::nullopt; }
       const auto currentModified = fs::last_write_time(path, error);
@@ -723,6 +727,9 @@ namespace vix::engine
 
   std::optional<std::string> InputFingerprintSession::sha256_file_identity(const fs::path &path)
   { return impl_ ? impl_->sha256(path) : std::nullopt; }
+
+  std::optional<std::string> InputFingerprintSession::sha256_file_identity_bounded(const fs::path &path, std::uintmax_t maxBytes)
+  { return impl_ ? impl_->sha256(path, maxBytes) : std::nullopt; }
 
   std::optional<std::string> InputFingerprintSession::file_content_identity(
       const fs::path &path)
