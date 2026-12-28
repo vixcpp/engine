@@ -22,6 +22,7 @@ namespace vix::engine::native::detail
       NativeLanguage language, const std::filesystem::path &projectRoot,
       const std::vector<std::string> &linkOptions, bool linking,
       const process::ObservationOptions *observation, InputFingerprintSession *fingerprints = nullptr,
-      const NativeToolchainEnvironment *environment = nullptr);
+      const NativeToolchainEnvironment *environment = nullptr,
+      const std::filesystem::path &stateDirectory = {});
 }
 #endif

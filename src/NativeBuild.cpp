@@ -6,6 +6,8 @@
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/ObjectCache.hpp>
+#include <vix/engine/ArtifactPublication.hpp>
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
@@ -192,6 +194,22 @@ namespace vix::engine
     if (result.published && ((options.stopRequested && options.stopRequested->load()) ||
         (signals && signals->signal())))
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
+    if (result.success() && !plan.emittedArtifacts.empty())
+    {
+      InputFingerprintSession outputs;
+      for (auto emitted : plan.emittedArtifacts)
+      {
+        const auto identity = outputs.file_content_identity(emitted.path);
+        if (!identity || (!emitted.contentIdentity.empty() && *identity != emitted.contentIdentity))
+        {
+          result.emittedArtifacts.clear(); result.published = false;
+          fail(result, "emitted native artifact is missing or changed after its verified observation: " + emitted.path.string());
+          break;
+        }
+        emitted.contentIdentity = *identity;
+        result.emittedArtifacts.push_back(std::move(emitted));
+      }
+    }
     return result;
   }
 
@@ -215,6 +233,15 @@ namespace vix::engine
         fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130); return true;
       };
       if (cancelled()) return result;
+      if (const auto issue = native::native_build_controls_issue(request.controls); !issue.empty())
+      { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
+      if (compileTestName && !request.controls.empty())
+      { fail(result, "registered compiler checks cannot override their emission or tool arguments", ExecutionStatus::Unsupported, 2); return result; }
+      if (request.outputPath && (!request.outputPath->is_absolute() || !request.controls.emit))
+      { fail(result, "native output publication requires an absolute path and an explicit emission selection", ExecutionStatus::Unsupported, 2); return result; }
+      if (request.outputPath && (!request.sourceProject || request.sourceProject->targets.size() != 1 ||
+          request.sourceProject->targets.front().kind != native::TargetKind::executable || request.sourceProject->targets.front().artifact))
+      { fail(result, "native scalar output publication requires one standalone source target; native project artifacts remain in their build context", ExecutionStatus::Unsupported, 2); return result; }
       if (compileTestName && request.target)
       { fail(result, "compiler checks select their registered target; do not also select a build target", ExecutionStatus::Unsupported, 2); return result; }
       for (const char *name : {"CXXFLAGS", "CPPFLAGS"})
@@ -230,7 +257,9 @@ namespace vix::engine
       if (error) { fail(result, "cannot resolve native project root"); return result; }
       if (!std::filesystem::is_directory(root, error) || error)
       { fail(result, "native project root is not a directory"); return result; }
-      native::NativeBuildLock lock(root, request.stopRequested, &signals);
+      const auto stateOwner = request.stateDirectory.empty() ? root : std::filesystem::absolute(request.stateDirectory, error).lexically_normal();
+      if (error) { fail(result, "cannot resolve native build-state owner"); return result; }
+      native::NativeBuildLock lock(stateOwner, request.stopRequested, &signals);
       if (!lock.valid())
       { fail(result, lock.cancelled() ? "native Engine build cancelled" : "cannot lock native Engine build-state root",
           lock.cancelled() ? ExecutionStatus::Cancelled : ExecutionStatus::Failed, lock.cancelled() ? 130 : 1); return result; }
@@ -240,7 +269,14 @@ namespace vix::engine
       observation.pollStop = &StopObservation::stopped;
       observation.ownProcessGroup = true;
       const auto manifest = root / "vix.toml";
-      auto document = native::read_native_project(root, &observation);
+      auto document = request.sourceProject ? native::NativeProjectReadResult{} : native::read_native_project(root, &observation);
+      if (request.sourceProject)
+      {
+        if (!request.resolvedTargets.empty() || !request.sourceProject->packages.empty() || !request.sourceProject->members.empty() ||
+            std::any_of(request.sourceProject->targets.begin(), request.sourceProject->targets.end(), [](const auto &target) { return !target.localUses.empty(); }))
+        { fail(result, "in-memory source projects require local targets without package/workspace acquisition; use a verified manifest build for resolved dependencies", ExecutionStatus::Unsupported, 2); return result; }
+        document.value = native::NativeWorkspaceProject{".", root, *request.sourceProject, {}, 0, root};
+      }
       if (document.cancelled)
       { fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130); return result; }
       if (!document.valid())
@@ -325,20 +361,24 @@ namespace vix::engine
       languages.cxx = true; // Format 1 has only the C++ native backend contract.
       if (result.project.format >= 2 || std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
           [](const auto &entry) { return entry.projectFormat >= 2; }))
-        languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets);
+        languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets,
+            request.controls.emit && !native::requests_native_artifact(request.controls, native::NativeArtifactKind::artifact));
       if (!languages.valid())
       { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       const auto tools = native::native_toolchain_identity(root,
-          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage);
+          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, nullptr, stateOwner);
       if (cancelled()) return result;
       const auto platform = native::native_platform_identity();
       if (!native::native_linux_host_toolchain_compatible(tools))
       { fail(result, "native Engine currently requires GCC or Clang targeting the Linux host", ExecutionStatus::Unsupported, 2); return result; }
+      if (!request.controls.empty())
+        if (const auto issue = native::gnu_native_build_controls_issue(request.controls, request.diagnosticMode); !issue.empty())
+        { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
-            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c);
+            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner);
       const auto compiler = tools.compilerPath;
       const auto identity = tools.compilerPath + "\n" + tools.compilerFamily + "\n" +
           tools.compilerVersion + "\n" + tools.compilerTarget + "\n" +
@@ -346,14 +386,15 @@ namespace vix::engine
           std::to_string(tools.executableSize) + ":" + std::to_string(tools.executableMtimeTicks);
       auto contextTools = tools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr));
-      result.context = native::make_native_build_state_context(root, request.profile, platform, contextTools,
+      if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + root.generic_string());
+      result.context = native::make_native_build_state_context(stateOwner, request.profile, platform, contextTools,
           "native-engine", request.diagnosticMode);
       if (request.clean && !native::reset_native_build_state_context(result.context, result.diagnostic))
       { fail(result, result.diagnostic); return result; }
       auto configurationInputs = request.configurationInputs;
       if (workspace)
         configurationInputs.insert(configurationInputs.end(), workspace->configurationInputs.begin(), workspace->configurationInputs.end());
-      else configurationInputs.push_back({manifest, documentIdentity});
+      else if (!request.sourceProject) configurationInputs.push_back({manifest, documentIdentity});
       const bool needsPreparation = native::has_native_generation(result.project) ||
           std::any_of(resolvedTargets->begin(), resolvedTargets->end(), [](const auto &entry) {
             return entry.generation || entry.target.hostTool || !entry.target.generatedSources.empty() ||
@@ -369,6 +410,7 @@ namespace vix::engine
         preparation.targetPlatform = native::native_source_platform_from_identity(platform);
         preparation.configurationInputs = configurationInputs;
         preparation.host = request.host;
+        preparation.stateDirectory = request.stateDirectory.empty() ? std::filesystem::path{} : stateOwner;
         Options options; options.jobs = request.jobs; options.stopRequested = request.stopRequested;
         result.preparation = prepare_native_inputs(preparation, options, signals);
         if (!result.preparation.success())
@@ -381,14 +423,21 @@ namespace vix::engine
       if (resolvedTargets->empty())
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
             identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr,
-            compileTest ? &*compileTest : nullptr, generated);
+            compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
+            request.controls.empty() ? nullptr : &request.controls);
       else
         result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
             requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets,
-            compileTest ? &*compileTest : nullptr, generated);
+            compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
+            request.controls.empty() ? nullptr : &request.controls);
       result.plan.configurationInputs.insert(result.plan.configurationInputs.end(), configurationInputs.begin(), configurationInputs.end());
       if (workspace) native::name_workspace_artifacts(result.plan, *workspace, request.target);
+      if (request.outputPath && result.plan.valid() && result.plan.emittedArtifacts.size() != 1)
+      {
+        std::string ignored; (void)native::publish_native_plan_outputs(result.plan, result.execution, ignored);
+        fail(result, "native output path is ambiguous: the emission request must produce exactly one file", ExecutionStatus::Unsupported, 2); return result;
+      }
       if (cancelled())
       { (void)native::publish_native_plan_outputs(result.plan, result.execution, result.diagnostic); return result; }
       Options options;
@@ -396,6 +445,44 @@ namespace vix::engine
       options.stopRequested = request.stopRequested;
       auto completed = execute_native_plan_impl(result.plan, options, &signals);
       static_cast<NativePlanExecution &>(result) = std::move(completed);
+      if (result.success() && request.outputPath)
+      {
+        if (cancelled()) { result.emittedArtifacts.clear(); return result; }
+        auto &emitted = result.emittedArtifacts.front();
+        bool executable = false;
+        if (emitted.category == native::NativeArtifactKind::artifact)
+          for (const auto &artifact : result.plan.artifacts)
+            if (artifact.path == emitted.path) executable = artifact.kind == native::TargetKind::executable;
+        SdkRuntimeBundle runtime;
+        if (executable && result.plan.sdkUsage)
+        {
+          const auto &usage = *result.plan.sdkUsage;
+          runtime.sdkFingerprint = usage.fingerprint;
+          for (const auto &[name, path] : usage.managedLibraries)
+            if (const auto selected = usage.managedRuntimeNames.find(name); selected != usage.managedRuntimeNames.end())
+            {
+              runtime.libraries.emplace(selected->second, path);
+              runtime.expectedDigests.emplace(selected->second, usage.managedLibraryDigests.at(name));
+            }
+        }
+        auto publicationOwner = request.sourceProject ? root : manifest;
+        if (request.sourceProject && request.sourceProject->targets.size() == 1 && request.sourceProject->targets.front().sources.size() == 1)
+          publicationOwner = root / request.sourceProject->targets.front().sources.front();
+        const auto published = publish_standalone_artifact(emitted.path, emitted.source.empty() ? publicationOwner : emitted.source,
+            *request.outputPath, runtime.libraries.empty() ? nullptr : &runtime,
+            executable ? StandaloneArtifactMode::executable : StandaloneArtifactMode::data);
+        if (!published.succeeded)
+        { result.emittedArtifacts.clear(); result.published = false; fail(result, published.diagnostic); }
+        else
+        {
+          InputFingerprintSession publishedIdentity;
+          const auto outputIdentity = publishedIdentity.file_content_identity(published.output);
+          if (!outputIdentity || *outputIdentity != emitted.contentIdentity)
+          { result.emittedArtifacts.clear(); result.published = false; fail(result, "published output changed before its identity could be returned"); }
+          else emitted.path = published.output;
+        }
+        if (cancelled()) result.emittedArtifacts.clear();
+      }
       if (needsPreparation)
       {
         result.execution.tasksRun += result.preparation.execution.tasksRun;

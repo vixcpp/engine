@@ -4,6 +4,7 @@
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
+#include "NativeCompilerArguments.hpp"
 
 #include <vix/engine/CompilationPolicy.hpp>
 #include <vix/engine/ToolIdentity.hpp>
@@ -801,10 +802,21 @@ namespace vix::engine::native
                       const std::map<std::string, std::optional<CStandard>> &ownerCMinima = {},
                       const NativeGeneratedInputs *generated = nullptr,
                       const NativeToolchainEnvironment *environment = nullptr,
-                      NativeBuildRole role = NativeBuildRole::target)
+                      NativeBuildRole role = NativeBuildRole::target,
+                      const NativeBuildControls *requestedControls = nullptr,
+                      const std::map<std::string, fs::path> &argumentRoots = {})
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
+    const NativeBuildControls defaultControls;
+    const auto &controls = requestedControls ? *requestedControls : defaultControls;
+    if (const auto issue = native_build_controls_issue(controls); !issue.empty())
+    { plan.issues.push_back(issue); return plan; }
+    if (compileTest && !controls.empty())
+    { plan.issues.push_back("registered compiler checks cannot override their emission or tool arguments"); return plan; }
+    if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
+    { plan.issues.push_back(issue); return plan; }
+    const bool produceFinal = !controls.emit || requests_native_artifact(controls, NativeArtifactKind::artifact);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
     plan.role = role;
     const std::string taskPrefix = role == NativeBuildRole::host ? "host:" : "";
@@ -879,6 +891,27 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+    std::set<std::string> exposedTargets;
+    if (requestedTarget) exposedTargets.insert(*requestedTarget);
+    else if (!defaultTargets.empty()) exposedTargets = defaultTargets;
+    else for (const auto &target : project.targets)
+      if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library)
+        exposedTargets.insert(target.name);
+    if ((!controls.compilerArguments.empty() || !controls.linkerArguments.empty()) && exposedTargets.size() != 1)
+    { plan.issues.push_back("temporary compiler/linker arguments require exactly one selected native target"); return plan; }
+    if (!controls.empty())
+      for (const auto &name : exposedTargets)
+      {
+        const auto &target = *targets.at(name);
+        if (!controls.compilerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library))
+        { plan.issues.push_back("compiler arguments require a locally compiled selected target: " + name); return plan; }
+        if (!controls.linkerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
+        { plan.issues.push_back("linker arguments require a selected executable or shared-library link, not an archive or import: " + name); return plan; }
+        if (controls.emit && (target.artifact || target.kind == TargetKind::interface_library))
+          for (const auto category : *controls.emit)
+            if (category != NativeArtifactKind::artifact || target.kind == TargetKind::interface_library)
+            { plan.issues.push_back("selected target does not produce the requested artifact category: " + name + ": " + std::string{to_string(category)}); return plan; }
+      }
     std::map<std::string, std::vector<std::string>> conditionalSources;
     std::optional<NativeSourcePlatform> sourcePlatform;
     for (const auto &name : selected)
@@ -933,6 +966,7 @@ namespace vix::engine::native
         plan.buildRoot / ".vix-staging"};
     if (hasConfiguredFiles) artifactDestinations.insert(plan.buildRoot / ".vix-generated");
     if (generated) artifactDestinations.insert(plan.buildRoot / ".vix-generators");
+    if (controls.emit) artifactDestinations.insert(plan.buildRoot / "emitted");
     for (const auto &name : selected)
     {
       const auto &target = *targets.at(name);
@@ -946,6 +980,7 @@ namespace vix::engine::native
 
     bool needsC = false;
     for (const auto &name : selected)
+      if (produceFinal || exposedTargets.contains(name))
       for (const auto &source : sourcesOf(*targets.at(name)))
         if (source_language(*targets.at(name), source) == NativeLanguage::c)
         {
@@ -958,7 +993,7 @@ namespace vix::engine::native
     {
       if (!native_environment_value(environment, "CFLAGS").value_or("").empty())
       { plan.issues.push_back("CFLAGS is not supported by the native Engine planner because its effects cannot be validated"); return plan; }
-      if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c);
+      if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c, environment, plan.buildRoot);
       const auto &cTools = cToolchain ? *cToolchain : *cObservation;
       cToolchain = &cTools;
       const auto platform = native_platform_identity();
@@ -1114,7 +1149,7 @@ namespace vix::engine::native
       {
         if (!ltoFingerprints) ltoFingerprints.emplace();
         auto tools = detail::observe_native_lto_tools(compilerPath, language, plan.projectRoot,
-            toolOptions, linking, observation, &*ltoFingerprints, environment);
+            toolOptions, linking, observation, &*ltoFingerprints, environment, plan.buildRoot);
         if (!tools.valid()) plan.issues.push_back(tools.issue);
         else for (const auto &input : tools.inputs)
         {
@@ -1202,9 +1237,38 @@ namespace vix::engine::native
       }
     };
 
+    std::size_t emittedMetadataBytes = 0;
     const auto planTarget = [&](const std::string &name)
     {
       const NativeTarget &target = *targets.at(name);
+      const bool exposed = exposedTargets.contains(name);
+      if (!produceFinal && !exposed)
+      {
+        artifacts[name] = fs::path{}; executionArtifacts[name] = fs::path{}; dirtyTargets[name] = false;
+        cxxObjects[name] = false; sharedClosures[name] = false;
+        return true;
+      }
+      const auto owner = argumentRoots.find(name);
+      const auto extra = detail::resolve_gnu_native_compiler_arguments(
+          exposed ? controls.compilerArguments : std::vector<std::string>{}, owner == argumentRoots.end() ? plan.projectRoot : owner->second);
+      if (!extra.issue.empty()) { plan.issues.push_back(extra.issue); return false; }
+      const auto emit = [&](NativeArtifactKind category, const fs::path &path, const fs::path &source,
+          const std::vector<std::string> &command, std::string producer) {
+        if (!exposed || !requests_native_artifact(controls, category)) return;
+        if (plan.emittedArtifacts.size() >= 16384)
+        { plan.issues.push_back("native emission exceeds 16384 output records"); return; }
+        constexpr std::size_t budget = 16 * 1024 * 1024;
+        const auto retain = [&](std::string_view value) {
+          if (value.size() > budget - emittedMetadataBytes) return false;
+          emittedMetadataBytes += value.size(); return true;
+        };
+        if (!retain(name) || !retain(source.string()) || !retain(path.string()) || !retain(producer) ||
+            !retain(plan.compilerIdentity) || !retain(plan.configurationIdentity) ||
+            std::any_of(command.begin(), command.end(), [&](const auto &argument) { return !retain(argument); }))
+        { plan.issues.push_back("native emission metadata exceeds 16 MiB"); return; }
+        plan.emittedArtifacts.push_back({category, name, source, path, std::move(producer), plan.compilerIdentity,
+            std::string{profile}, plan.configurationIdentity, command, {}});
+      };
       const bool compileProbe = compileTest && name == compileTest->target;
       bool dependencyDirty = false;
       bool sharedClosure = target.kind == TargetKind::shared_library;
@@ -1262,6 +1326,7 @@ namespace vix::engine::native
         dirtyTargets[name] = false;
         cxxObjects[name] = target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx;
         plan.artifacts.push_back({name, target.kind, input, true});
+        emit(NativeArtifactKind::artifact, input, {}, {}, "imported native archive");
         return true;
       }
 
@@ -1332,6 +1397,9 @@ namespace vix::engine::native
         if (const auto field = detail::merge_compile_options(sdk, compile, hasCxx))
         { plan.issues.push_back("target " + name + ": incompatible SDK compile requirement '" + std::string{*field} + "'"); return false; }
       }
+      auto requestedRequirements = compile;
+      if (const auto field = detail::merge_compile_options(extra.requirements, requestedRequirements, hasCxx))
+      { plan.issues.push_back("compiler arguments contradict native requirement '" + std::string{*field} + "' for target " + name); return false; }
       compile.pic = compile.pic.value_or(target.kind == TargetKind::static_library || target.kind == TargetKind::shared_library);
       // Explicit owner policy wins over inherited policy; private overrides
       // public locally without changing what the target exports to consumers.
@@ -1361,7 +1429,9 @@ namespace vix::engine::native
           return false;
         }
         constexpr std::string_view abiMacro = "_GLIBCXX_USE_CXX11_ABI";
-        for (const auto &definition : definitions)
+        auto abiDefinitions = definitions;
+        abiDefinitions.insert(abiDefinitions.end(), extra.definitions.begin(), extra.definitions.end());
+        for (const auto &definition : abiDefinitions)
         {
           if (definition == abiMacro ||
               definition.starts_with(std::string{abiMacro} + "="))
@@ -1380,7 +1450,17 @@ namespace vix::engine::native
         }
       }
 
+      std::vector<NativeArtifactKind> stages;
+      if (exposed && controls.emit)
+      {
+        if (requests_native_artifact(controls, NativeArtifactKind::preprocessed) || requests_native_artifact(controls, NativeArtifactKind::dependencies))
+          stages.push_back(NativeArtifactKind::preprocessed);
+        if (requests_native_artifact(controls, NativeArtifactKind::assembly)) stages.push_back(NativeArtifactKind::assembly);
+        if (produceFinal || requests_native_artifact(controls, NativeArtifactKind::object)) stages.push_back(NativeArtifactKind::object);
+      }
+      else stages.push_back(NativeArtifactKind::object);
       for (std::size_t index = 0; index < sources.size(); ++index)
+      for (const auto stage : stages)
       {
         const fs::path source =
             (plan.projectRoot / sources[index]).lexically_normal();
@@ -1389,9 +1469,11 @@ namespace vix::engine::native
         if (isC) plan.minimumCStandards.emplace(name, cStandard);
         else if (!cxxObjects[name]) plan.minimumCxxStandards.emplace(name, cxxStandard);
         cxxObjects[name] = cxxObjects[name] || !isC;
+        const bool machineObject = stage == NativeArtifactKind::object;
+        const auto extension = machineObject ? ".o" : stage == NativeArtifactKind::assembly ? ".s" : isC ? ".i" : ".ii";
         const fs::path object =
-            plan.buildRoot / "objects" / name /
-            (source.filename().string() + "." + std::to_string(index) + ".o");
+            (machineObject ? plan.buildRoot / "objects" : plan.buildRoot / "emitted" / std::string{to_string(stage)}) / name /
+            (source.filename().string() + "." + std::to_string(index) + extension);
         fs::create_directories(object.parent_path(), ec);
         if (ec)
         {
@@ -1416,7 +1498,8 @@ namespace vix::engine::native
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
             .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
-            .interproceduralOptimization = target.interproceduralOptimization});
+            .interproceduralOptimization = target.interproceduralOptimization,
+            .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories});
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
         const auto generatedSourceDirectory = generatedSourcePaths.contains(source) ? source.parent_path() : fs::path{};
@@ -1424,13 +1507,19 @@ namespace vix::engine::native
         if (includeIdentity.empty())
         { plan.issues.push_back("cannot observe generated source include namespace within its resource limits"); return false; }
         std::string ltoIdentity;
-        if (target.interproceduralOptimization.value_or(false))
+        if (target.interproceduralOptimization.value_or(false) && stage != NativeArtifactKind::preprocessed)
         {
           const auto &tools = observeLto(language, false, {});
           if (!plan.issues.empty()) return false;
           ltoIdentity = tools.identity;
         }
         const std::string cmdHash = sha256_hex(command_hash(argv) + includeIdentity + ltoIdentity);
+        emit(stage, object, source, argv, stage == NativeArtifactKind::assembly ?
+            "compiler assembly/listing; not a disassembly of the linked artifact" : machineObject ?
+            "compiler native object; may contain toolchain-specific LTO representation" : "compiler preprocessor");
+        if (stage == NativeArtifactKind::preprocessed)
+          emit(NativeArtifactKind::dependencies, depfile, source, argv, "compiler-observed dependency file");
+        if (!plan.valid()) return false;
 
         if (compileProbe)
         {
@@ -1457,7 +1546,8 @@ namespace vix::engine::native
         }
 
         vix::engine::BuildTask cacheTask;
-        cacheTask.id = compileProbe ? taskPrefix + "compile-check:" + name : taskPrefix + "compile:" + name + ":" + std::to_string(index);
+        cacheTask.id = compileProbe ? taskPrefix + "compile-check:" + name : taskPrefix +
+            (machineObject ? "compile:" : stage == NativeArtifactKind::assembly ? "assembly:" : "preprocess:") + name + ":" + std::to_string(index);
         cacheTask.kind = vix::engine::BuildTaskKind::Compile;
         cacheTask.inputs = {source.string()};
         cacheTask.outputs = {object.string()};
@@ -1522,13 +1612,23 @@ namespace vix::engine::native
             }
         if (!compileDirty)
         {
-          verifiedObjectHashes.emplace(object, cached.objectContentHash);
-          plan.cachedObjects.push_back(source.string());
-          objects.push_back(object);
+          for (auto &emitted : plan.emittedArtifacts)
+            if (emitted.path == object || emitted.path == depfile)
+            {
+              const auto observed = file_content_identity(emitted.path,
+                  emitted.path == object ? cached.objectContentHash : std::string{}, &inputFingerprints);
+              if (!observed) { plan.issues.push_back("cannot retain verified emitted content identity"); return false; }
+              emitted.contentIdentity = *observed;
+            }
+          if (machineObject)
+          {
+            verifiedObjectHashes.emplace(object, cached.objectContentHash);
+            plan.cachedObjects.push_back(source.string()); objects.push_back(object);
+          }
           continue;
         }
 
-        ownDirty = true;
+        ownDirty = ownDirty || machineObject;
         const auto sourceModifiedBefore = fs::last_write_time(source, ec);
         if (ec)
         {
@@ -1628,14 +1728,17 @@ namespace vix::engine::native
         publication.buildFingerprint = buildFingerprint;
         publication.compileObject = true;
         plan.publications.push_back(std::move(publication));
-        compileTaskIds[name].push_back(taskId);
-        stablePublicationPaths.emplace(temporaryObject.string(), object.string());
-        objects.push_back(temporaryObject);
+        if (machineObject)
+        {
+          compileTaskIds[name].push_back(taskId);
+          stablePublicationPaths.emplace(temporaryObject.string(), object.string());
+          objects.push_back(temporaryObject);
+        }
       }
 
       std::vector<fs::path> linkInputs = objects;
       std::vector<std::string> targetDeps = compileTaskIds[name];
-      if (compileProbe)
+      if (compileProbe || !produceFinal)
       {
         artifacts[name] = fs::path{}; executionArtifacts[name] = fs::path{}; dirtyTargets[name] = false;
         return true;
@@ -1798,6 +1901,7 @@ namespace vix::engine::native
       {
         std::vector<std::string> effectiveLinkOptions = sdkLinkOptions;
         effectiveLinkOptions.insert(effectiveLinkOptions.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
+        if (exposed) effectiveLinkOptions.insert(effectiveLinkOptions.end(), controls.linkerArguments.begin(), controls.linkerArguments.end());
         std::optional<bool> explicitLinkLto, explicitPlugin;
         for (const auto &option : effectiveLinkOptions)
         {
@@ -1877,9 +1981,21 @@ namespace vix::engine::native
         {
           linkArgv.insert(linkArgv.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
         }
+        if (exposed) linkArgv.insert(linkArgv.end(), controls.linkerArguments.begin(), controls.linkerArguments.end());
         linkArgv.insert(linkArgv.end(), {"-o", targetOutput.string()});
       }
+      emit(NativeArtifactKind::artifact, targetOutput, {}, linkArgv,
+          target.kind == TargetKind::static_library ? "native archive operation" : "native linker operation");
       auto signatureParts = linkArgv;
+      if (exposed && !controls.linkerArguments.empty())
+      {
+        std::vector<std::string> toolOptions = sdkLinkOptions;
+        toolOptions.insert(toolOptions.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
+        toolOptions.insert(toolOptions.end(), controls.linkerArguments.begin(), controls.linkerArguments.end());
+        std::string linker;
+        for (const auto &option : toolOptions) if (option.starts_with("-fuse-ld=")) linker = option.substr(9);
+        signatureParts.push_back(linker_file_identity(linkArgv.front(), linker, toolOptions, observation, plan.projectRoot, environment));
+      }
       for (auto &argument : signatureParts)
       {
         if (const auto stable = stablePublicationPaths.find(argument); stable != stablePublicationPaths.end())
@@ -2032,7 +2148,7 @@ namespace vix::engine::native
       const std::optional<NativeSdkUsage> &usage,
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const TestRegistration *compileTest, const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role)
+      NativeBuildRole role, const NativeBuildControls *controls)
   {
     NativeFeatureConfiguration configured;
     const auto *effective = &project;
@@ -2050,7 +2166,7 @@ namespace vix::engine::native
     return plan_native_project_impl(*effective, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, false,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role, controls);
   }
 
   NativeBuildPlan plan_resolved_native_graph(
@@ -2064,9 +2180,10 @@ namespace vix::engine::native
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const std::set<std::string> &defaultTargets, const TestRegistration *compileTest,
       const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role)
+      NativeBuildRole role, const NativeBuildControls *controls)
   {
     NativeBuildPlan invalid;
+    std::map<std::string, fs::path> argumentRoots;
     std::set<std::string> legacyCTargets;
     std::map<std::string, std::optional<CStandard>> ownerCMinima;
     {
@@ -2121,6 +2238,7 @@ namespace vix::engine::native
     for (const auto &entry : graph)
     {
       NativeTarget target = entry.target;
+      argumentRoots.emplace(entry.buildName, entry.sourceRoot);
       // Preserve usage declarations independently of the frozen compilation
       // default; a root default must not become another member's requirement.
       ownerCMinima.emplace(entry.buildName, target.artifact ? std::nullopt :
@@ -2171,7 +2289,7 @@ namespace vix::engine::native
     return plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots);
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,

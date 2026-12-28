@@ -346,6 +346,7 @@ namespace vix::engine::native
     for (const auto &artifact : plan.artifacts) selected.insert(artifact.target);
     for (const auto &header : plan.configuredHeaders) selected.insert(header.target);
     for (const auto &source : plan.configuredSources) selected.insert(source.target);
+    for (const auto &emitted : plan.emittedArtifacts) selected.insert(emitted.target);
     for (const auto &[name, identity] : workspace.targetIdentities)
       if (selected.contains(identity)) plan.targetNames.emplace(identity, name);
     for (auto &artifact : plan.artifacts)
@@ -357,6 +358,9 @@ namespace vix::engine::native
     for (auto &source : plan.configuredSources)
       if (const auto found = plan.targetNames.find(source.target); found != plan.targetNames.end())
         source.target = found->second;
+    for (auto &emitted : plan.emittedArtifacts)
+      if (const auto found = plan.targetNames.find(emitted.target); found != plan.targetNames.end())
+        emitted.target = found->second;
     plan.requestedTarget = requested.value_or("");
   }
 }

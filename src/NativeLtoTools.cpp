@@ -78,7 +78,7 @@ namespace vix::engine::native::detail
       NativeLanguage language, const std::filesystem::path &root,
       const std::vector<std::string> &linkOptions, bool linking,
       const process::ObservationOptions *observation, InputFingerprintSession *fingerprints,
-      const NativeToolchainEnvironment *environment)
+      const NativeToolchainEnvironment *environment, const std::filesystem::path &stateDirectory)
   {
     namespace fs = std::filesystem;
     NativeLtoTools result;
@@ -91,7 +91,7 @@ namespace vix::engine::native::detail
     options.ownProcessGroup = true;
     options.sink = {};
     options.inheritOutput = false;
-    const auto identity = native_toolchain_identity(root, compiler, &options, language, environment);
+    const auto identity = native_toolchain_identity(root, compiler, &options, language, environment, stateDirectory);
     if (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")
     { result.issue = "interprocedural optimization requires an identified GNU-compatible native compiler"; return result; }
     std::map<fs::path, NativeConfigurationInput> inputs;

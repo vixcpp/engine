@@ -126,7 +126,8 @@ namespace vix::engine::native
 
     NativeToolchainIdentity native_toolchain_identity(const fs::path &projectRoot,
         std::string_view selectedCompiler, const process::ObservationOptions *observation,
-        NativeLanguage language, const NativeToolchainEnvironment *environment)
+        NativeLanguage language, const NativeToolchainEnvironment *environment,
+        const fs::path &stateDirectory)
     {
 #ifdef _WIN32
       (void)observation;
@@ -167,7 +168,7 @@ namespace vix::engine::native
         }
       }
 
-      auto identityCache = native_toolchain_identity_cache_path(projectRoot);
+      auto identityCache = native_toolchain_identity_cache_path(stateDirectory.empty() ? projectRoot : stateDirectory);
       if (language == NativeLanguage::c) identityCache += ".c";
       if (environment)
       {
@@ -282,7 +283,7 @@ namespace vix::engine::native
             {"libstdcxx_abi", identity.libstdcxxAbi}};
           bool changed = false;
           (void)write_text_if_changed(
-              native_toolchain_identity_cache_path(projectRoot), cached.dump(2) + "\n", changed);
+              identityCache, cached.dump(2) + "\n", changed);
         }
         catch (const nlohmann::json::exception &) {}
       }

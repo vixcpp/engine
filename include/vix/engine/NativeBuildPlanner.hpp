@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeBuildControls.hpp>
 #include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/NativeBuildGraph.hpp>
 #include <vix/engine/NativeUsage.hpp>
@@ -154,6 +155,7 @@ namespace vix::engine::native
     NativeBuildRole role{NativeBuildRole::target};
     NativeBuildInputSnapshot inputSnapshot;
     std::vector<NativeBuildInputSnapshot> inheritedInputSnapshots;
+    std::vector<NativeEmittedArtifact> emittedArtifacts;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 
@@ -186,7 +188,8 @@ namespace vix::engine::native
       const TestRegistration *compileTest = nullptr,
       const NativeGeneratedInputs *generated = nullptr,
       const NativeToolchainEnvironment *environment = nullptr,
-      NativeBuildRole role = NativeBuildRole::target);
+      NativeBuildRole role = NativeBuildRole::target,
+      const NativeBuildControls *controls = nullptr);
 
   [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
       const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
@@ -204,7 +207,8 @@ namespace vix::engine::native
       const TestRegistration *compileTest = nullptr,
       const NativeGeneratedInputs *generated = nullptr,
       const NativeToolchainEnvironment *environment = nullptr,
-      NativeBuildRole role = NativeBuildRole::target);
+      NativeBuildRole role = NativeBuildRole::target,
+      const NativeBuildControls *controls = nullptr);
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

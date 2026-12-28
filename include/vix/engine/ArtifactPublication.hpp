@@ -21,6 +21,7 @@ namespace vix::engine
     std::map<std::string, std::filesystem::path> libraries;
     std::map<std::string, std::string> expectedDigests;
   };
+  enum class StandaloneArtifactMode { executable, data };
 
   // A receipt next to the output binds its source path and permitted content
   // digests. Only a matching, previously published executable may be replaced.
@@ -29,6 +30,14 @@ namespace vix::engine
       const std::filesystem::path &source,
       const std::filesystem::path &destination,
       const SdkRuntimeBundle *runtime = nullptr);
+
+  // Additive data-output overload; the executable interface and its symbol
+  // retain their existing contract.
+  StandalonePublication publish_standalone_artifact(
+      const std::filesystem::path &cachedArtifact,
+      const std::filesystem::path &source,
+      const std::filesystem::path &destination,
+      const SdkRuntimeBundle *runtime, StandaloneArtifactMode mode);
 
   // Reuse the same receipt and directory lock for private native build roots.
   bool publish_sdk_runtime_bundle(const std::filesystem::path &artifactDirectory,

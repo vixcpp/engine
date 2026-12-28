@@ -60,7 +60,8 @@ namespace vix::engine
   NativePreparationResult Engine::prepare_native_inputs(const NativePreparationRequest &request,
       const Options &options) const
   {
-    if (!request.projectRoot.is_absolute() || !request.stateRoot.is_absolute() || !request.plan.valid() || options.taskExecutor)
+    if (!request.projectRoot.is_absolute() || !request.stateRoot.is_absolute() ||
+        (!request.stateDirectory.empty() && !request.stateDirectory.is_absolute()) || !request.plan.valid() || options.taskExecutor)
     {
       NativePreparationResult failed;
       fail(failed, !request.plan.valid() ? request.plan.selection.issues.front() :
@@ -75,7 +76,7 @@ namespace vix::engine
     auto result = [&] {
       InterruptionScope signals(options.forwardInterrupts);
       if (!signals.valid()) { NativePreparationResult failed; fail(failed, "process interruption ownership is unavailable"); return failed; }
-      native::NativeBuildLock lock(request.projectRoot, options.stopRequested, &signals);
+      native::NativeBuildLock lock(request.stateDirectory.empty() ? request.projectRoot : request.stateDirectory, options.stopRequested, &signals);
       if (!lock.valid())
       {
         NativePreparationResult failed;
@@ -167,20 +168,21 @@ namespace vix::engine
       const auto cxx = request.host.compiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CXX").value_or("")) : request.host.compiler;
       const auto c = request.host.cCompiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CC").value_or("")) : request.host.cCompiler;
       hostTools = native::native_toolchain_identity(request.projectRoot, languages.cxx ? cxx : c, &observation,
-          languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c, &hostEnvironment);
+          languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c, &hostEnvironment, request.stateDirectory);
       if (cancelled()) return result;
       const auto hostIdentity = native::native_platform_identity();
       if (!native::native_linux_host_toolchain_compatible(hostTools))
       { fail(result, "host tool compiler must target the supported Linux host; target artifacts cannot be executed as host tools"); return result; }
       if (languages.c)
-        hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment) : hostTools;
+        hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment, request.stateDirectory) : hostTools;
       if (cancelled()) return result;
       if (hostCTools && !native::native_linux_host_toolchain_compatible(*hostCTools))
       { fail(result, "host C compiler must target the supported Linux host"); return result; }
       auto contextTools = hostTools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(hostTools.compilerPath,
           &observation, request.projectRoot, hostCTools ? &*hostCTools : nullptr, &hostEnvironment));
-      result.hostContext = native::make_native_build_state_context(request.projectRoot, request.host.profile, hostIdentity,
+      if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + request.projectRoot.generic_string());
+      result.hostContext = native::make_native_build_state_context(request.stateDirectory.empty() ? request.projectRoot : request.stateDirectory, request.host.profile, hostIdentity,
           contextTools, "native-host-tools", SanitizerMode::None);
       if (cancelled()) return result;
     }

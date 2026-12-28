@@ -37,12 +37,24 @@ namespace vix::engine
     // Reentrant builds are allowed. Live terminal rendering belongs to frontends.
     std::function<void(const Event &)> onEvent;
     NativeHostBuildConfiguration host;
+    native::NativeBuildControls controls;
+    // A parsed, owned package-free project can be supplied without a manifest
+    // file, for example by a standalone-source frontend. The normal semantic
+    // validation and native planning contracts remain identical.
+    std::optional<native::NativeProject> sourceProject;
+    // Optional owner of .vix/build and its transaction lock. Source paths stay
+    // relative to projectRoot; choosing storage does not grant new source access.
+    std::filesystem::path stateDirectory;
+    // An explicit absolute destination for exactly one emitted result, using
+    // Engine's existing receipt-based standalone artifact publication contract.
+    std::optional<std::filesystem::path> outputPath;
   };
   struct NativePlanExecution
   {
     ExecutionResult execution;
     bool published{false};
     std::string diagnostic;
+    std::vector<native::NativeEmittedArtifact> emittedArtifacts;
     [[nodiscard]] bool success() const noexcept { return published && execution.success(); }
   };
   struct NativePreparationRequest
@@ -54,6 +66,7 @@ namespace vix::engine
     native::NativeSourcePlatform targetPlatform;
     std::vector<native::NativeConfigurationInput> configurationInputs;
     NativeHostBuildConfiguration host;
+    std::filesystem::path stateDirectory;
   };
   struct NativePreparationResult : NativePlanExecution
   {

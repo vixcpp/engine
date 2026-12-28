@@ -16,6 +16,7 @@ namespace vix::engine::native
       const std::filesystem::path &projectRoot, std::string_view compiler = {},
       const process::ObservationOptions *observation = nullptr,
       NativeLanguage language = NativeLanguage::cxx,
-      const NativeToolchainEnvironment *environment = nullptr);
+      const NativeToolchainEnvironment *environment = nullptr,
+      const std::filesystem::path &stateDirectory = {});
 }
 #endif

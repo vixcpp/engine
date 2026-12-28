@@ -3,6 +3,7 @@
 
 #include <vix/engine/CompilationPolicy.hpp>
 #include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeBuildControls.hpp>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -33,6 +34,9 @@ namespace vix::engine::native::detail
     std::optional<std::filesystem::path> sdkInclude;
     bool syntaxOnly{false};
     std::optional<bool> interproceduralOptimization{};
+    NativeArtifactKind emission{NativeArtifactKind::object};
+    const std::vector<std::string> *extraArguments{nullptr};
+    const std::vector<std::filesystem::path> *extraIncludeDirectories{nullptr};
   };
 
   struct GnuNativeCompileCommand

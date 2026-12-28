@@ -15,7 +15,8 @@ namespace vix::engine::native
 
   NativeSourceLanguages native_source_languages(const NativeProject &project,
       const std::vector<ResolvedNativeTarget> &resolved,
-      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets)
+      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
+      bool compileSelectedOnly)
   {
     NativeSourceLanguages languages;
     std::vector<NativeTarget> adapted;
@@ -38,9 +39,18 @@ namespace vix::engine::native
     { languages.issues.emplace_back("native project has no buildable targets"); return languages; }
     const auto selection = resolve_targets(*targets, requested, defaultTargets.empty() ? roots : defaultTargets);
     if (!selection.valid()) { languages.issues = selection.issues; return languages; }
+    if (compileSelectedOnly)
+    {
+      if (requested) roots = {*requested};
+      else if (!defaultTargets.empty()) roots = defaultTargets;
+      else if (resolved.empty())
+        for (const auto &target : project.targets)
+          if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library)
+            roots.insert(target.name);
+    }
     std::optional<NativeSourcePlatform> platform;
     for (const auto &target : *targets)
-      if (selection.selected.contains(target.name))
+      if (selection.selected.contains(target.name) && (!compileSelectedOnly || roots.contains(target.name)))
       {
         NativeSourceSelection conditional;
         const auto *sources = &target.sources;

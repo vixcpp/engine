@@ -31,7 +31,8 @@ namespace vix::engine::native
   [[nodiscard]] NativeSourceLanguages native_source_languages(const NativeProject &project,
       const std::vector<ResolvedNativeTarget> &resolved,
       const std::optional<std::string> &requested = std::nullopt,
-      const std::set<std::string> &defaultTargets = {});
+      const std::set<std::string> &defaultTargets = {},
+      bool compileSelectedOnly = false);
 
   // Structural closure accepts interface-only graphs and explicit roots.
   // An empty root list is a valid empty closure, not a build selection.

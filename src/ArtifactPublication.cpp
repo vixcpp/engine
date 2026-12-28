@@ -393,10 +393,21 @@ namespace vix::engine
 
   StandalonePublication publish_standalone_artifact(
       const fs::path &cachedBinary, const fs::path &source,
+      const fs::path &destination, const SdkRuntimeBundle *runtime)
+  {
+    return publish_standalone_artifact(cachedBinary, source, destination, runtime, StandaloneArtifactMode::executable);
+  }
+
+  StandalonePublication publish_standalone_artifact(
+      const fs::path &cachedBinary, const fs::path &source,
       const fs::path &destination,
-      const SdkRuntimeBundle *runtime)
+      const SdkRuntimeBundle *runtime, StandaloneArtifactMode mode)
   {
     StandalonePublication result;
+    if (mode != StandaloneArtifactMode::executable && mode != StandaloneArtifactMode::data)
+    { result.diagnostic = "unsupported standalone artifact publication mode"; return result; }
+    if (runtime && mode != StandaloneArtifactMode::executable)
+    { result.diagnostic = "runtime bundles require an executable artifact"; return result; }
     std::error_code ec;
     const fs::path requested = fs::absolute(destination, ec).lexically_normal();
     if (ec || requested.filename().empty())
@@ -431,9 +442,11 @@ namespace vix::engine
       return result;
     }
     const auto digest = sha256_file(cached);
-    if (!digest || !executable_permissions(cached))
+    if (!digest || (mode == StandaloneArtifactMode::executable && !executable_permissions(cached)))
     {
-      result.diagnostic = "built standalone artifact is not a readable executable";
+      result.diagnostic = mode == StandaloneArtifactMode::executable
+          ? "built standalone artifact is not a readable executable"
+          : "built standalone artifact is not a readable regular file";
       return result;
     }
     DirectoryLock lock(parent);
@@ -494,7 +507,7 @@ namespace vix::engine
 
     if (runtime && !publish_runtime_bundle(parent, *runtime, result.diagnostic))
       return result;
-    if (exists && oldDigest == *digest && executable_permissions(final))
+    if (exists && oldDigest == *digest && executable_permissions(final) == executable_permissions(cached))
     {
       result.succeeded = true;
       result.unchanged = true;

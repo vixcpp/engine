@@ -1106,3 +1106,108 @@ require the portable toolchain implementation and real platform qualification.
 These declarations do not certify those platforms. External CMake projects
 retain their own authority; the native-to-CMake compatibility bridge rejects
 native generators and host tools instead of discarding their contracts.
+
+## Native Artifact Emission and Temporary Arguments
+
+`NativeBuildRequest::controls.emit` selects compiler results independently of a
+frontend. An absent selection retains an ordinary native build. The supported
+GCC/Clang backend produces `preprocessed`, `assembly`, `object`, `artifact` and
+`dependencies`. `parse_native_artifact_selection("all")` selects exactly the
+first four categories. Comma-separated repetitions are deduplicated in canonical
+order. Empty, malformed and unknown categories fail explicitly. `disassembly`
+and `link-map` have semantic category identities but are currently rejected as
+unsupported operations; accepting their names does not execute an inspection.
+
+```cpp
+#include <vix/engine/Engine.hpp>
+
+int main()
+{
+    vix::engine::NativeBuildRequest request;
+    request.projectRoot = ".";
+    request.target = "core";
+    request.controls.emit = vix::engine::native::parse_native_artifact_selection(
+        "assembly,object").kinds;
+    request.controls.compilerArguments = {"-DLOCAL_INSPECTION=1", "-O2"};
+    const auto result = vix::engine::Engine{}.build(request);
+    if (!result.success()) return result.execution.exitCode ? result.execution.exitCode : 1;
+    for (const auto &artifact : result.emittedArtifacts)
+    {
+        // Consume category, source, target, path, command, producer,
+        // profile, toolchain/configuration identities and verified content identity.
+        if (artifact.contentIdentity.empty()) return 2;
+    }
+}
+```
+
+Intermediate requests compile only the selected targets; their native
+requirements and generated inputs remain effective. They do not archive or link
+ordinary target dependencies. A final-artifact request builds its necessary
+closure, while exposing only the selected targets' requested categories.
+Interface targets have no compilation outputs. Imported targets cannot invent
+source-level intermediates. An unsupported category/target combination fails.
+
+Compiler stages use the same native task scheduler, dependency observations,
+ObjectCache and publication gates. Cache command identities distinguish `-E`,
+`-S` and `-c`; only actual object results enter linkage. An unchanged request
+starts no compiler, linker or archiver. The extra content observations and
+metadata are requested only by emission, not by an ordinary build. Dependency
+emission exposes a compiler-observed `.d` file, with an internally cached
+preprocessed result. Assembly is a compiler listing, not proof of the machine
+instructions in a linked executable. Objects can contain LTO representations.
+The returned size/FNV-1a content identity follows Engine's existing local file
+observation contract, not package authentication.
+Cached compiler payloads also record the existing FNV-1a identity of their
+published object and dependency bytes. A per-entry publication lock protects
+those bytes and their receipt from concurrent writers. Matching materializations
+reuse the hash computed during the existing byte comparison. Corrupt cache
+payloads are rejected before replacing a valid destination. Legacy receipts
+without output identities require a new successful compilation; cache keys and
+input-fingerprint formats are unchanged. This local derived-artifact check does
+not replace cryptographic package verification.
+
+Temporary compiler/linker arguments require one unambiguous selected target and
+never modify its manifest or its dependencies' compilation policies. Arguments
+retain their individual argv boundaries and significant order. The selected
+owner's directory anchors relative `-I` paths, including workspace members.
+Includes participate in normal include-namespace and dependency observations.
+Compiler overrides follow profile/default options but cannot contradict required
+ABI, sanitizer or native compilation constraints. Supported scalar tuning flags,
+warning choices, `-I`, `-D` and `-U` remain explicit. Opaque response files,
+plugins, forced includes, raw pipeline/output controls, language/toolchain
+replacement and untracked inputs are rejected. Linker arguments apply only to a
+selected executable/shared-library link, never an archive. A request with no
+link rejects linker arguments. The existing native linker-input restrictions
+remain in effect; raw library/search/script inputs are not implicit dependencies.
+
+The CLI translates these same controls:
+
+```sh
+vix build app -e all
+vix build core -c -DLOCAL_INSPECTION=1 -e object
+vix build member::app --emit=preprocessed,assembly
+vix build app -r -c -O2 -l -Wl,--as-needed -e artifact
+vix build main.cpp -e assembly -o main.s
+vix main.cpp -e all
+```
+
+Emission never runs the user program. Ordinary `vix main.cpp` retains its run
+behavior. External CMake projects retain their own configuration authority and
+reject native emission requests.
+
+For a standalone source, a frontend can supply an owned, package-free
+`sourceProject` model in the existing request instead of writing a manifest.
+The same semantic validation and planner apply. `stateDirectory` explicitly
+relocates the build transaction, contexts and toolchain observations; source
+paths remain relative to `projectRoot`. In-memory source projects do not acquire
+packages or load workspace members. The CLI keeps their state below its existing
+script-cache root rather than beside the source file.
+
+An absolute `outputPath` publishes exactly one result of one standalone source
+target using the existing directory lock, atomic replacement and output ownership
+receipt. It rejects ambiguous output sets, source collisions, unrelated existing
+files and externally modified owned files. Text and object outputs preserve their
+actual permissions instead of becoming executables. Successful internal build
+publication does not certify a failed external publication. Native project
+outputs remain in their build contexts; CLI `-o` with emission is a standalone
+source operation.

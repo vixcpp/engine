@@ -42,9 +42,12 @@ namespace vix::engine::native::detail
       for (const auto option : gnu_strict_warning_options)
         if (!isC || option != "-Wnon-virtual-dtor") argv.emplace_back(option);
     if (input.options.warningsAsErrors) argv.push_back(*input.options.warningsAsErrors ? "-Werror" : "-Wno-error");
+    if (input.extraArguments) argv.insert(argv.end(), input.extraArguments->begin(), input.extraArguments->end());
+    if (input.extraIncludeDirectories) directories.insert(directories.end(), input.extraIncludeDirectories->begin(), input.extraIncludeDirectories->end());
     if (input.syntaxOnly) argv.insert(argv.end(), {"-fsyntax-only", input.source.string()});
     else argv.insert(argv.end(), {"-MD", "-MP", "-MF", input.depfile.string(), "-MQ", input.object.string(),
-        "-c", input.source.string(), "-o", input.object.string()});
+        input.emission == NativeArtifactKind::preprocessed ? "-E" : input.emission == NativeArtifactKind::assembly ? "-S" : "-c",
+        input.source.string(), "-o", input.object.string()});
     return result;
   }
 }
