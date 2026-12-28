@@ -240,6 +240,8 @@ name = "consumer"
 target = "consumer-tests"
 arguments = ["--mode", "with spaces", ""]
 environment = { TEST_DATA = "fixtures", EMPTY_VALUE = "" }
+timeout-ms = 10000
+expected-exit-code = 0
 ```
 
 Arguments are passed individually without shell expansion. Environment values
@@ -253,8 +255,28 @@ Format 1 retains its existing `name` and `target` contract.
 The common model owns this data; frontends execute it through Engine's existing
 structured tasks and child-process environment. Explicit sanitizer environment
 values, including empty values, take precedence over frontend defaults. These
-fields do not change compilation or linkage identities. This does not define
-expected failures or per-test deadlines.
+fields do not change compilation or linkage identities.
+
+`expected-exit-code` defaults to zero and accepts an exact portable status from
+0 to 255. A reported signal or expired time limit never satisfies a numeric
+expectation. Task and test observations retain the actual process status; the
+aggregate result reflects whether the declared expectation was met. A status
+does not establish its semantic cause.
+
+`timeout-ms` is a nonnegative signed 64-bit millisecond value representable by
+the platform duration. Zero or omission means unlimited execution. Engine polls
+a steady clock after process creation and uses its existing owned-process
+retirement and bounded output-draining policy. This is not a real-time deadline.
+Expiration is distinct from caller cancellation, retains partial-output flags,
+and fails even if the child handles retirement and exits with its expected code.
+Time-limited tasks require Engine's built-in process provider. Reports from
+custom task executors retain backend-reported provenance.
+
+The CLI's CMake compatibility bridge uses CTest's time limit for ordinary tests and a generated
+CMake script for exact nonzero expectations. The script observes the program
+directly; environment setup occurs outside that observation so a signal cannot
+be mistaken for an expected numeric failure. This does not define compile-fail
+test registrations.
 
 ## Prebuilt Native Libraries
 

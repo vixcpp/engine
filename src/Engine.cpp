@@ -22,6 +22,22 @@ namespace vix::engine
       bool indexed = false;
       for (const auto &completed : result.taskResults)
       {
+        if (completed.timedOut)
+        {
+          Diagnostic timeout;
+          timeout.identity = "engine.process_timeout";
+          timeout.domainCode = "process_timeout";
+          timeout.origin = options.taskExecutor ? "task executor" : "engine";
+          timeout.basis = options.taskExecutor ? vix::diagnostics::ClaimBasis::backend_reported :
+              vix::diagnostics::ClaimBasis::observed;
+          timeout.title = options.taskExecutor ? "Task executor reported a process time limit" :
+              "Process exceeded its configured time limit";
+          timeout.notes.push_back("task: " + completed.taskId);
+          timeout.evidence.push_back({completed.taskId + (options.taskExecutor ? ":executor" : ":process"), 0, 0, true});
+          if (!batch.add(std::move(timeout))) break;
+          batch.complete = false;
+          if (completed.output.empty()) continue;
+        }
         if (completed.output.empty() && completed.state != BuildTaskState::Failed) continue;
         if (batch.findings.size() >= vix::diagnostics::DiagnosticLimits{}.findings)
         { batch.complete = false; break; }
@@ -35,7 +51,7 @@ namespace vix::engine
         if (task == kinds.end() || (task->second != BuildTaskKind::Compile &&
             task->second != BuildTaskKind::Link && task->second != BuildTaskKind::Archive)) continue;
         auto findings = vix::diagnostics::analyze_build_output(completed.output,
-            completed.state == BuildTaskState::Failed);
+            completed.state == BuildTaskState::Failed && !completed.timedOut);
         batch.complete = batch.complete && findings.complete && completed.evidenceComplete && completed.captureComplete;
         for (auto &finding : findings.findings)
         {
@@ -96,6 +112,12 @@ namespace vix::engine
     {
       if (!task.valid() || task.command.empty() || task.command.front().empty())
         return invalid_plan("each task requires an id and executable argv");
+      if (task.expectedExitCode < 0 || task.expectedExitCode > 255)
+        return invalid_plan("expected task exit code must be between 0 and 255");
+      if (task.timeout.count() < 0)
+        return invalid_plan("task time limit cannot be negative");
+      if (task.timeout.count() > 0 && options.taskExecutor)
+        return invalid_plan("task time limits require Engine-owned process execution");
       if (!byId.emplace(task.id, &task).second)
         return invalid_plan("duplicate task id: " + task.id);
     }
@@ -167,15 +189,18 @@ namespace vix::engine
     const auto summary = scheduler.run(
         [&](BuildTask &task)
         {
-          emit({EventKind::TaskStarted, {}, task.id});
+          // The executor receives a mutable working copy. Its changes cannot
+          // replace the identity or completion policy requested by the caller.
+          const auto &requested = *byId.at(task.id);
+          emit({EventKind::TaskStarted, {}, requested.id});
           BuildTaskResult out;
-          out.taskId = task.id;
+          out.taskId = requested.id;
           if (poll_stop(&stop))
           {
             out.state = BuildTaskState::Failed;
             out.exitCode = 130;
             out.interrupted = true;
-            emit({EventKind::TaskFinished, {}, task.id});
+            emit({EventKind::TaskFinished, {}, requested.id});
             return out;
           }
           if (options.taskExecutor)
@@ -197,10 +222,10 @@ namespace vix::engine
               out.output = "task executor failed";
             }
             if (out.taskId.empty())
-              out.taskId = task.id;
-            else if (out.taskId != task.id)
+              out.taskId = requested.id;
+            else if (out.taskId != requested.id)
             {
-              out.taskId = task.id;
+              out.taskId = requested.id;
               out.state = BuildTaskState::Failed;
               out.exitCode = 1;
               out.output += "task executor returned a different task id";
@@ -213,7 +238,10 @@ namespace vix::engine
               out.exitCode = 1;
               out.output += "task executor returned a nonterminal state";
             }
-            if (out.exitCode != 0 && out.state != BuildTaskState::Failed)
+            if ((out.state == BuildTaskState::Done && out.exitCode != requested.expectedExitCode) ||
+                (out.state == BuildTaskState::Skipped && out.exitCode != 0) ||
+                ((out.state == BuildTaskState::Done || out.state == BuildTaskState::Skipped) &&
+                 (out.terminatingSignal != 0 || out.timedOut || out.interrupted)))
               out.state = BuildTaskState::Failed;
             if (out.state == BuildTaskState::Failed && out.exitCode == 0)
               out.exitCode = 1;
@@ -223,7 +251,7 @@ namespace vix::engine
               out.exitCode = 130;
               out.interrupted = true;
             }
-            emit({EventKind::TaskFinished, {}, task.id});
+            emit({EventKind::TaskFinished, {}, requested.id});
             return out;
           }
           process::Command command;
@@ -236,6 +264,7 @@ namespace vix::engine
           observationOptions.stopContext = &stop;
           observationOptions.pollStop = poll_stop;
           observationOptions.ownProcessGroup = true;
+          observationOptions.timeout = requested.timeout;
           const auto observed = process::observe(command, observationOptions);
           out.stdoutEvidence = observed.stdoutEvidence;
           out.stderrEvidence = observed.stderrEvidence;
@@ -246,11 +275,13 @@ namespace vix::engine
           out.captureComplete = observed.captureComplete && !observed.sinkClosed;
           out.errorMessage = observed.errorMessage;
           out.output = out.stdoutEvidence + out.stderrEvidence;
-          out.interrupted = observed.interrupted || poll_stop(&stop);
+          out.timedOut = observed.timedOut;
+          out.interrupted = (observed.interrupted && !observed.timedOut) || poll_stop(&stop);
           out.exitCode = out.interrupted ? 130 : observed.exitCode;
-          out.state = observed.started && observed.exitCode == 0 && observed.evidenceComplete &&
+          out.state = observed.started && observed.exitCode == requested.expectedExitCode &&
+                              observed.terminatingSignal == 0 && observed.evidenceComplete &&
                               out.captureComplete && observed.errorMessage.empty() &&
-                              !out.interrupted
+                              !out.interrupted && !out.timedOut
                           ? BuildTaskState::Done
                           : BuildTaskState::Failed;
           if (!observed.errorMessage.empty())
@@ -259,7 +290,7 @@ namespace vix::engine
             out.output += observed.descendantPipeRetained
                 ? "process descendants retained output pipes"
                 : "process output evidence was incomplete";
-          emit({EventKind::TaskFinished, {}, task.id});
+          emit({EventKind::TaskFinished, {}, requested.id});
           return out;
         });
 

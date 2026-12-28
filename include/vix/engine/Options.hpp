@@ -52,6 +52,7 @@ namespace vix::engine
     // Engine-owned graph/cache planners may execute a task through a qualified
     // cache path. Engine still validates and schedules the dependency graph.
     // The callback must return a terminal task result and cooperate with stop.
+    // Positive task time limits require the built-in process provider instead.
     BuildTaskExecutor taskExecutor;
     const std::atomic<bool> *stopRequested{nullptr};
     bool forwardInterrupts{false};

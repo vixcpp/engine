@@ -5,6 +5,7 @@
 #define VIX_ENGINE_NATIVE_PROJECT_HPP
 
 #include <cstdint>
+#include <chrono>
 #include <optional>
 #include <string>
 #include <vector>
@@ -149,6 +150,8 @@ namespace vix::engine::native
     // No shell expansion; an empty value is distinct from an absent variable.
     std::vector<std::string> arguments{};
     std::vector<std::pair<std::string, std::string>> environment{};
+    std::optional<std::chrono::milliseconds> timeout{}; // Zero is unlimited.
+    int expectedExitCode{0}; // Portable normal process status, in [0, 255].
   };
 
   struct NativeProject

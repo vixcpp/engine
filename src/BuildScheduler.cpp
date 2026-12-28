@@ -547,6 +547,7 @@ namespace vix::engine
     if (result.state == BuildTaskState::Done)
     {
       task->mark_done();
+      task->exitCode = result.exitCode;
       return;
     }
 

@@ -1,11 +1,22 @@
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/detail/ManifestReader.hpp>
+#include <limits>
 namespace vix::engine::native
 {
   namespace
   {
     using namespace detail;
     using namespace std::string_view_literals;
+    std::int64_t bounded_integer(const Node &node, std::int64_t minimum,
+        std::int64_t maximum, const std::string &path)
+    {
+      if (!node.is_integer()) fail(ParseErrorCode::wrong_type, path, "expected an integer", &node);
+      const auto value = node.value<std::int64_t>();
+      if (!value || *value < minimum || *value > maximum)
+        fail(ParseErrorCode::invalid_value, path, "expected an integer between " +
+            std::to_string(minimum) + " and " + std::to_string(maximum), &node);
+      return *value;
+    }
     std::vector<std::string> visibility_array(const Table &table, std::string_view key, const std::string &path)
     {
       const auto *node = table.get(key);
@@ -167,7 +178,7 @@ namespace vix::engine::native
                                                     [&](const Table &table, const std::string &path)
                                                     {
                                                       if (project.format == 1) strict_keys(table, {"name", "target"}, path);
-                                                      else strict_keys(table, {"name", "target", "arguments", "environment"}, path);
+                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code"}, path);
                                                       TestRegistration test{required_string(table, "name", path), required_string(table, "target", path)};
                                                       if (const auto *arguments = table.get("arguments"))
                                                         test.arguments = string_array(*arguments, path + ".arguments");
@@ -175,6 +186,16 @@ namespace vix::engine::native
                                                         for (const auto &[key, value] : as_table(*environment, path + ".environment"))
                                                           test.environment.emplace_back(std::string{key.str()},
                                                               string_value(value, path + ".environment." + std::string{key.str()}));
+                                                      if (const auto *timeout = table.get("timeout-ms"))
+                                                      {
+                                                        const auto value = std::chrono::duration<std::int64_t, std::milli>{
+                                                            bounded_integer(*timeout, 0, std::numeric_limits<std::int64_t>::max(), path + ".timeout-ms")};
+                                                        if (value > std::chrono::milliseconds::max())
+                                                          fail(ParseErrorCode::invalid_value, path + ".timeout-ms", "time limit cannot be represented on this platform", timeout);
+                                                        test.timeout = std::chrono::duration_cast<std::chrono::milliseconds>(value);
+                                                      }
+                                                      if (const auto *expected = table.get("expected-exit-code"))
+                                                        test.expectedExitCode = static_cast<int>(bounded_integer(*expected, 0, 255, path + ".expected-exit-code"));
                                                       return test;
                                                     });
       return project;

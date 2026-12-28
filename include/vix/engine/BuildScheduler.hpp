@@ -45,6 +45,7 @@ namespace vix::engine
     bool evidenceComplete{true};
     bool captureComplete{true};
     std::string errorMessage;
+    bool timedOut{false};
   };
 
   /**

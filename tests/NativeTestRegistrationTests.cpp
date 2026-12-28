@@ -38,6 +38,25 @@ int main(int argc, char **argv)
   assert(parsed.valid() && n::validate_native_project(*parsed.value).valid());
   const auto registration = parsed.value->tests.front();
   assert(registration.arguments.size() == 6 && registration.environment.size() == 2);
+  const auto timed = n::parse_native_manifest_text(std::string{manifest} + "timeout-ms=2500\nexpected-exit-code=17\n");
+  assert(timed.valid() && n::validate_native_project(*timed.value).valid());
+  assert(timed.value->tests.front().timeout == std::chrono::milliseconds{2500});
+  assert(timed.value->tests.front().expectedExitCode == 17);
+  const auto unlimited = n::parse_native_manifest_text(std::string{manifest} + "timeout-ms=0\n");
+  assert(unlimited.valid() && unlimited.value->tests.front().timeout == std::chrono::milliseconds{0});
+  for (const auto &[field, value, code] : {
+      std::tuple{"timeout-ms", "-1", n::ParseErrorCode::invalid_value},
+      std::tuple{"timeout-ms", "1.5", n::ParseErrorCode::wrong_type},
+      std::tuple{"timeout-ms", "\"500\"", n::ParseErrorCode::wrong_type},
+      std::tuple{"expected-exit-code", "-1", n::ParseErrorCode::invalid_value},
+      std::tuple{"expected-exit-code", "256", n::ParseErrorCode::invalid_value},
+      std::tuple{"expected-exit-code", "true", n::ParseErrorCode::wrong_type}})
+  {
+    const auto rejected = n::parse_native_manifest_text(std::string{manifest} + field + "=" + value + "\n", "invalid-tests.toml");
+    assert(!rejected.valid() && rejected.issues.front().code == code);
+    assert(rejected.issues.front().fieldPath == "tests[0]." + std::string{field});
+    assert(rejected.issues.front().location && rejected.issues.front().location->source == "invalid-tests.toml");
+  }
   vix::engine::Options options;
   options.jobs = 2;
   for (const auto &name : {"first", "second"})
@@ -83,6 +102,10 @@ int main(int argc, char **argv)
   project.tests.front().environment.emplace_back("vix_native_test_value", "collision"); assert(invalid());
   project.tests.front() = registration;
   project.tests.front().environment.front().second = std::string{"a\0b", 3}; assert(invalid());
+  project.tests.front() = registration;
+  project.tests.front().timeout = std::chrono::milliseconds{-1}; assert(invalid());
+  project.tests.front() = registration;
+  project.tests.front().expectedExitCode = 256; assert(invalid());
   assert(n::validate_native_project(*parsed.value).valid());
   auto legacy = *parsed.value;
   legacy.format = 1;

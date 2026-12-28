@@ -106,6 +106,10 @@ namespace vix::engine::process
     // Borrowed until observe returns. Present empty input closes child stdin;
     // absent input preserves inherited stdin. Pumped concurrently with output.
     std::optional<std::string_view> standardInput{};
+    // Positive child-running time limit, measured with the steady clock after
+    // process creation. Zero is unlimited; negative limits are invalid. Owned
+    // descendants use the existing interruption and drain retirement policy.
+    std::chrono::milliseconds timeout{0};
   };
 
   struct Observation
@@ -125,6 +129,7 @@ namespace vix::engine::process
     bool interrupted{false};
     bool descendantPipeRetained{false};
     bool inputComplete{true};
+    bool timedOut{false}; // Retirement was first requested by the time limit.
   };
 
   // Opt-in stream observation for future CLI routes. Existing execute()

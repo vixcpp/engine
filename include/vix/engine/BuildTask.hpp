@@ -18,6 +18,7 @@
 #define VIX_ENGINE_BUILD_TASK_HPP
 
 #include <cstdint>
+#include <chrono>
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -138,6 +139,8 @@ namespace vix::engine
     std::uint64_t startedUnixMs{0};  ///< Start timestamp in milliseconds
     std::uint64_t finishedUnixMs{0}; ///< Finish timestamp in milliseconds
     int exitCode{0};                 ///< Process exit code
+    int expectedExitCode{0};         ///< Accepted normal exit code, in [0, 255]
+    std::chrono::milliseconds timeout{0}; ///< Zero means no process time limit
 
     /**
      * @brief Check whether this task has a valid id.

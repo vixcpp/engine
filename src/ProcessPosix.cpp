@@ -471,6 +471,11 @@ namespace vix::engine::process
   Observation observe(const Command &command, ObservationOptions options)
   {
     Observation result;
+    if (options.timeout.count() < 0)
+    {
+      result.errorMessage = "Process time limit cannot be negative";
+      return result;
+    }
     detail::SignalScope signals(options.forwardInterrupts);
     if (!signals.valid())
     {
@@ -647,6 +652,8 @@ namespace vix::engine::process
     const pid_t signalTarget = options.ownProcessGroup ? -child : child;
     result.started = true;
     result.processId = static_cast<unsigned long long>(child);
+    const auto startedAt = options.timeout.count() > 0 ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
     close_fd(outPipe[1]); outPipe[1] = -1;
     close_fd(errPipe[1]); errPipe[1] = -1;
     close_fd(startupPipe[1]); startupPipe[1] = -1;
@@ -695,7 +702,8 @@ namespace vix::engine::process
       {
         const bool inheritedWait =
             options.inheritOutput && reads[0] < 0 && reads[1] < 0 && reads[2] < 0 && input.fd < 0 &&
-            !signals.signal() && !result.interrupted && !options.stopRequested && !options.pollStop;
+            !signals.signal() && !result.interrupted && !options.stopRequested && !options.pollStop &&
+            options.timeout.count() == 0;
         const pid_t observed = ::waitpid(child, &status, inheritedWait ? 0 : WNOHANG);
         if (observed == child)
         {
@@ -721,12 +729,16 @@ namespace vix::engine::process
       if (childExited && reads[0] < 0 && reads[1] < 0 && reads[2] < 0)
         break;
       const auto now = std::chrono::steady_clock::now();
-      if (!childExited && !result.interrupted &&
+      const bool stop = !childExited && !result.interrupted &&
           ((signals.signal() != 0) ||
            (options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
-           (options.pollStop && options.pollStop(options.stopContext))))
+           (options.pollStop && options.pollStop(options.stopContext)));
+      const bool expired = !childExited && options.timeout.count() > 0 &&
+          std::chrono::duration_cast<std::chrono::milliseconds>(now - startedAt) >= options.timeout;
+      if (!childExited && !result.interrupted && (stop || expired))
       {
         result.interrupted = true;
+        result.timedOut = !stop && expired;
         result.captureComplete = false;
         stopRequestedAt = now;
         if (!childExited)

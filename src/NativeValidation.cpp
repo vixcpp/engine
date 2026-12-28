@@ -330,8 +330,13 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration names must be unique");
       if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
         add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");
-      if (project.format != 2 && (!test.arguments.empty() || !test.environment.empty()))
-        add(result, ProjectValidationCode::invalid_test, test.name, "test arguments and environment require format 2");
+      if (project.format != 2 && (!test.arguments.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0))
+        add(result, ProjectValidationCode::invalid_test, test.name, "test invocation properties require format 2");
+      if (test.expectedExitCode < 0 || test.expectedExitCode > 255)
+        add(result, ProjectValidationCode::invalid_test, test.name + ".expected-exit-code", "expected exit code must be between 0 and 255");
+      if (test.timeout && (test.timeout->count() < 0 ||
+          *test.timeout > std::chrono::duration<std::int64_t, std::milli>::max()))
+        add(result, ProjectValidationCode::invalid_test, test.name + ".timeout-ms", "time limit must be nonnegative and fit a signed 64-bit millisecond value");
       for (const auto &argument : test.arguments)
         if (argument.find('\0') != std::string::npos)
           add(result, ProjectValidationCode::invalid_test, test.name + ".arguments", "test arguments cannot contain NUL");

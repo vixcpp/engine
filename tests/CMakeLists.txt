@@ -161,6 +161,16 @@ target_link_libraries(vix_engine_process_observation_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_process_observation_tests
   COMMAND vix_engine_process_observation_tests)
 
+add_executable(vix_engine_process_deadline_tests ProcessDeadlineTests.cpp)
+target_link_libraries(vix_engine_process_deadline_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_process_deadline_tests COMMAND vix_engine_process_deadline_tests)
+set_tests_properties(vix_engine_process_deadline_tests PROPERTIES TIMEOUT 20)
+
+add_executable(vix_engine_task_outcome_tests EngineTaskOutcomeTests.cpp)
+target_link_libraries(vix_engine_task_outcome_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_task_outcome_tests COMMAND vix_engine_task_outcome_tests)
+set_tests_properties(vix_engine_task_outcome_tests PROPERTIES TIMEOUT 30)
+
 add_executable(vix_engine_object_cache_tests
   ObjectCacheTests.cpp
 )

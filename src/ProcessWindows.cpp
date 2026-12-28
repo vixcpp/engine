@@ -323,6 +323,11 @@ namespace vix::engine::process
   Observation observe(const Command &command, ObservationOptions options)
   {
     Observation result;
+    if (options.timeout.count() < 0)
+    {
+      result.errorMessage = "Process time limit cannot be negative";
+      return result;
+    }
     detail::SignalScope signals(options.forwardInterrupts);
     if (!signals.valid())
     {
@@ -456,6 +461,8 @@ namespace vix::engine::process
     }
     result.started = true;
     result.processId = static_cast<unsigned long long>(info.dwProcessId);
+    const auto startedAt = options.timeout.count() > 0 ? std::chrono::steady_clock::now()
+        : std::chrono::steady_clock::time_point{};
     const std::size_t limit = std::min(options.retainedBytes,
                                         static_cast<std::size_t>(16 * 1024 * 1024));
     std::mutex evidenceMutex;
@@ -563,12 +570,18 @@ namespace vix::engine::process
     auto interruptionAt = std::chrono::steady_clock::time_point{};
     while ((waited = WaitForSingleObject(info.hProcess, 50)) == WAIT_TIMEOUT)
     {
-      if ((signals.signal() != 0) ||
+      const bool stop = (signals.signal() != 0) ||
           (options.stopRequested && options.stopRequested->load(std::memory_order_acquire)) ||
-          (options.pollStop && options.pollStop(options.stopContext)))
+          (options.pollStop && options.pollStop(options.stopContext));
+      const bool expired = options.timeout.count() > 0 &&
+          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt) >= options.timeout;
+      if (stop || expired)
       {
         if (!result.interrupted)
+        {
           interruptionAt = std::chrono::steady_clock::now();
+          result.timedOut = !stop && expired;
+        }
         result.interrupted = true;
         result.captureComplete = false;
         // Console events already reach attached children. Allow their handlers
@@ -577,9 +590,9 @@ namespace vix::engine::process
             std::chrono::steady_clock::now() - interruptionAt >= std::chrono::milliseconds(500))
         {
           if (job.handle)
-            TerminateJobObject(job.handle, 130);
+            TerminateJobObject(job.handle, result.timedOut ? 124U : 130U);
           else
-            TerminateProcess(info.hProcess, 130);
+            TerminateProcess(info.hProcess, result.timedOut ? 124U : 130U);
         }
       }
     }
