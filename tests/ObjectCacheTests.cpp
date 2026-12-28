@@ -17,6 +17,7 @@
 #include <vix/engine/ObjectCache.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -41,11 +42,19 @@ namespace
 
     TempDir()
     {
-      path = fs::temp_directory_path() /
-             ("vix-engine-object-cache-test-" + std::to_string(std::rand()));
-      fs::remove_all(path);
-      fs::create_directories(path);
+      for (unsigned attempt = 0; attempt < 100; ++attempt)
+      {
+        const auto candidate = fs::temp_directory_path() /
+            ("vix-engine-object-cache-test-" +
+             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+             "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate)) { path = candidate; return; }
+      }
+      throw std::runtime_error("cannot create isolated object cache fixture");
     }
+
+    TempDir(const TempDir &) = delete;
+    TempDir &operator=(const TempDir &) = delete;
 
     ~TempDir()
     {
