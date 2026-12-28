@@ -185,6 +185,8 @@ namespace vix::engine::native
     std::string path;
     // Absent preserves the member's selection; an empty list disables its named features.
     std::optional<std::vector<std::string>> features{};
+    // Conditional membership uses the declaring workspace's feature catalog.
+    std::vector<std::string> requiresFeatures{};
   };
 
   struct NativeConfiguredHeader

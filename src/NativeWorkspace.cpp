@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <unordered_set>
@@ -90,7 +91,8 @@ namespace vix::engine::native
   namespace
   {
     NativeProjectDocumentsReadResult collect_documents(NativeWorkspaceProject root,
-        const process::ObservationOptions *observation)
+        const process::ObservationOptions *observation,
+        const std::set<std::string> *selectedMembers = nullptr)
     {
       NativeProjectDocumentsReadResult result;
       if (stopped(observation)) { result.cancelled = true; return result; }
@@ -116,6 +118,18 @@ namespace vix::engine::native
         const auto normalized = normalize_project_relative_path(member.path);
         if (normalized.empty())
         { fail(result, "workspace.members", "invalid workspace member path", rootProject.root / "vix.toml"); return result; }
+        if (selectedMembers && !selectedMembers->contains(member.name))
+        {
+          // An inactive component need not exist or have a readable manifest,
+          // but it cannot use a symlink to escape the workspace boundary.
+          const auto inactiveRoot = fs::weakly_canonical(rootProject.root / manifest_path(normalized), error);
+          if (error)
+          { fail(result, "workspace.members", "cannot resolve inactive workspace member path: " + member.name, rootProject.root / "vix.toml"); return result; }
+          std::error_code aliasError;
+          if (!inside_root(inactiveRoot, rootProject.root) || fs::equivalent(inactiveRoot, rootProject.root, aliasError))
+          { fail(result, "workspace.members", "inactive workspace member resolves outside the workspace root or to the root itself", rootProject.root / "vix.toml"); return result; }
+          continue;
+        }
         auto memberRoot = fs::canonical(rootProject.root / manifest_path(normalized), error);
         if (error || !fs::is_directory(memberRoot, error) || error)
         { fail(result, "workspace.members", "workspace member directory is unavailable: " + member.name, rootProject.root / "vix.toml", ParseErrorCode::io_error); return result; }
@@ -153,13 +167,28 @@ namespace vix::engine::native
     const auto rootConstraints = validate_native_project(root.project);
     if (!rootConstraints.valid())
     { fail(result, rootConstraints.issues.front().subject, rootConstraints.issues.front().message, root.root / "vix.toml"); return result; }
-    auto documents = collect_documents(std::move(root), observation);
+    const auto rootDeclaredTargets = root.project.targets.size();
+    const bool conditionalMembers = std::any_of(root.project.members.begin(), root.project.members.end(),
+        [](const auto &member) { return !member.requiresFeatures.empty(); });
+    std::optional<NativeProject> configuredRoot;
+    std::set<std::string> selectedMembers;
+    if (has_native_feature_configuration(root.project))
+    {
+      auto configured = configure_native_features(root.project);
+      if (!configured.valid())
+      { fail(result, configured.validation.issues.front().subject, configured.validation.issues.front().message, root.root / "vix.toml"); return result; }
+      configuredRoot = std::move(configured.project);
+      if (conditionalMembers)
+        for (const auto &member : configuredRoot->members) selectedMembers.insert(member.name);
+    }
+    auto documents = collect_documents(std::move(root), observation, conditionalMembers ? &selectedMembers : nullptr);
     if (!documents.valid())
     { result.issues = std::move(documents.issues); result.cancelled = documents.cancelled; return result; }
     NativeWorkspace workspace;
     workspace.projects = std::move(*documents.value);
+    if (configuredRoot) workspace.projects.front().project = std::move(*configuredRoot);
     const auto &rootProject = workspace.projects.front();
-    // Own these selections: configuring the root can replace its member vector.
+    // Keep member selections independent of each member's feature projection.
     std::map<std::string, std::vector<std::string>> memberFeatures;
     for (const auto &member : rootProject.project.members)
       if (member.features) memberFeatures.emplace(member.name, *member.features);
@@ -174,9 +203,10 @@ namespace vix::engine::native
       if (!constraints.valid())
       { fail(result, constraints.issues.front().subject, constraints.issues.front().message, project.root / "vix.toml"); return result; }
       // Loading budgets cover declarations, including disabled targets.
-      if (project.project.targets.size() > targetLimit - targets)
+      const auto declaredTargets = project.member == "." ? rootDeclaredTargets : project.project.targets.size();
+      if (declaredTargets > targetLimit - targets)
       { fail(result, "targets", "workspace exceeds the 100000-target loading budget", project.root / "vix.toml"); return result; }
-      targets += project.project.targets.size();
+      targets += declaredTargets;
       const auto featureOverride = memberFeatures.find(project.member);
       if (featureOverride != memberFeatures.end())
       {
@@ -184,7 +214,7 @@ namespace vix::engine::native
         { fail(result, "workspace.members." + project.member + ".features", "member feature overrides require that member's native manifest format 2", rootProject.root / "vix.toml"); return result; }
         project.project.enabledFeatures = featureOverride->second;
       }
-      if (has_native_feature_configuration(project.project))
+      if (project.member != "." && has_native_feature_configuration(project.project))
       {
         auto configured = configure_native_features(project.project);
         if (!configured.valid())

@@ -15,6 +15,7 @@ namespace vix::engine::native
   bool has_native_feature_configuration(const NativeProject &project) noexcept
   {
     return !project.features.empty() || !project.enabledFeatures.empty() ||
+        std::any_of(project.members.begin(), project.members.end(), [](const auto &member) { return !member.requiresFeatures.empty(); }) ||
         std::any_of(project.targets.begin(), project.targets.end(), [](const auto &target) {
           return !target.requiresFeatures.empty() || !target.featureUses.empty() ||
               std::any_of(target.localUses.begin(), target.localUses.end(), [](const auto &use) { return !use.requiresFeatures.empty(); });
@@ -49,6 +50,8 @@ namespace vix::engine::native
       }
     };
     references(project.enabledFeatures, "project.features");
+    for (const auto &member : project.members)
+      references(member.requiresFeatures, "workspace.members." + member.name + ".requires-features");
     for (const auto &feature : project.features)
     {
       references(feature.requiresFeatures, "features." + feature.name + ".requires");
@@ -115,6 +118,8 @@ namespace vix::engine::native
     result.project = project;
     auto &configured = *result.project;
     configured.enabledFeatures.assign(enabled.begin(), enabled.end());
+    std::erase_if(configured.members, [&](const auto &member) { return !selected(member.requiresFeatures, enabled); });
+    for (auto &member : configured.members) member.requiresFeatures.clear();
     std::erase_if(configured.targets, [&](const auto &target) { return !selected(target.requiresFeatures, enabled); });
     std::set<std::string> available;
     for (auto &target : configured.targets)

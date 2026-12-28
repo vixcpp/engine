@@ -108,6 +108,23 @@ target="unavailable"
     require(!memberType.valid() && memberType.issues.front().code == n::ParseErrorCode::wrong_type &&
         memberType.issues.front().fieldPath == "workspace.members[0].features" && memberType.issues.front().location,
         "member feature type error lost its field or position");
+    const auto conditionType = n::parse_native_manifest_text("format=2\n[project]\nname=\"typed\"\n"
+        "[[workspace.members]]\nname=\"member\"\npath=\"member\"\nrequires-features=true\n", "workspace.toml");
+    require(!conditionType.valid() && conditionType.issues.front().code == n::ParseErrorCode::wrong_type &&
+        conditionType.issues.front().fieldPath == "workspace.members[0].requires-features" && conditionType.issues.front().location,
+        "member condition type error lost its field or position");
+    auto gatedMember = raw;
+    gatedMember.features[1].conflicts.clear();
+    gatedMember.members = {{"member", "member", std::vector<std::string>{"child-only"}, {"base", "tiny"}}};
+    const auto gatedOff = n::configure_native_features(gatedMember);
+    require(gatedOff.valid() && gatedOff.project->members.empty(), "member predicate used OR instead of AND");
+    gatedMember.enabledFeatures.push_back("tiny");
+    const auto gatedOn = n::configure_native_features(gatedMember);
+    require(gatedOn.valid() && gatedOn.project->members.size() == 1 && gatedOn.project->members.front().requiresFeatures.empty() &&
+        gatedOn.project->members.front().features == gatedMember.members.front().features && gatedMember.members.front().requiresFeatures.size() == 2,
+        "member predicate leaked into its own feature scope or modified parsed declarations");
+    gatedMember.members.front().requiresFeatures.push_back("tiny");
+    require(!n::configure_native_features(gatedMember).valid(), "duplicate member predicate accepted");
     auto invalid = raw; invalid.enabledFeatures.push_back("tiny");
     const auto conflict = n::configure_native_features(invalid);
     require(!conflict.valid() && conflict.validation.issues.front().message.find("conflict") != std::string::npos, "feature conflict ignored");
@@ -299,6 +316,92 @@ uses={private=["config"]}
     const auto legacyRun = process::execute(command);
     require(legacyRun.success() && legacyRun.output == "0\n", "legacy member inherited a stale feature selection");
   }
+  void conditional_members(const fs::path &root)
+  {
+    const auto manifest = [](bool enabled) {
+      return std::string{"format=2\n[project]\nname=\"optional-workspace\"\nfeatures="} +
+          (enabled ? "[\"extra\"]\n" : "[]\n") + "[[features]]\nname=\"extra\"\n"
+          "[[workspace.members]]\nname=\"optional\"\npath=\"optional\"\nrequires-features=[\"extra\"]\n"
+          "[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.c\"]\n"
+          "[[targets.local-uses]]\nmember=\"optional\"\ntarget=\"api\"\nvisibility=\"private\"\nrequires-features=[\"extra\"]\n";
+    };
+    write(root / "main.c", "#ifndef VALUE\n#define VALUE 0\n#endif\nint main(void){return VALUE;}\n");
+    write(root / "vix.toml", manifest(false));
+    const auto parsed = n::parse_native_manifest_text(manifest(false));
+    require(parsed.valid(), "conditional workspace member failed parsing");
+    const auto configured = n::configure_native_features(*parsed.value);
+    require(configured.valid() && configured.project->members.empty() && parsed.value->members.size() == 1,
+        "member feature projection changed original declarations or retained a disabled member");
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = "/missing-unused-cxx";
+    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.profile = "release";
+    const auto absent = Engine{}.build(request); check(absent); run(absent, "app", 0);
+    require(absent.plan.configurationInputs.size() == 1, "disabled member entered configuration observations");
+    write(root / "vix.toml", manifest(true));
+    const auto missing = Engine{}.build(request);
+    require(!missing.success() && missing.execution.taskResults.empty() &&
+        missing.diagnostic.find("member directory is unavailable") != std::string::npos, "enabled missing member was not rejected before execution");
+    write(root / "optional/vix.toml", "invalid = [\n");
+    write(root / "vix.toml", manifest(false));
+    const auto malformedOff = Engine{}.build(request); check(malformedOff); run(malformedOff, "app", 0);
+    write(root / "vix.toml", manifest(true));
+    const auto malformedOn = n::load_native_workspace(root);
+    require(!malformedOn.valid() && malformedOn.issues.front().code == n::ParseErrorCode::toml_syntax_error &&
+        malformedOn.issues.front().location && malformedOn.issues.front().location->source == (root / "optional/vix.toml").generic_string(),
+        "active member syntax failure lost its actual source");
+    write(root / "optional/vix.toml", "format=2\n[project]\nname=\"optional\"\n[[targets]]\nname=\"api\"\nkind=\"interface\"\ndefinitions={interface=[\"VALUE=41\"]}\n");
+    unsigned step = 0;
+    for (const bool enabled : {false, true, false, true})
+    {
+      write(root / "vix.toml", manifest(enabled));
+      const auto workspace = n::load_native_workspace(root);
+      require(workspace.valid() && workspace.value->projects.size() == (enabled ? 2U : 1U) &&
+          workspace.value->configurationInputs.size() == workspace.value->projects.size(), "inactive member entered the resolved workspace");
+      const auto built = Engine{}.build(request); check(built); run(built, "app", enabled ? 41 : 0);
+      if (step >= 2)
+        require(std::none_of(built.plan.tasks.begin(), built.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }),
+            "member selection did not restore its historical object");
+      const auto warm = Engine{}.build(request); check(warm); require(warm.plan.tasks.empty(), "unchanged member selection started work");
+      ++step;
+    }
+    write(root / "vix.toml", manifest(false));
+    const auto beforeInactiveEdit = Engine{}.build(request); check(beforeInactiveEdit); run(beforeInactiveEdit, "app", 0);
+    write(root / "optional/vix.toml", "invalid = [\n");
+    const auto inactiveEdit = Engine{}.build(request); check(inactiveEdit);
+    require(inactiveEdit.plan.tasks.empty(), "editing a disabled member invalidated active outputs");
+    const auto declarations = n::read_native_project_documents(root);
+    require(!declarations.valid() && declarations.value && declarations.value->front().project.members.size() == 1 &&
+        !declarations.value->front().project.members.front().requiresFeatures.empty(), "watcher declarations lost an inactive member");
+    auto activeEdge = manifest(false);
+    const std::string condition = "requires-features=[\"extra\"]\n";
+    activeEdge.erase(activeEdge.rfind(condition), condition.size());
+    write(root / "vix.toml", activeEdge);
+    const auto dangling = Engine{}.build(request);
+    require(!dangling.success() && dangling.execution.taskResults.empty() &&
+        dangling.diagnostic.find("unknown workspace target: optional::api") != std::string::npos,
+        "active edge to disabled member was silently omitted");
+    auto unknown = manifest(false);
+    unknown.replace(unknown.find(condition), condition.size(), "requires-features=[\"unknown\"]\n");
+    write(root / "vix.toml", unknown);
+    const auto invalid = n::load_native_workspace(root);
+    require(!invalid.valid() && invalid.issues.front().fieldPath == "workspace.members.optional.requires-features" &&
+        invalid.issues.front().message.find("unknown native feature") != std::string::npos, "unknown disabled-member condition was ignored");
+    auto outside = manifest(false);
+    outside.replace(outside.find("path=\"optional\""), std::string{"path=\"optional\""}.size(), "path=\"../outside\"");
+    write(root / "vix.toml", outside);
+    const auto invalidPath = n::load_native_workspace(root);
+    require(!invalidPath.valid() && invalidPath.issues.front().message.find("remain within") != std::string::npos,
+        "inactive member bypassed lexical containment");
+#ifndef _WIN32
+    fs::create_directory(root / "../outside");
+    fs::create_directory_symlink(root / "../outside", root / "escape");
+    outside = manifest(false);
+    outside.replace(outside.find("path=\"optional\""), std::string{"path=\"optional\""}.size(), "path=\"escape\"");
+    write(root / "vix.toml", outside);
+    const auto escaped = n::load_native_workspace(root);
+    require(!escaped.valid() && escaped.issues.front().message.find("outside the workspace root") != std::string::npos,
+        "inactive member bypassed physical containment");
+#endif
+  }
   void live(const fs::path &root)
   {
     write(root / "main.cpp", "#ifdef HAS_EXTRA\nint optional_value();int main(){return optional_value();}\n#else\nint main(){return 0;}\n#endif\n");
@@ -340,5 +443,6 @@ int main()
   model();
 #ifdef VIX_ENGINE_TEST_COMPILER
   Root root; live(root.path); conditional_local_edges(root.path / "conditional-local"); member_overrides(root.path / "member-options");
+  conditional_members(root.path / "conditional-members");
 #endif
 }

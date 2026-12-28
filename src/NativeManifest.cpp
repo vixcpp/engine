@@ -318,9 +318,10 @@ namespace vix::engine::native
         project.members = table_array<WorkspaceMember>(workspace, "members", "workspace", true,
             [](const Table &member, const std::string &memberPath)
             {
-              strict_keys(member, {"name", "path", "features"}, memberPath);
+              strict_keys(member, {"name", "path", "features", "requires-features"}, memberPath);
               WorkspaceMember value{required_string(member, "name", memberPath), required_string(member, "path", memberPath)};
               if (member.contains("features")) value.features = feature_names(member, "features", memberPath);
+              value.requiresFeatures = feature_names(member, "requires-features", memberPath);
               return value;
             });
         if (project.members.empty()) fail(ParseErrorCode::invalid_value, "workspace.members", "workspace members must be nonempty", workspaceNode);

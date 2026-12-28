@@ -391,6 +391,27 @@ configuration that supplied them. Original member manifests remain unchanged,
 and a separate invocation rooted at the member uses its own declared selection.
 Both root/member document identities remain bound through native publication.
 
+A member can itself be conditional on the declaring workspace's features:
+
+```toml
+[[workspace.members]]
+name = "network"
+path = "modules/network"
+requires-features = ["network"]
+```
+
+All listed root features must be enabled. An absent or empty list is
+unconditional. Member conditions are checked against the root catalog, while
+the member's optional `features` override still belongs to its own catalog.
+Inactive members do not enter the resolved graph or its configuration inputs;
+their directories and manifests need not exist. Their declared paths must
+remain inside the workspace, including existing symlink resolutions. Active
+edges to an inactive member fail resolution rather than being dropped. Enabling
+the member loads and validates its actual manifest and normal dependency closure.
+The declaration reader used by input watchers remains separate: it preserves
+all raw member declarations and may return incomplete metadata for missing
+members, which must not be executed as a resolved graph.
+
 Conditional local workspace edges use the same feature selection of their
 owning project:
 
