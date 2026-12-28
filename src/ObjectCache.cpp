@@ -41,6 +41,8 @@
 #include <vix/engine/DependencyFile.hpp>
 
 #include "InputFingerprintMetrics.hpp"
+#include "ArtifactDirectoryLock.hpp"
+#include "FileReplacement.hpp"
 
 namespace vix::engine
 {
@@ -315,19 +317,7 @@ namespace vix::engine
                                     const fs::path &destination)
     {
       std::error_code ec;
-      fs::rename(staged, destination, ec);
-#ifdef _WIN32
-      // Windows rename does not replace an existing file. The existing entry
-      // remains valid until the staged replacement is complete.
-      if (ec)
-      {
-        std::error_code ignored;
-        fs::remove(destination, ignored);
-        ec.clear();
-        fs::rename(staged, destination, ec);
-      }
-#endif
-      return !ec;
+      return detail::replace_file(staged, destination, ec);
     }
 
     static bool write_text_file_atomic(
@@ -359,9 +349,13 @@ namespace vix::engine
       return published;
     }
 
+    static std::optional<std::uint64_t> hash_file_content(const fs::path &path);
+
     static bool copy_file_replace(
         const fs::path &from,
-        const fs::path &to)
+        const fs::path &to,
+        const std::string &expectedHash = {},
+        std::string *copiedHash = nullptr)
     {
       if (!file_exists(from))
         return false;
@@ -377,7 +371,12 @@ namespace vix::engine
       const fs::path tmp = *staging / "payload";
       std::error_code ec;
       const bool copied = fs::copy_file(from, tmp, ec);
-      const bool published = copied && replace_staged_file(tmp, to);
+      // Verify the bytes in our private staging file before replacing any
+      // valid destination. A cache key alone does not attest stored payloads.
+      const auto hash = copied ? hash_file_content(tmp) : std::nullopt;
+      const bool verified = hash && (expectedHash.empty() || hex64(*hash) == expectedHash);
+      const bool published = verified && replace_staged_file(tmp, to);
+      if (published && copiedHash) *copiedHash = hex64(*hash);
       ec.clear();
       fs::remove_all(*staging, ec);
       return published;
@@ -877,6 +876,14 @@ namespace vix::engine
   std::optional<ObjectCacheEntry> ObjectCache::read_entry(
       const std::string &key) const
   {
+    const detail::ArtifactDirectoryLock lock(root_ / key);
+    if (key.empty() || !lock.valid()) return std::nullopt;
+    return read_entry_unlocked(key);
+  }
+
+  std::optional<ObjectCacheEntry> ObjectCache::read_entry_unlocked(
+      const std::string &key) const
+  {
     if (key.empty())
       return std::nullopt;
 
@@ -900,6 +907,19 @@ namespace vix::engine
     entry.finalHash = extract_json_string(content, "final_hash");
     entry.objectSize = extract_json_u64(content, "object_size");
     entry.updatedUnixMs = extract_json_u64(content, "updated_unix_ms");
+    entry.objectContentHash = extract_json_string(content, "object_content_hash");
+    entry.dependencyContentHash = extract_json_string(content, "dependency_content_hash");
+    const auto validDigest = [](const std::string &value)
+    {
+      return value.size() == 16 && std::all_of(value.begin(), value.end(), [](char c)
+      { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+    };
+    // Legacy entries lack evidence of the bytes actually produced. They are
+    // safe misses and are replaced only by a new successful compilation.
+    if (!validDigest(entry.objectContentHash) ||
+        (entry.dependencyFile.empty() ? !entry.dependencyContentHash.empty()
+                                     : !validDigest(entry.dependencyContentHash)))
+      return std::nullopt;
 
     if (!entry.valid() || entry.key != key || entry.finalHash != key ||
         entry.object != object_path_for_key(key).lexically_normal() ||
@@ -938,14 +958,17 @@ namespace vix::engine
     if (!ensure_dir(entryDir))
       return false;
 
+    const detail::ArtifactDirectoryLock lock(entryDir);
+    if (!lock.valid()) return false;
     const fs::path cachedObject = object_path_for_key(key);
     const fs::path cachedDep = dependency_path_for_key(key);
 
-    if (!copy_file_replace(objectPath, cachedObject))
+    std::string objectContentHash, dependencyContentHash;
+    if (!copy_file_replace(objectPath, cachedObject, {}, &objectContentHash))
       return false;
 
     const bool hasDependencyFile = file_exists(dependencyFilePath);
-    if (hasDependencyFile && !copy_file_replace(dependencyFilePath, cachedDep))
+    if (hasDependencyFile && !copy_file_replace(dependencyFilePath, cachedDep, {}, &dependencyContentHash))
       return false;
 
     ObjectCacheEntry entry;
@@ -958,6 +981,8 @@ namespace vix::engine
     entry.finalHash = key;
     entry.objectSize = file_size_or_zero(cachedObject);
     entry.updatedUnixMs = now_unix_ms();
+    entry.objectContentHash = std::move(objectContentHash);
+    entry.dependencyContentHash = std::move(dependencyContentHash);
 
     std::ostringstream manifest;
     manifest << "{\n";
@@ -969,6 +994,8 @@ namespace vix::engine
     manifest << "  \"input_hash\": \"" << json_escape(entry.inputHash) << "\",\n";
     manifest << "  \"final_hash\": \"" << json_escape(entry.finalHash) << "\",\n";
     manifest << "  \"object_size\": \"" << entry.objectSize << "\",\n";
+    manifest << "  \"object_content_hash\": \"" << entry.objectContentHash << "\",\n";
+    manifest << "  \"dependency_content_hash\": \"" << entry.dependencyContentHash << "\",\n";
     manifest << "  \"updated_unix_ms\": \"" << entry.updatedUnixMs << "\"\n";
     manifest << "}\n";
 
@@ -997,7 +1024,9 @@ namespace vix::engine
   {
     ObjectCacheResult result;
 
-    const auto entry = read_entry(key);
+    const detail::ArtifactDirectoryLock lock(root_ / key);
+    if (key.empty() || !lock.valid()) return result;
+    const auto entry = read_entry_unlocked(key);
     if (!entry)
       return result;
 
@@ -1006,19 +1035,27 @@ namespace vix::engine
                                               &observedHash);
     if (!identical)
     {
-      if (!copy_file_replace(entry->object, destinationObject))
+      if (!copy_file_replace(entry->object, destinationObject,
+                             entry->objectContentHash, &result.objectContentHash))
         return result;
-      const auto restoredHash = file_content_identity(destinationObject);
-      if (!restoredHash)
-        return result;
-      result.objectContentHash = *restoredHash;
     }
     else
+    {
       result.objectContentHash = hex64(observedHash);
+      if (result.objectContentHash != entry->objectContentHash) return {};
+    }
 
-    if (!entry->dependencyFile.empty() && file_exists(entry->dependencyFile))
-      if (!same_file_contents(entry->dependencyFile, destinationDependencyFile))
-        (void)copy_file_replace(entry->dependencyFile, destinationDependencyFile);
+    if (!entry->dependencyFile.empty())
+    {
+      std::uint64_t dependencyHash = 0;
+      if (same_file_contents(entry->dependencyFile, destinationDependencyFile, &dependencyHash))
+      {
+        if (hex64(dependencyHash) != entry->dependencyContentHash) return {};
+      }
+      else if (!copy_file_replace(entry->dependencyFile, destinationDependencyFile,
+                                  entry->dependencyContentHash))
+        return {};
+    }
 
     result.hit = true;
     result.entry = *entry;

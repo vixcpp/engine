@@ -1,5 +1,6 @@
 #include <vix/engine/ArtifactPublication.hpp>
 #include "FileReplacement.hpp"
+#include "ArtifactDirectoryLock.hpp"
 
 #include <vix/engine/ContentHash.hpp>
 #include <sstream>
@@ -37,60 +38,10 @@ namespace vix::engine
   namespace fs = std::filesystem;
   namespace
   {
-    constexpr std::uint64_t fnvOffset = 1469598103934665603ull;
     std::atomic<unsigned long long> temporaryCounter{0};
-
     std::string publication_lock_key(const std::string &value)
-    {
-      std::uint64_t hash = fnvOffset;
-      for (const unsigned char byte : value) { hash ^= byte; hash *= 1099511628211ull; }
-      std::ostringstream output;
-      output << std::hex;
-      output.width(16); output.fill('0'); output << hash;
-      return output.str();
-    }
-
-    struct DirectoryLock
-    {
-#ifdef _WIN32
-      HANDLE handle = nullptr;
-      explicit DirectoryLock(const fs::path &directory)
-      {
-        const auto key = publication_lock_key(directory.string());
-        const std::wstring name = L"Local\\VixStandaloneOutput-" +
-                                  std::wstring(key.begin(), key.end());
-        handle = CreateMutexW(nullptr, FALSE, name.c_str());
-        const DWORD acquired = handle ? WaitForSingleObject(handle, INFINITE)
-                                      : WAIT_FAILED;
-        if (handle && acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
-        {
-          CloseHandle(handle);
-          handle = nullptr;
-        }
-      }
-      ~DirectoryLock()
-      {
-        if (handle) { ReleaseMutex(handle); CloseHandle(handle); }
-      }
-      bool valid() const { return handle != nullptr; }
-#else
-      int descriptor = -1;
-      explicit DirectoryLock(const fs::path &directory)
-      {
-        descriptor = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (descriptor >= 0 && ::flock(descriptor, LOCK_EX) != 0)
-        {
-          ::close(descriptor);
-          descriptor = -1;
-        }
-      }
-      ~DirectoryLock()
-      {
-        if (descriptor >= 0) { ::flock(descriptor, LOCK_UN); ::close(descriptor); }
-      }
-      bool valid() const { return descriptor >= 0; }
-#endif
-    };
+    { return detail::artifact_directory_lock_key(value); }
+    using DirectoryLock = detail::ArtifactDirectoryLock;
 
     struct TemporaryFiles
     {

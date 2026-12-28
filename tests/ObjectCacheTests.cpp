@@ -418,7 +418,7 @@ namespace
     require(!fs::exists(cache.dependency_path_for_key("nodep")), "missing dep not materialized in cache");
   }
 
-  static void test_current_format_compatibility_fixture()
+  static void test_legacy_metadata_requires_content_evidence()
   {
     TempDir temp;
     const ObjectCache cache = make_cache(temp);
@@ -443,12 +443,21 @@ namespace
 
     write_file(cache.root() / "fixture" / "manifest.json", manifest.str());
 
+    require(!cache.read_entry("fixture"), "legacy metadata cannot attest cached output bytes");
+    const auto restored = temp.path / "restored.o";
+    require(!cache.restore("fixture", restored, temp.path / "restored.d").hit,
+            "legacy entry requires a new successful producer");
+    require(!fs::exists(restored), "legacy metadata materialized unverified bytes");
+    require(cache.store("fixture", "src/fixture.cpp", object, dep, "input", "cmd"),
+            "publish content evidence after a successful producer");
     const auto entry = cache.read_entry("fixture");
-    require(entry.has_value(), "current format fixture read");
-    require(entry->commandHash == "cmd", "fixture command hash");
-    require(entry->inputHash == "input", "fixture input hash");
+    require(entry.has_value(), "content-bound metadata is readable");
+    require(entry->commandHash == "cmd" && entry->inputHash == "input", "cache key inputs preserved");
     require(entry->objectSize == 14, "fixture object size");
-    require(entry->updatedUnixMs == 12345, "fixture timestamp");
+    require(entry->objectContentHash == ObjectCache::file_content_identity(object),
+            "metadata records actual published bytes");
+    require(cache.restore("fixture", restored, temp.path / "restored.d").hit,
+            "content-bound fixture restored");
   }
 
   static void test_restore()
@@ -588,6 +597,47 @@ namespace
             "missing command hash misses");
   }
 
+  static void test_cached_payload_corruption_is_not_restored()
+  {
+    TempDir temp;
+    const auto cache = make_cache(temp);
+    const auto source = temp.path / "main.cpp";
+    const auto object = temp.path / "produced.o";
+    const auto dependencies = temp.path / "produced.d";
+    const auto destination = temp.path / "build/object.o";
+    const auto destinationDependencies = temp.path / "build/object.d";
+    write_file(source, "int main(){}\n");
+    write_file(object, "object-A");
+    write_file(dependencies, "object.o: main.cpp\n");
+    require(cache.store("content-bound", source, object, dependencies, "inputs", "command"), "publish content-bound entry");
+    write_file(destination, "object-A");
+    write_file(destinationDependencies, "object.o: main.cpp\n");
+    const auto cachedObject = cache.object_path_for_key("content-bound");
+    const auto stamp = fs::last_write_time(cachedObject);
+    write_file(cachedObject, "object-B"); fs::last_write_time(cachedObject, stamp);
+    require(!cache.restore("content-bound", destination, destinationDependencies).hit,
+        "same-size corrupted cached object was accepted as verified compiler output");
+    require(read_file(destination) == "object-A", "a rejected cache entry replaced the existing object");
+    require(cache.store("content-bound", source, object, dependencies, "inputs", "command"), "recover by a new successful producer");
+    write_file(cache.dependency_path_for_key("content-bound"), "object.o: evil.cpp\n");
+    require(!cache.restore("content-bound", destination, destinationDependencies).hit,
+        "corrupted cached dependency evidence was accepted");
+    require(read_file(destinationDependencies) == "object.o: main.cpp\n", "rejected dependency evidence replaced valid inputs");
+    require(cache.store("content-bound", source, object, dependencies, "inputs", "command"), "restore valid producer evidence");
+    write_file(cachedObject, "object-B"); write_file(destination, "object-B");
+    require(!cache.restore("content-bound", destination, destinationDependencies).hit,
+        "matching corrupted cache and materialized bytes bypassed producer evidence");
+    require(cache.store("content-bound", source, object, dependencies, "inputs", "command"), "restore valid producer evidence again");
+    const auto manifest = cache.root() / "content-bound/manifest.json";
+    const auto recorded = read_file(manifest);
+    write_file(manifest, "{\"key\":\"content-bound\"}");
+    require(!cache.restore("content-bound", destination, destinationDependencies).hit,
+        "incomplete producer receipt certified a cache hit");
+    write_file(manifest, recorded);
+    require(cache.restore("content-bound", destination, destinationDependencies).hit && read_file(destination) == "object-A",
+        "a subsequent complete producer receipt could not recover the entry");
+  }
+
   static void test_concurrent_publication()
   {
     TempDir temp;
@@ -642,9 +692,10 @@ int main()
     test_sha256_observation_session();
     test_store_read_and_manifest();
     test_store_without_dependency_file();
-    test_current_format_compatibility_fixture();
+    test_legacy_metadata_requires_content_evidence();
     test_restore();
     test_restore_without_dependency_file();
+    test_cached_payload_corruption_is_not_restored();
     test_compile_task_resolution();
     test_concurrent_publication();
   }

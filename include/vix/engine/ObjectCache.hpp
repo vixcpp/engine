@@ -52,6 +52,9 @@ namespace vix::engine
     std::uint64_t objectSize{0};    ///< Cached object file size
     std::uint64_t updatedUnixMs{0}; ///< Last update timestamp in milliseconds
 
+    std::string objectContentHash;     ///< Identity of the published cached object bytes
+    std::string dependencyContentHash; ///< Identity of the published dependency evidence
+
     /**
      * @brief Check whether this cache entry is usable.
      *
@@ -297,6 +300,7 @@ namespace vix::engine
         InputFingerprintSession &session) const;
 
   private:
+    std::optional<ObjectCacheEntry> read_entry_unlocked(const std::string &key) const;
     fs::path root_;
   };
 
