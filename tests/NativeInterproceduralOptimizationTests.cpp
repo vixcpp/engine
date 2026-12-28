@@ -116,6 +116,62 @@ name="plain"
 kind="executable"
 sources=["plain.cpp"]
 )";
+  void profile_scoped_builds(const fs::path &root)
+  {
+    write(root / "value.cpp", "int value(){return 41;}\n");
+    write(root / "main.cpp", "int value();int main(){return value();}\n");
+    const std::string source = R"(format=2
+[project]
+name="profile-optimization"
+[[targets]]
+name="core"
+kind="static"
+sources=["value.cpp"]
+interprocedural-optimization={debug=false,release=true}
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.cpp"]
+uses={private=["core"]}
+)";
+    write(root / "vix.toml", source);
+    NativeBuildRequest request; request.projectRoot = root; request.target = "app";
+    request.compiler = VIX_ENGINE_TEST_COMPILER;
+    Engine engine;
+    request.profile = "debug";
+    const auto debug = engine.build(request); check(debug); run(artifact(debug, "app"), 41);
+    bool checkedDebug = false;
+    for (const auto &task : debug.plan.tasks)
+    {
+      require(!flag(task, "-flto"), "release-only optimization leaked into Debug");
+      if (task.kind == BuildTaskKind::Compile && flag(task, "-fno-lto")) checkedDebug = true;
+    }
+    require(checkedDebug, "explicit Debug false was lost before compilation");
+    const auto warmDebug = engine.build(request); check(warmDebug);
+    require(warmDebug.execution.tasksRun == 0, "unchanged profile-scoped Debug repeated work");
+    request.profile = "release";
+    const auto release = engine.build(request); check(release); run(artifact(release, "app"), 41);
+    bool compiledLto = false, linkedLto = false;
+    for (const auto &task : release.plan.tasks)
+    {
+      if (task.kind == BuildTaskKind::Compile && flag(task, "-flto")) compiledLto = true;
+      if (task.kind == BuildTaskKind::Link && flag(task, "-flto")) linkedLto = true;
+    }
+    require(compiledLto && linkedLto, "Release profile did not propagate its static LTO link requirement");
+    require(debug.context.id != release.context.id, "profile-scoped optimization merged Debug and Release contexts");
+    const auto warmRelease = engine.build(request); check(warmRelease);
+    require(warmRelease.execution.tasksRun == 0, "unchanged profile-scoped Release repeated work");
+    request.profile = "debug";
+    const auto debugAgain = engine.build(request); check(debugAgain); run(artifact(debugAgain, "app"), 41);
+    require(debugAgain.execution.tasksRun == 0, "return to an unchanged compatible Debug profile repeated work");
+    write(root / "vix.toml", source + "interprocedural-optimization={release=false}\n");
+    request.profile = "release";
+    const auto incompatible = engine.build(request);
+    require(!incompatible.success() && incompatible.execution.tasksRun == 0 &&
+        incompatible.diagnostic.find("interprocedural") != std::string::npos,
+        "a Release-only consumer opt-out ignored its static dependency's LTO requirement");
+    run(artifact(release, "app"), 41);
+  }
   void configure(const fs::path &root)
   {
     write(root / "vix.toml", manifest);
@@ -420,6 +476,7 @@ int main(int argc, char **argv)
   Environment compilerFlags("CXXFLAGS", ""), cFlags("CFLAGS", ""), preprocessorFlags("CPPFLAGS", ""),
       linkerFlags("LDFLAGS", ""), archiver("AR", VIX_ENGINE_TEST_ARCHIVER), failLink("VIX_LTO_FAIL_LINK", "0");
   Root root;
+  profile_scoped_builds(root.path / "profiles");
   sdk_link_options(root.path / "sdk");
   scoped_builds(root.path / "scoped");
   failed_link_recovery(root.path / "retry", fs::absolute(argv[0]).string());

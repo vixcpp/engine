@@ -38,6 +38,26 @@ namespace
     const auto badIpo = n::parse_native_manifest_text(prefix + "interprocedural-optimization=\"yes\"\n");
     assert(!badIpo.valid() && badIpo.issues.front().code == n::ParseErrorCode::wrong_type &&
         badIpo.issues.front().fieldPath == "targets[0].interprocedural-optimization");
+    const auto profiles = n::parse_native_manifest_text(prefix + "interprocedural-optimization={debug=false,release=true}\n");
+    assert(profiles.valid() && n::validate_native_project(*profiles.value).valid());
+    const auto &profileTarget = profiles.value->targets.front();
+    assert(!profileTarget.interproceduralOptimization && n::native_interprocedural_optimization(profileTarget, "debug") == false);
+    assert(n::native_interprocedural_optimization(profileTarget, "release") == true);
+    const auto partial = n::parse_native_manifest_text(prefix + "interprocedural-optimization={release=false}\n");
+    assert(partial.valid() && !n::native_interprocedural_optimization(partial.value->targets.front(), "debug") &&
+        n::native_interprocedural_optimization(partial.value->targets.front(), "release") == false);
+    for (const auto &[declaration, code, field] : {
+        std::tuple{"{}", n::ParseErrorCode::invalid_value, "targets[0].interprocedural-optimization"},
+        std::tuple{"{debug=1}", n::ParseErrorCode::wrong_type, "targets[0].interprocedural-optimization.debug"},
+        std::tuple{"{Release=true}", n::ParseErrorCode::unknown_field, "targets[0].interprocedural-optimization.Release"}})
+    {
+      const auto rejected = n::parse_native_manifest_text(prefix + "interprocedural-optimization=" + declaration + "\n");
+      assert(!rejected.valid() && rejected.issues.front().code == code && rejected.issues.front().fieldPath == field);
+    }
+    auto ambiguous = *profiles.value; ambiguous.targets.front().interproceduralOptimization = true;
+    assert(!n::validate_native_project(ambiguous).valid());
+    auto legacyProfiles = *profiles.value; legacyProfiles.format = 1;
+    assert(!n::validate_native_project(legacyProfiles).valid());
     auto interfaceIpo = *ipo.value;
     interfaceIpo.targets.front().kind = n::TargetKind::interface_library;
     interfaceIpo.targets.front().sources.clear();

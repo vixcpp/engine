@@ -281,8 +281,22 @@ namespace vix::engine::native
       }
       if (const auto *ipo = table.get("interprocedural-optimization"))
       {
-        if (!ipo->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".interprocedural-optimization", "expected a boolean", ipo);
-        target.interproceduralOptimization = *ipo->value<bool>();
+        const auto field = path + ".interprocedural-optimization";
+        if (ipo->is_boolean()) target.interproceduralOptimization = *ipo->value<bool>();
+        else if (ipo->is_table())
+        {
+          const auto &profiles = as_table(*ipo, field);
+          strict_keys(profiles, {"debug", "release"}, field);
+          if (profiles.empty()) fail(ParseErrorCode::invalid_value, field, "expected at least one debug/release selection", ipo);
+          for (const auto &[name, destination] : {std::pair{"debug", &target.interproceduralOptimizationProfiles.debug},
+              std::pair{"release", &target.interproceduralOptimizationProfiles.release}})
+            if (const auto *value = profiles.get(name))
+            {
+              if (!value->is_boolean()) fail(ParseErrorCode::wrong_type, field + "." + name, "expected a boolean", value);
+              *destination = *value->value<bool>();
+            }
+        }
+        else fail(ParseErrorCode::wrong_type, field, "expected a boolean or debug/release boolean table", ipo);
       }
       target.configuredHeaders = table_array<NativeConfiguredHeader>(table, "configured-headers", path, false,
           [&](const Table &item, const std::string &field) {

@@ -1241,6 +1241,7 @@ namespace vix::engine::native
     const auto planTarget = [&](const std::string &name)
     {
       const NativeTarget &target = *targets.at(name);
+      const auto ipo = native_interprocedural_optimization(target, profile);
       const bool exposed = exposedTargets.contains(name);
       if (!produceFinal && !exposed)
       {
@@ -1498,7 +1499,7 @@ namespace vix::engine::native
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
             .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
-            .interproceduralOptimization = target.interproceduralOptimization,
+            .interproceduralOptimization = ipo,
             .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories});
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
@@ -1507,7 +1508,7 @@ namespace vix::engine::native
         if (includeIdentity.empty())
         { plan.issues.push_back("cannot observe generated source include namespace within its resource limits"); return false; }
         std::string ltoIdentity;
-        if (target.interproceduralOptimization.value_or(false) && stage != NativeArtifactKind::preprocessed)
+        if (ipo.value_or(false) && stage != NativeArtifactKind::preprocessed)
         {
           const auto &tools = observeLto(language, false, {});
           if (!plan.issues.empty()) return false;
@@ -1746,7 +1747,7 @@ namespace vix::engine::native
       std::vector<std::string> linkLibraries;
       std::vector<std::string> sdkLinkOptions;
       bool cxxLinkRequired = cxxObjects[name];
-      bool ltoLinkRequired = target.interproceduralOptimization.value_or(false);
+      bool ltoLinkRequired = ipo.value_or(false);
       bool managedRuntimeNeeded = false;
       std::set<std::string> managedRuntimeDirectories;
       std::set<std::string> dependencyTasks(targetDeps.begin(),
@@ -1815,7 +1816,7 @@ namespace vix::engine::native
           const auto &dependency = *frame.target;
           if (dependency.kind != TargetKind::interface_library)
             cxxLinkRequired = cxxLinkRequired || cxxObjects.at(dependency.name);
-          if (dependency.kind == TargetKind::static_library && dependency.interproceduralOptimization.value_or(false))
+          if (dependency.kind == TargetKind::static_library && native_interprocedural_optimization(dependency, profile).value_or(false))
             ltoLinkRequired = true;
           if (frame.finish)
           {
@@ -1910,9 +1911,9 @@ namespace vix::engine::native
           else if (option == "-fuse-linker-plugin") explicitPlugin = true;
           else if (option == "-fno-use-linker-plugin") explicitPlugin = false;
         }
-        if ((ltoLinkRequired && ((target.interproceduralOptimization && !*target.interproceduralOptimization) ||
+        if ((ltoLinkRequired && ((ipo && !*ipo) ||
                 (explicitLinkLto && !*explicitLinkLto) || (explicitPlugin && !*explicitPlugin))) ||
-            (target.interproceduralOptimization && !*target.interproceduralOptimization && explicitLinkLto.value_or(false)))
+            (ipo && !*ipo && explicitLinkLto.value_or(false)))
         { plan.issues.push_back("interprocedural optimization link requirements contradict an explicit disable: " + name); return false; }
         ltoLinkRequired = ltoLinkRequired || explicitLinkLto.value_or(false);
         if (ltoLinkRequired)
@@ -1929,7 +1930,7 @@ namespace vix::engine::native
         const auto selectedArchiver = resolve_native_executable(!ar.empty() ? fs::path{ar} : fs::path{"ar"}, plan.projectRoot, environment);
         if (!selectedArchiver)
         { plan.issues.push_back("native archiver was not found"); return false; }
-        if (target.interproceduralOptimization.value_or(false))
+        if (ipo.value_or(false))
         {
           if (!ltoFingerprints) ltoFingerprints.emplace();
           const auto input = detail::observe_native_tool_file(*selectedArchiver, *ltoFingerprints);
@@ -1951,7 +1952,7 @@ namespace vix::engine::native
         linkArgv.insert(linkArgv.end(), compilationPolicy.linkOptions.begin(),
                         compilationPolicy.linkOptions.end());
         if (ltoLinkRequired) linkArgv.push_back("-flto");
-        else if (target.interproceduralOptimization) linkArgv.push_back("-fno-lto");
+        else if (ipo) linkArgv.push_back("-fno-lto");
         if (nativeSharedInputs)
         {
           // Match the final $ORIGIN directory for warm native dependencies.

@@ -257,6 +257,14 @@ namespace vix::engine::native
     std::vector<NativeArchitecture> architectures;
   };
 
+  // Explicit finite profile selection; absence retains the toolchain default.
+  struct NativeProfileBoolean
+  {
+    std::optional<bool> debug;
+    std::optional<bool> release;
+    [[nodiscard]] bool empty() const noexcept { return !debug && !release; }
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -302,7 +310,18 @@ namespace vix::engine::native
     std::vector<std::string> generatorUses{};
     bool hostTool{false};
     NativeBuildRole artifactRole{NativeBuildRole::target}; // Imported binary role, never inferred from a filename.
+    NativeProfileBoolean interproceduralOptimizationProfiles{};
   };
+
+  [[nodiscard]] inline std::optional<bool> native_interprocedural_optimization(
+      const NativeTarget &target, std::string_view profile) noexcept
+  {
+    if (profile == "debug" && target.interproceduralOptimizationProfiles.debug)
+      return target.interproceduralOptimizationProfiles.debug;
+    if (profile == "release" && target.interproceduralOptimizationProfiles.release)
+      return target.interproceduralOptimizationProfiles.release;
+    return target.interproceduralOptimization;
+  }
 
   struct TestRegistration
   {

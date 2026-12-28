@@ -835,6 +835,20 @@ requests non-LTO compilation; omission retains the existing compiler defaults.
 Interface and imported targets cannot declare it. IPO does not change the
 selected profile, language standard, sanitizer or warning policy.
 
+A finite profile table can select different policies without changing the
+existing boolean form:
+
+```toml
+interprocedural-optimization = { debug = false, release = true }
+```
+
+Only `debug` and `release` are accepted, with at least one boolean entry. A
+missing profile retains the compiler default; explicit `false` remains an
+opt-out. Selection uses the target or host build's own profile before planning,
+including transitive static-library link requirements. Debug and Release keep
+independent contexts. Programmatic models cannot combine the common boolean
+with a profile table. This is declarative profile selection, not TOML execution.
+
 The current Linux GCC/Clang backend passes `-flto` during opted-in compilation
 and the links that consume its static archives, including transitive archive
 operands. It does not pass compiler flags to the archiver. Select a compatible
