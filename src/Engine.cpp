@@ -254,7 +254,8 @@ namespace vix::engine
               out.output += "task executor returned a nonterminal state";
             }
             if ((out.state == BuildTaskState::Done && out.exitCode != requested.expectedExitCode) ||
-                (out.state == BuildTaskState::Skipped && out.exitCode != 0) ||
+                (out.state == BuildTaskState::Skipped &&
+                 (out.exitCode != 0 || requested.expectedExitCode != 0)) ||
                 ((out.state == BuildTaskState::Done || out.state == BuildTaskState::Skipped) &&
                  (out.terminatingSignal != 0 || out.timedOut || out.interrupted)))
               out.state = BuildTaskState::Failed;

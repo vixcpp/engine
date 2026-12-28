@@ -105,6 +105,13 @@ int main(int argc, char **argv)
   const auto custom = Engine{}.execute(options);
   require(custom.success() && custom.taskResults.front().exitCode == 17, "custom result normalization lost expected status");
   options.taskExecutor = [](BuildTask &task) {
+    BuildTaskResult result; result.taskId = task.id; result.state = BuildTaskState::Skipped; return result;
+  };
+  require(!Engine{}.execute(options).success(), "a cache skip satisfied an unobserved nonzero exit expectation");
+  options.tasks.front().expectedExitCode = 0;
+  require(Engine{}.execute(options).success(), "normal successful cache skips were rejected");
+  options.tasks.front().expectedExitCode = 17;
+  options.taskExecutor = [](BuildTask &task) {
     BuildTaskResult result; result.taskId = task.id; result.state = BuildTaskState::Failed;
     result.exitCode = 1; result.started = true; result.timedOut = true; return result;
   };
