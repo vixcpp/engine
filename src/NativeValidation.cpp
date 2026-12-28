@@ -2,6 +2,7 @@
 #include "NativeCompileRequirements.hpp"
 #include "ConfiguredHeaderTemplate.hpp"
 #include "NativeSourceSelectionInternal.hpp"
+#include "NativeFeatureNames.hpp"
 #include <vix/engine/NativeFeatures.hpp>
 #include <set>
 #include <map>
@@ -226,6 +227,16 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_workspace_member, "workspace.members", "workspace member names must be unique nonempty ASCII identifiers using letters, digits, '_' or '-'");
       if (normalize_project_relative_path(member.path).empty())
         add(result, ProjectValidationCode::invalid_workspace_member, member.name, "workspace member path must remain within the workspace root and name a subdirectory");
+      if (member.features)
+      {
+        const auto field = "workspace.members." + member.name + ".features";
+        if (member.features->size() > 256)
+        { add(result, ProjectValidationCode::invalid_feature, field, "a member feature selection supports at most 256 names"); continue; }
+        std::set<std::string> selected;
+        for (const auto &name : *member.features)
+          if (!detail::valid_feature_name(name) || !selected.insert(name).second)
+            add(result, ProjectValidationCode::invalid_feature, field, "member feature names must be unique ASCII identifiers of 1 to 128 bytes");
+      }
     }
     return result;
   }

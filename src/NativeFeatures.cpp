@@ -1,4 +1,5 @@
 #include <vix/engine/NativeFeatures.hpp>
+#include "NativeFeatureNames.hpp"
 #include <algorithm>
 #include <map>
 #include <set>
@@ -8,14 +9,6 @@ namespace vix::engine::native
   namespace
   {
     constexpr std::size_t featureLimit = 256;
-    bool identifier(std::string_view name) noexcept
-    {
-      return !name.empty() && name.size() <= 128 &&
-          std::all_of(name.begin(), name.end(), [](char ch) {
-            return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
-          });
-    }
     bool selected(const std::vector<std::string> &required, const std::set<std::string> &enabled)
     { return std::all_of(required.begin(), required.end(), [&](const auto &name) { return enabled.contains(name); }); }
   }
@@ -40,7 +33,7 @@ namespace vix::engine::native
     { issue("features", "a project supports at most 256 features"); return result; }
     std::map<std::string, const NativeFeature *> features;
     for (const auto &feature : project.features)
-      if (!identifier(feature.name) || !features.emplace(feature.name, &feature).second)
+      if (!detail::valid_feature_name(feature.name) || !features.emplace(feature.name, &feature).second)
         issue("features.name", "feature names must be unique ASCII identifiers of 1 to 128 bytes");
     if (!result.valid()) return result;
     const auto references = [&](const std::vector<std::string> &names, const std::string &field) {
@@ -49,7 +42,7 @@ namespace vix::engine::native
       std::set<std::string> seen;
       for (const auto &name : names)
       {
-        if (!identifier(name))
+        if (!detail::valid_feature_name(name))
         { issue(field, "feature references must be ASCII identifiers of 1 to 128 bytes"); continue; }
         if (!features.contains(name)) issue(field, "unknown native feature: " + name);
         if (!seen.insert(name).second) issue(field, "duplicate native feature reference: " + name);

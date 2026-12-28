@@ -366,6 +366,27 @@ features do not prune unconditional package declarations or change resolution.
 The current frontend selection is the manifest's `project.features`, without
 an additional command-line or environment override.
 
+A workspace can explicitly select a member's features without editing its
+manifest:
+
+```toml
+[[workspace.members]]
+name = "core"
+path = "modules/core"
+features = ["tls"]
+```
+
+Omitting `features` preserves the member's declared `project.features`.
+`features = []` explicitly selects none. A provided list replaces the member's
+selection, then its own `requires` closure and conflicts apply. Names belong to
+the member's catalog, independently of the root's feature names. An override
+requires that member's manifest format 2; legacy members remain supported when
+no override is supplied. Member selections use the same identifier, duplicate,
+and 256-name limits. Unknown or conflicting selections identify the root member
+configuration that supplied them. Original member manifests remain unchanged,
+and a separate invocation rooted at the member uses its own declared selection.
+Both root/member document identities remain bound through native publication.
+
 Conditional local workspace edges use the same feature selection of their
 owning project:
 

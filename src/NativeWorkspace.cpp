@@ -159,6 +159,10 @@ namespace vix::engine::native
     NativeWorkspace workspace;
     workspace.projects = std::move(*documents.value);
     const auto &rootProject = workspace.projects.front();
+    // Own these selections: configuring the root can replace its member vector.
+    std::map<std::string, std::vector<std::string>> memberFeatures;
+    for (const auto &member : rootProject.project.members)
+      if (member.features) memberFeatures.emplace(member.name, *member.features);
     std::size_t targets = 0, edges = 0;
     std::set<std::string> members;
     for (auto &project : workspace.projects)
@@ -173,11 +177,24 @@ namespace vix::engine::native
       if (project.project.targets.size() > targetLimit - targets)
       { fail(result, "targets", "workspace exceeds the 100000-target loading budget", project.root / "vix.toml"); return result; }
       targets += project.project.targets.size();
+      const auto featureOverride = memberFeatures.find(project.member);
+      if (featureOverride != memberFeatures.end())
+      {
+        if (project.project.format != 2)
+        { fail(result, "workspace.members." + project.member + ".features", "member feature overrides require that member's native manifest format 2", rootProject.root / "vix.toml"); return result; }
+        project.project.enabledFeatures = featureOverride->second;
+      }
       if (has_native_feature_configuration(project.project))
       {
         auto configured = configure_native_features(project.project);
         if (!configured.valid())
-        { fail(result, configured.validation.issues.front().subject, configured.validation.issues.front().message, project.root / "vix.toml"); return result; }
+        {
+          const auto &constraint = configured.validation.issues.front();
+          if (featureOverride != memberFeatures.end())
+            fail(result, "workspace.members." + project.member + ".features", "member " + project.member + " (" + constraint.subject + "): " + constraint.message, rootProject.root / "vix.toml");
+          else fail(result, constraint.subject, constraint.message, project.root / "vix.toml");
+          return result;
+        }
         project.project = std::move(*configured.project);
       }
       const auto paths = validate_native_build_paths(project.project, project.root);

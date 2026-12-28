@@ -176,6 +176,8 @@ namespace vix::engine::native
   {
     std::string name;
     std::string path;
+    // Absent preserves the member's selection; an empty list disables its named features.
+    std::optional<std::vector<std::string>> features{};
   };
 
   struct NativeConfiguredHeader

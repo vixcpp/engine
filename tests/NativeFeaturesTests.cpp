@@ -1,6 +1,8 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
+#include <vix/engine/NativeWorkspace.hpp>
+#include <vix/engine/ContentHash.hpp>
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/Process.hpp>
 #include <algorithm>
@@ -96,6 +98,16 @@ target="unavailable"
     const auto localUnknown = n::configure_native_features(local);
     require(!localUnknown.valid() && localUnknown.validation.issues.front().subject.find("local-uses") != std::string::npos,
         "unknown local-use feature lost its constraint context");
+    auto memberOptions = raw;
+    memberOptions.members = {{"member", "member", std::vector<std::string>{"child-only"}}};
+    require(n::validate_native_project(memberOptions).valid(), "member selection was resolved against the root feature catalog");
+    memberOptions.members.front().features = std::vector<std::string>{"child-only", "child-only"};
+    require(!n::validate_native_workspace_members(memberOptions).valid(), "duplicate member feature selection accepted");
+    const auto memberType = n::parse_native_manifest_text("format=2\n[project]\nname=\"typed\"\n"
+        "[[workspace.members]]\nname=\"member\"\npath=\"member\"\nfeatures=true\n", "workspace.toml");
+    require(!memberType.valid() && memberType.issues.front().code == n::ParseErrorCode::wrong_type &&
+        memberType.issues.front().fieldPath == "workspace.members[0].features" && memberType.issues.front().location,
+        "member feature type error lost its field or position");
     auto invalid = raw; invalid.enabledFeatures.push_back("tiny");
     const auto conflict = n::configure_native_features(invalid);
     require(!conflict.valid() && conflict.validation.issues.front().message.find("conflict") != std::string::npos, "feature conflict ignored");
@@ -197,6 +209,96 @@ target="unavailable"
       ++step;
     }
   }
+  void member_overrides(const fs::path &root)
+  {
+    const auto member = root / "member";
+    write(member / "vix.toml", R"(format=2
+[project]
+name="member-options"
+features=["slow"]
+[[features]]
+name="slow"
+[[features]]
+name="fast"
+conflicts=["slow"]
+[[targets]]
+name="slow-config"
+kind="interface"
+requires-features=["slow"]
+definitions={interface=["VALUE=42"]}
+[[targets]]
+name="fast-config"
+kind="interface"
+requires-features=["fast"]
+definitions={interface=["VALUE=41"]}
+[[targets]]
+name="config"
+kind="interface"
+[[targets.feature-uses]]
+target="slow-config"
+visibility="interface"
+requires-features=["slow"]
+[[targets.feature-uses]]
+target="fast-config"
+visibility="interface"
+requires-features=["fast"]
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.cpp"]
+uses={private=["config"]}
+)");
+    write(member / "main.cpp", "#include <cstdio>\n#ifndef VALUE\n#define VALUE 0\n#endif\nint main(){std::printf(\"%d\\n\",VALUE);}\n");
+    const auto identity = sha256_file(member / "vix.toml"); require(identity.has_value(), "cannot identify member manifest");
+    const auto selection = [&](std::string_view field) {
+      write(root / "vix.toml", "format=2\n[project]\nname=\"workspace-options\"\nfeatures=[\"root-only\"]\n"
+          "[[features]]\nname=\"root-only\"\n[[workspace.members]]\nname=\"member\"\npath=\"member\"\n" + std::string{field});
+    };
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    unsigned step = 0;
+    for (const auto &[field, expected] : {std::pair{"", "42\n"}, std::pair{"features=[\"fast\"]\n", "41\n"},
+        std::pair{"features=[]\n", "0\n"}, std::pair{"features=[\"fast\"]\n", "41\n"}})
+    {
+      selection(field);
+      const auto built = Engine{}.build(request); check(built);
+      const auto artifact = std::find_if(built.plan.artifacts.begin(), built.plan.artifacts.end(), [](const auto &item) { return item.target == "member::app"; });
+      require(artifact != built.plan.artifacts.end(), "member executable missing");
+      process::Command command; command.argv = {artifact->path.string()};
+      const auto observed = process::execute(command);
+      require(observed.success() && observed.output == expected, "workspace did not replace the member's default feature selection");
+      if (step == 3)
+        require(std::none_of(built.plan.tasks.begin(), built.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }),
+            "member feature transition did not restore its cached object");
+      const auto warm = Engine{}.build(request); check(warm); require(warm.plan.tasks.empty(), "unchanged member selection started work");
+      require(sha256_file(member / "vix.toml") == identity, "workspace modified member source configuration");
+      ++step;
+    }
+    selection("features=[\"missing\"]\n");
+    const auto unknown = n::load_native_workspace(root);
+    require(!unknown.valid() && unknown.issues.front().fieldPath == "workspace.members.member.features" &&
+        unknown.issues.front().location && unknown.issues.front().location->source == (root / "vix.toml").generic_string() &&
+        unknown.issues.front().message.find("unknown native feature") != std::string::npos,
+        "member override error was attributed to the wrong source or field");
+    selection("features=[\"fast\",\"slow\"]\n");
+    const auto conflict = n::load_native_workspace(root);
+    require(!conflict.valid() && conflict.issues.front().message.find("conflict") != std::string::npos, "conflicting member selection accepted");
+    request.projectRoot = member;
+    const auto standalone = Engine{}.build(request); check(standalone);
+    process::Command command; command.argv = {standalone.plan.artifacts.front().path.string()};
+    const auto independentlyRun = process::execute(command);
+    require(independentlyRun.success() && independentlyRun.output == "42\n", "workspace override leaked into an independent member invocation");
+    require(sha256_file(member / "vix.toml") == identity, "standalone member source changed");
+    write(member / "vix.toml", "format=1\n[project]\nname=\"legacy\"\n[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n");
+    selection("features=[]\n");
+    const auto unsupported = n::load_native_workspace(root);
+    require(!unsupported.valid() && unsupported.issues.front().fieldPath == "workspace.members.member.features" &&
+        unsupported.issues.front().message.find("format 2") != std::string::npos, "member format requirement was silently ignored");
+    selection(""); request.projectRoot = root;
+    const auto legacy = Engine{}.build(request); check(legacy);
+    command.argv = {legacy.plan.artifacts.front().path.string()};
+    const auto legacyRun = process::execute(command);
+    require(legacyRun.success() && legacyRun.output == "0\n", "legacy member inherited a stale feature selection");
+  }
   void live(const fs::path &root)
   {
     write(root / "main.cpp", "#ifdef HAS_EXTRA\nint optional_value();int main(){return optional_value();}\n#else\nint main(){return 0;}\n#endif\n");
@@ -237,6 +339,6 @@ int main()
 {
   model();
 #ifdef VIX_ENGINE_TEST_COMPILER
-  Root root; live(root.path); conditional_local_edges(root.path / "conditional-local");
+  Root root; live(root.path); conditional_local_edges(root.path / "conditional-local"); member_overrides(root.path / "member-options");
 #endif
 }
