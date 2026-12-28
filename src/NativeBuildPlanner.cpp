@@ -348,6 +348,27 @@ namespace vix::engine::native
              std::string{outputIdentity} + "\n";
     }
 
+    void retire_temporary_directory(const NativeBuildPlan::Publication &publication)
+    {
+      std::error_code ignored;
+      // Remove only an empty operation-owned object directory. Never traverse
+      // or recursively delete an unrelated path, even after a failed build.
+      const auto directory = publication.temporaryPath.parent_path();
+      if (publication.compileObject && directory.parent_path() == publication.finalPath.parent_path() &&
+          publication.temporaryPath.filename() == publication.finalPath.filename() &&
+          directory.filename().string().starts_with(".vix-tmp-"))
+        fs::remove(directory, ignored);
+    }
+
+    void discard_temporary_output(const NativeBuildPlan::Publication &publication)
+    {
+      std::error_code ignored;
+      fs::remove(publication.temporaryPath, ignored);
+      if (!publication.temporaryDependencyFile.empty())
+        fs::remove(publication.temporaryDependencyFile, ignored);
+      retire_temporary_directory(publication);
+    }
+
     bool publish_file(const fs::path &temporary, const fs::path &destination)
     {
       std::error_code ec;
@@ -612,6 +633,7 @@ namespace vix::engine::native
         vix::engine::resolve_gnu_compilation_policy(profile, diagnostics);
     std::map<std::string, fs::path> artifacts;
     std::map<std::string, fs::path> executionArtifacts;
+    std::map<std::string, std::string> stablePublicationPaths;
     std::map<std::string, bool> dirtyTargets;
     std::map<std::string, bool> cxxObjects;
     std::map<std::string, std::vector<std::string>> compileTaskIds;
@@ -902,8 +924,13 @@ namespace vix::engine::native
           dependencySnapshots.push_back(
               {dependency, contentHash, modifiedAfter});
         }
+        // Archive tools retain the basename of each input. Isolate operation
+        // outputs in a directory while keeping the stable object basename.
         const fs::path temporaryObject =
-            object.string() + ".vix-tmp-" + operation;
+            object.parent_path() / (".vix-tmp-" + operation) / object.filename();
+        fs::create_directories(temporaryObject.parent_path(), ec);
+        if (ec)
+        { plan.issues.push_back("cannot create temporary native object directory: " + ec.message()); return false; }
         const fs::path temporaryDepfile =
             depfile.string() + ".vix-tmp-" + operation;
         for (std::size_t arg = 0; arg + 1 < argv.size(); ++arg)
@@ -948,6 +975,7 @@ namespace vix::engine::native
         publication.compileObject = true;
         plan.publications.push_back(std::move(publication));
         compileTaskIds[name].push_back(taskId);
+        stablePublicationPaths.emplace(temporaryObject.string(), object.string());
         objects.push_back(temporaryObject);
       }
 
@@ -1095,9 +1123,8 @@ namespace vix::engine::native
       auto signatureParts = linkArgv;
       for (auto &argument : signatureParts)
       {
-        const auto temporary = argument.find(".vix-tmp-");
-        if (temporary != std::string::npos)
-          argument.erase(temporary);
+        if (const auto stable = stablePublicationPaths.find(argument); stable != stablePublicationPaths.end())
+          argument = stable->second;
       }
       signatureParts.push_back(buildFingerprint);
       const std::string signature = command_hash(signatureParts);
@@ -1187,6 +1214,7 @@ namespace vix::engine::native
         publication.commandHash = signature;
         publication.linkInputs = std::move(plannedInputs);
         plan.publications.push_back(std::move(publication));
+        stablePublicationPaths.emplace(temporaryOutput.string(), targetOutput.string());
         executionArtifacts[name] = temporaryOutput;
       }
       else
@@ -1205,12 +1233,7 @@ namespace vix::engine::native
     if (!plan.issues.empty())
     {
       for (const auto &publication : plan.publications)
-      {
-        std::error_code ignored;
-        fs::remove(publication.temporaryPath, ignored);
-        if (!publication.temporaryDependencyFile.empty())
-          fs::remove(publication.temporaryDependencyFile, ignored);
-      }
+        discard_temporary_output(publication);
     }
     return plan;
   }
@@ -1330,12 +1353,7 @@ namespace vix::engine::native
     const auto discard_unpublished = [&]
     {
       for (const auto &publication : plan.publications)
-      {
-        std::error_code ignored;
-        fs::remove(publication.temporaryPath, ignored);
-        if (!publication.temporaryDependencyFile.empty())
-          fs::remove(publication.temporaryDependencyFile, ignored);
-      }
+        discard_temporary_output(publication);
     };
     if (result.status != vix::engine::ExecutionStatus::Succeeded)
     {
@@ -1604,6 +1622,8 @@ namespace vix::engine::native
         }
       }
     }
+    for (const auto &publication : plan.publications)
+      retire_temporary_directory(publication);
     return true;
   }
 } // namespace vix::engine::native

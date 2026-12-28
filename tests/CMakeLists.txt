@@ -28,6 +28,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_link_libraries(vix_engine_native_build_api_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_build_api_tests COMMAND vix_engine_native_build_api_tests)
+  add_executable(vix_engine_native_archive_publication_tests NativeArchivePublicationTests.cpp)
+  target_compile_definitions(vix_engine_native_archive_publication_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_link_libraries(vix_engine_native_archive_publication_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_archive_publication_tests COMMAND vix_engine_native_archive_publication_tests)
   add_executable(vix_engine_native_usage_propagation_tests NativeUsagePropagationTests.cpp)
   target_compile_definitions(vix_engine_native_usage_propagation_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
