@@ -58,6 +58,27 @@ sources=["source.data"]
     const auto rejected = n::parse_native_manifest_text(text);
     assert(!rejected.valid() && rejected.issues[0].code == code && rejected.issues[0].fieldPath == field);
   }
+  constexpr auto importedManifest = R"(format=2
+[project]
+name="imported"
+[[targets]]
+name="vendor"
+kind="static"
+artifact="vendor/libvendor.a"
+language="c"
+)";
+  const auto imported = n::parse_native_manifest_text(importedManifest);
+  assert(imported.valid() && imported.value->targets.front().sources.empty());
+  assert(imported.value->targets.front().artifact == "vendor/libvendor.a");
+  for (const auto &[from, to, field, code] : {
+      std::tuple{"format=2", "format=1", "targets[0].artifact", n::ParseErrorCode::unknown_field},
+      std::tuple{"artifact=\"vendor/libvendor.a\"", "artifact=17", "targets[0].artifact", n::ParseErrorCode::wrong_type}})
+  {
+    auto text = std::string{importedManifest};
+    text.replace(text.find(from), std::string_view{from}.size(), to);
+    const auto rejected = n::parse_native_manifest_text(text);
+    assert(!rejected.valid() && rejected.issues.front().code == code && rejected.issues.front().fieldPath == field);
+  }
   auto analyze = [] { for (unsigned i = 0; i != 100; ++i) assert(n::parse_native_manifest_text(manifest).valid()); };
   std::thread first(analyze), second(analyze);
   first.join(); second.join();

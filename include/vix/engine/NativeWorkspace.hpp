@@ -4,6 +4,7 @@
 #include <vix/engine/NativeManifest.hpp>
 #include <map>
 #include <set>
+#include <vector>
 namespace vix::engine::native
 {
   struct NativeWorkspaceProject
@@ -37,6 +38,18 @@ namespace vix::engine::native
   };
   using NativeWorkspaceLoadResult = NativeSourceLoadResult<NativeWorkspace>;
   using NativeProjectReadResult = NativeSourceLoadResult<NativeWorkspaceProject>;
+  using NativeProjectDocumentsReadResult = NativeSourceLoadResult<std::vector<NativeWorkspaceProject>>;
+
+  // Reads bounded root/member declarations without resolving target edges,
+  // acquiring packages or requiring compilation inputs to exist. This is
+  // metadata for consumers such as input watchers, not a validated build graph.
+  // A missing/invalid member can retain already read declarations in value,
+  // with issues and valid()==false. They may describe inputs to watch for repair;
+  // they must never be executed as a successfully resolved workspace.
+  [[nodiscard]] NativeProjectDocumentsReadResult read_native_project_documents(
+      const std::filesystem::path &root,
+      const process::ObservationOptions *observation = nullptr);
+
 
   [[nodiscard]] std::string workspace_qualified_name(std::string_view member, std::string_view name);
 

@@ -135,6 +135,9 @@ namespace vix::engine::native
     std::optional<NativeLanguage> language{};
     std::optional<CStandard> cStandard{};
     std::vector<LocalTargetUse> localUses{};
+    // Format 2: a prebuilt static/shared library, relative to its source root.
+    // language declares the linker-driver requirement; C++ is the safe default.
+    std::optional<std::string> artifact{};
   };
 
   struct TestRegistration

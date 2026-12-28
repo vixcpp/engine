@@ -1,6 +1,7 @@
 #include <vix/engine/NativeValidation.hpp>
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -104,6 +105,9 @@ namespace vix::engine::native
           if (normalized.empty()) add(result, ProjectValidationCode::invalid_path, target.name, "source must be a normalized project-relative path that stays within the project root");
           else if (!sources.insert(normalized).second) add(result, ProjectValidationCode::duplicate_source, target.name, "duplicate normalized source path: " + normalized);
         }
+        if (target.artifact && normalize_project_relative_path(*target.artifact).empty())
+          add(result, ProjectValidationCode::invalid_path, target.name + ".artifact",
+              "imported artifact must be a project-relative path that remains inside the project root");
         for (const auto &includes : target.includes)
           for (const auto &path : includes.paths)
             if (normalize_project_relative_path(path).empty())
@@ -167,6 +171,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_requirement: return "invalid_requirement";
     case ProjectValidationCode::invalid_workspace_member: return "invalid_workspace_member";
     case ProjectValidationCode::invalid_local_use: return "invalid_local_use";
+    case ProjectValidationCode::invalid_imported_target: return "invalid_imported_target";
     }
     return "unknown_constraint";
   }
@@ -177,14 +182,9 @@ namespace vix::engine::native
     if (kind == TargetKind::interface_library) return visibility == UsageVisibility::interface_;
     return true;
   }
-  ProjectValidationResult validate_native_project(const NativeProject &project)
+  ProjectValidationResult validate_native_workspace_members(const NativeProject &project)
   {
     ProjectValidationResult result;
-    if (project.format != 1 && project.format != 2)
-      add(result, ProjectValidationCode::unsupported_format, "format", "native project format must be 1 or 2");
-    if (project.cStandard && (project.format < 2 || !valid_c_standard(*project.cStandard)))
-      add(result, ProjectValidationCode::invalid_c_standard, "project.c-standard", "C standard requires format 2 and c99, c11, or c17");
-    if (project.name.empty()) add(result, ProjectValidationCode::invalid_project_name, "project.name", "project name must be nonempty");
     if (!project.members.empty() && project.format != 2)
       add(result, ProjectValidationCode::invalid_workspace_member, "workspace", "workspace declarations require format 2");
     std::unordered_set<std::string> memberNames;
@@ -196,6 +196,20 @@ namespace vix::engine::native
       if (normalize_project_relative_path(member.path).empty())
         add(result, ProjectValidationCode::invalid_workspace_member, member.name, "workspace member path must remain within the workspace root and name a subdirectory");
     }
+    return result;
+  }
+
+  ProjectValidationResult validate_native_project(const NativeProject &project)
+  {
+    ProjectValidationResult result;
+    if (project.format != 1 && project.format != 2)
+      add(result, ProjectValidationCode::unsupported_format, "format", "native project format must be 1 or 2");
+    if (project.cStandard && (project.format < 2 || !valid_c_standard(*project.cStandard)))
+      add(result, ProjectValidationCode::invalid_c_standard, "project.c-standard", "C standard requires format 2 and c99, c11, or c17");
+    if (project.name.empty()) add(result, ProjectValidationCode::invalid_project_name, "project.name", "project name must be nonempty");
+    auto members = validate_native_workspace_members(project);
+    result.issues.insert(result.issues.end(), std::make_move_iterator(members.issues.begin()),
+        std::make_move_iterator(members.issues.end()));
     if (project.cxxStandard && !valid_standard(*project.cxxStandard))
       add(result, ProjectValidationCode::invalid_cxx_standard, "project.cxx-standard", "project C++ standard must be c++20 or c++23");
     std::unordered_map<std::string, const NativeTarget *> targets;
@@ -214,8 +228,26 @@ namespace vix::engine::native
       if (target.name.empty()) add(result, ProjectValidationCode::invalid_target_name, "target", "target name must be nonempty");
       if (!targets.emplace(target.name, &target).second)
         add(result, ProjectValidationCode::duplicate_target, target.name, "target names must be unique");
-      if (is_compiled(target.kind) && target.sources.empty())
+      if (is_compiled(target.kind) && target.sources.empty() && !target.artifact)
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "compiled targets require at least one source");
+      if (target.artifact)
+      {
+        if (project.format != 2 || (target.kind != TargetKind::static_library && target.kind != TargetKind::shared_library) ||
+            !target.sources.empty() || target.cStandard || target.cxxStandard)
+          add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
+              "imported artifacts require format 2, a static/shared library kind, no sources and no compilation standard");
+        if (target.kind == TargetKind::shared_library)
+          add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
+              "imported shared libraries require a qualified runtime-closure policy");
+        for (const auto &group : target.includes)
+          if (group.visibility == UsageVisibility::private_)
+            add(result, ProjectValidationCode::invalid_imported_target, target.name + ".includes",
+                "imported targets have no private compilation; expose headers as public/interface requirements");
+        for (const auto &group : target.definitions)
+          if (group.visibility == UsageVisibility::private_)
+            add(result, ProjectValidationCode::invalid_imported_target, target.name + ".definitions",
+                "imported targets have no private compilation; expose definitions as public/interface requirements");
+      }
       if (target.kind == TargetKind::interface_library && !target.sources.empty())
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "interface targets cannot declare compiled sources");
       for (const auto &group : target.includes)
@@ -315,7 +347,7 @@ namespace vix::engine::native
       add(result, ProjectValidationCode::invalid_path, projectRoot.string(), "project root cannot be canonicalized");
       return result;
     }
-    auto check = [&](const std::string &raw, bool file, const std::string &subject)
+    auto check = [&](const std::string &raw, bool file, const std::string &subject, std::string_view role = "source")
     {
       const auto normalized = normalize_project_relative_path(raw);
       if (normalized.empty())
@@ -339,7 +371,7 @@ namespace vix::engine::native
       if (file && requireExistingSources && !std::filesystem::is_regular_file(full, ec))
       {
         ec.clear();
-        add(result, ProjectValidationCode::invalid_path, subject, "source file does not exist");
+        add(result, ProjectValidationCode::invalid_path, subject, std::string{role} + " file does not exist");
       }
       else if (!file && std::filesystem::exists(full, ec) && !std::filesystem::is_directory(full, ec))
         add(result, ProjectValidationCode::invalid_path, subject, "include path exists but is not a directory");
@@ -348,6 +380,7 @@ namespace vix::engine::native
     for (const auto &target : project.targets)
     {
       for (const auto &source : target.sources) check(source, true, target.name);
+      if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact");
       for (const auto &group : target.includes)
         for (const auto &include : group.paths) check(include, false, target.name);
     }

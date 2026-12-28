@@ -52,38 +52,43 @@ namespace vix::engine::watch
       return true;
     }
 
+    static bool ignored_name(const fs::path &path)
+    {
+      const auto name = path.filename().string();
+      return name == ".git" || name == ".hg" || name == ".svn" ||
+          name == ".vix" || name == "node_modules" || name == ".cache" ||
+          name == ".idea" || name == ".vscode" || name == ".vix-build-state" ||
+          name == ".vix-build-graph" || name == ".vix-config.sig" ||
+          name == "compile_commands.json" || name == "build.ninja" ||
+          name == "CMakeCache.txt" || name == "CMakeFiles" ||
+          name == "configure.log" || name == "build.log";
+    }
+
     static bool ignored_path(const Options &options, const fs::path &path)
     {
       const fs::path p = normalized(path);
-
-      for (const fs::path &root : options.ignoredRoots)
+      const auto explicitly_included = [&](const fs::path &scope)
       {
-        if (!root.empty() && path_within(p, root))
+        for (const auto &declared : options.includedPaths)
+        {
+          const auto input = normalized(declared);
+          if (path_within(input, scope) &&
+              (path_within(p, input) || path_within(input, p))) return true;
+        }
+        return false;
+      };
+      for (const auto &root : options.ignoredRoots)
+        if (!root.empty() && path_within(p, root) && !explicitly_included(root))
           return true;
-      }
-
-      const std::string name = p.filename().string();
-      if (name == ".git" ||
-          name == ".hg" ||
-          name == ".svn" ||
-          name == ".vix" ||
-          name == "node_modules" ||
-          name == ".cache" ||
-          name == ".idea" ||
-          name == ".vscode" ||
-          name == ".vix-build-state" ||
-          name == ".vix-build-graph" ||
-          name == ".vix-config.sig" ||
-          name == "compile_commands.json" ||
-          name == "build.ninja" ||
-          name == "CMakeCache.txt" ||
-          name == "CMakeFiles" ||
-          name == "configure.log" ||
-          name == "build.log")
+      // Checking each scope also keeps unrelated descendants excluded after
+      // traversing an otherwise ignored ancestor of a declared input.
+      fs::path scope = normalized(options.root);
+      for (const auto &component : p.lexically_relative(scope))
       {
-        return true;
+        if (component == ".") continue;
+        scope /= component;
+        if (ignored_name(scope) && !explicitly_included(scope)) return true;
       }
-
       return false;
     }
 

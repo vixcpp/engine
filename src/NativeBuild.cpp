@@ -103,6 +103,8 @@ namespace vix::engine
     NativePlanExecution result;
     if (!plan.valid())
     { fail(result, plan.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
+    if (!native::native_plan_artifact_ownership_matches(plan, result.diagnostic))
+    { fail(result, result.diagnostic); return result; }
     if (!native::native_plan_configuration_matches(plan, result.diagnostic))
     { fail(result, result.diagnostic); return result; }
     if ((options.stopRequested && options.stopRequested->load()) || (signals && signals->signal()))

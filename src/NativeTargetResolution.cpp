@@ -40,6 +40,8 @@ namespace vix::engine::native
         for (const auto &source : target.sources)
           if (source_language(target, source) == NativeLanguage::c) languages.c = true;
           else languages.cxx = true;
+        if (target.artifact && target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx)
+          languages.cxx = true;
         // The existing SDK usage metadata describes C++ components.
         if (!target.sdkRequirements.empty()) languages.cxx = true;
       }
@@ -103,7 +105,7 @@ namespace vix::engine::native
     if (requested) roots.push_back(*requested);
     else
       for (const auto &target : targets)
-        if (target.kind != TargetKind::interface_library &&
+        if (target.kind != TargetKind::interface_library && !target.artifact &&
             (defaultTargets.empty() || defaultTargets.contains(target.name)))
           roots.push_back(target.name);
     auto result = resolve_target_closure(targets, roots);

@@ -73,9 +73,10 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk"}, path);
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
+      target.artifact = optional_string(table, "artifact", path);
       if (const auto standard = optional_string(table, "c-standard", path))
         target.cStandard = c_standard_value(*standard, path + ".c-standard", table.get("c-standard"));
       if (const auto language = optional_string(table, "language", path))

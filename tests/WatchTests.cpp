@@ -169,6 +169,39 @@ namespace
     watcher.stop();
   }
 
+  static void explicitly_declared_inputs_cross_only_their_ignored_scopes()
+  {
+    TempDir tmp;
+    const auto imported = tmp.path / ".cache" / "vendor" / "library.data";
+    const auto member = tmp.path / ".cache" / "member";
+    fs::create_directories(imported.parent_path());
+    fs::create_directories(member);
+    watch::Options options;
+    options.root = tmp.path;
+    options.ignoredRoots = {tmp.path / ".cache"};
+    options.includedPaths = {imported, member};
+    watch::FileWatcher watcher(options);
+    assert(watcher.start().ok);
+    write_file(imported, "one");
+    (void)wait_for_path(watcher, imported);
+    const auto source = member / "source.cpp";
+    write_file(source, "int value;\n");
+    (void)wait_for_path(watcher, source);
+    // Descendants outside the declared input and nested build directories
+    // remain excluded even though their common ignored ancestor was traversed.
+    const auto unrelated = imported.parent_path() / "unrelated.data";
+    const auto build = member / ".vix" / "build.data";
+    write_file(unrelated, "ignored");
+    write_file(build, "ignored");
+    const auto batch = watcher.wait_for_batch(std::chrono::milliseconds(200));
+    if (batch) { assert(!has_path(*batch, unrelated)); assert(!has_path(*batch, build)); }
+    fs::remove(imported);
+    (void)wait_for_path(watcher, imported);
+    write_file(imported, "two");
+    (void)wait_for_path(watcher, imported);
+    watcher.stop();
+  }
+
   static void invalid_root()
   {
     watch::Options options;
@@ -184,6 +217,7 @@ namespace
 int main()
 {
   invalid_root();
+  explicitly_declared_inputs_cross_only_their_ignored_scopes();
   lifecycle_and_create_modify_remove();
   recursive_new_directory_and_ignore_root();
   rename_and_duplicate_coalescing();

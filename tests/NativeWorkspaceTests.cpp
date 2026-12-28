@@ -66,6 +66,23 @@ visibility="public"
   assert(loaded.valid() && loaded.value->projects.size() == 3 && loaded.value->targets.size() == 2);
   assert(loaded.value->targetIdentities.contains("library::core"));
   assert(loaded.value->configurationInputs.size() == 3 && loaded.value->defaultTargets.size() == 1);
+  const auto documents = n::read_native_project_documents(root);
+  assert(documents.valid() && documents.value->size() == 3);
+  fs::remove(root / "library/vix.toml");
+  const auto missingMember = n::read_native_project_documents(root);
+  assert(!missingMember.valid() && missingMember.value && missingMember.value->size() == 2);
+  assert(missingMember.value->front().project.members.size() == 2 && !missingMember.issues.empty());
+  const auto unresolvedMissingMember = n::load_native_workspace(root);
+  assert(!unresolvedMissingMember.valid() && !unresolvedMissingMember.value);
+  write(root / "library/vix.toml", "invalid = [\n");
+  const auto invalidMember = n::read_native_project_documents(root);
+  assert(!invalidMember.valid() && invalidMember.value && invalidMember.value->size() == 2);
+  write(root / "library/vix.toml", library);
+  fs::remove(root / "library/core.cpp");
+  assert(n::read_native_project_documents(root).valid());
+  rejected(root, "source file does not exist");
+  write(root / "library/core.cpp", "int value(){return 41;}\n");
+
   n::NativeBuildPlan guard;
   guard.configurationInputs = loaded.value->configurationInputs;
   std::string diagnostic;
@@ -94,6 +111,9 @@ target="unresolved"
 visibility="private"
 )");
   rejected(root, "resolved dependency provider");
+  const auto unresolvedDeclarations = n::read_native_project_documents(root);
+  assert(unresolvedDeclarations.valid() && unresolvedDeclarations.value->back().project.targets.front().packageUses.size() == 1);
+
   write(root / "library/vix.toml", library);
   write(root / "vix.toml", std::string{workspace} + R"(
 [[workspace.members]]
@@ -166,6 +186,9 @@ target="app"
   observation.stopRequested = &stop;
   const auto cancelled = n::load_native_workspace(root, &observation);
   assert(!cancelled.valid() && cancelled.cancelled);
+  const auto cancelledDocuments = n::read_native_project_documents(root, &observation);
+  assert(!cancelledDocuments.valid() && cancelledDocuments.cancelled);
+
   stop.store(false);
   assert(n::load_native_workspace(root, &observation).valid());
   fs::remove_all(base);

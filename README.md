@@ -210,6 +210,11 @@ native graph as other local targets. Cycles and unknown references fail before
 execution.
 
 `read_native_project` owns the bounded document and its exact SHA-256 identity.
+`read_native_project_documents` reads bounded root/member declarations for
+metadata consumers such as file watchers, even when compilation inputs are
+missing. Member failures can retain partial declarations with issues; those
+declarations never constitute an executable graph. The reader neither resolves
+target edges nor authenticates source providers.
 `load_native_workspace` resolves local members without processes or network.
 The returned configuration observations must accompany a subsequently executed
 plan; `Engine::build` does this automatically and rechecks all member manifests
@@ -223,3 +228,45 @@ workspaces need a resolved provider contract and are rejected explicitly;
 ordinary non-workspace package projects retain their provider path. Nested
 workspaces are not yet supported. Workspace target and test names cannot
 contain `::`. These interfaces do not establish source authenticity.
+
+## Prebuilt Native Libraries
+
+In format 2, a static library target can name a project-relative `artifact`
+instead of compilation sources:
+
+```toml
+[[targets]]
+name = "vendor"
+kind = "static"
+artifact = "vendor/libvendor.a"
+includes = { public = ["vendor/include"] }
+```
+
+The imported archive is an input: Engine never rebuilds or publishes over it.
+`NativePlannedArtifact::imported` distinguishes available imports from produced
+outputs. Public/interface includes and definitions propagate through the common
+target graph; private compilation requirements and compilation standards are
+invalid on imports. Their declared dependencies retain normal visibility and
+ordered linkage semantics. The default linker-driver requirement is C++.
+`language = "c"` explicitly declares that a C++ driver is unnecessary; this is
+a provider declaration, not an ABI inference from the archive.
+
+The same content observations and successful-link receipts used for local
+objects bind imported inputs. Changes with identical size or restored timestamps
+invalidate incompatible outputs. Replacement after planning cannot publish a
+new artifact under an old observation. Identical content can reuse an existing
+artifact. This does not authenticate a provider; package acquisition, provenance,
+integrity and revocation checks remain mandatory in the package frontend.
+
+Imports cannot alias an artifact output owned by the selected native graph.
+Both direct paths and symlinks are checked before tasks and again before
+publication. A hardlink at a distinct path remains an independent input when
+the output directory entry is atomically replaced.
+
+Only self-contained archives are currently supported. Thin archives refer to
+external member files and are rejected until their complete input closure is
+represented. Imported shared libraries are also rejected until their runtime
+closure and publication policy are qualified. There is no implicit search for a
+system or Registry substitute. The CLI bridge for native projects requiring
+CMake-config packages rejects imported inputs explicitly; its publication
+contract for those inputs is not qualified.

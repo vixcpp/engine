@@ -386,6 +386,52 @@ namespace vix::engine::native
       retire_temporary_directory(publication);
     }
 
+    bool validate_imported_artifact_ownership(const NativeBuildPlan &plan, std::string &diagnostic)
+    {
+      const auto imported = std::any_of(plan.artifacts.begin(), plan.artifacts.end(),
+          [](const auto &artifact) { return artifact.imported; });
+      if (!imported) return true;
+      std::map<fs::path, fs::path> parents;
+      const auto location = [&](const fs::path &path) -> std::optional<fs::path>
+      {
+        auto found = parents.find(path.parent_path());
+        if (found == parents.end())
+        {
+          std::error_code error;
+          auto parent = fs::weakly_canonical(path.parent_path(), error);
+          if (error) return std::nullopt;
+          found = parents.emplace(path.parent_path(), std::move(parent)).first;
+        }
+        // Publication replaces the final component, including an old symlink.
+        return (found->second / path.filename()).lexically_normal();
+      };
+      std::set<fs::path> outputs;
+      for (const auto &artifact : plan.artifacts)
+        if (!artifact.imported)
+        {
+          const auto output = location(artifact.path);
+          if (!output)
+          { diagnostic = "cannot resolve native artifact output location"; return false; }
+          outputs.insert(*output);
+          outputs.insert(output->string() + ".vix-signature");
+        }
+      if (outputs.empty()) return true;
+      for (const auto &artifact : plan.artifacts)
+        if (artifact.imported)
+        {
+          const auto input = location(artifact.path);
+          std::error_code error;
+          const auto target = fs::canonical(artifact.path, error);
+          if (!input || error)
+          { diagnostic = "imported library became unavailable during build"; return false; }
+          // A hardlink at a different path remains an independent input when
+          // an output is atomically replaced. A symlink follows that replacement.
+          if (outputs.contains(*input) || outputs.contains(target))
+          { diagnostic = "imported libraries must not alias native target outputs"; return false; }
+        }
+      return true;
+    }
+
     bool publish_file(const fs::path &temporary, const fs::path &destination)
     {
       std::error_code ec;
@@ -396,6 +442,9 @@ namespace vix::engine::native
       return !ec;
     }
   } // namespace
+
+  bool native_plan_artifact_ownership_matches(const NativeBuildPlan &plan, std::string &diagnostic)
+  { return validate_imported_artifact_ownership(plan, diagnostic); }
 
   bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic)
   {
@@ -530,7 +579,7 @@ namespace vix::engine::native
     for (const auto &name : selected)
     {
       const auto &target = *targets.at(name);
-      if (target.kind == TargetKind::interface_library) continue;
+      if (target.kind == TargetKind::interface_library || target.artifact) continue;
       const auto output = plan.buildRoot / target_artifact_name(target.kind, name);
       if (!artifactDestinations.insert(output).second ||
           !artifactDestinations.insert(output.string() + ".vix-signature").second)
@@ -669,6 +718,7 @@ namespace vix::engine::native
     std::map<std::string, fs::path> executionArtifacts;
     std::map<std::string, std::string> stablePublicationPaths;
     std::optional<fs::path> linkTemporaryDirectory;
+    std::map<fs::path, std::string> importedContentIdentities;
     std::map<std::string, bool> dirtyTargets;
     std::map<std::string, bool> sharedClosures;
     std::map<std::string, bool> cxxObjects;
@@ -733,6 +783,37 @@ namespace vix::engine::native
         artifacts[name] = fs::path{};
         executionArtifacts[name] = fs::path{};
         dirtyTargets[name] = dependencyDirty;
+        return true;
+      }
+
+      if (target.artifact)
+      {
+        const auto input = (plan.projectRoot / *target.artifact).lexically_normal();
+        std::error_code inputError;
+        if (!fs::is_regular_file(input, inputError) || inputError)
+        { plan.issues.push_back("imported native library is unavailable: " + input.string()); return false; }
+        const auto before = file_content_identity(input, {}, &inputFingerprints);
+        if (!before)
+        { plan.issues.push_back("cannot read imported native library"); return false; }
+        char magic[8]{};
+        std::ifstream archive(input, std::ios::binary);
+        archive.read(magic, static_cast<std::streamsize>(sizeof(magic)));
+        const auto after = file_content_identity(input, {}, &inputFingerprints);
+        if (!after || before != after)
+        { plan.issues.push_back("imported native library changed while being inspected"); return false; }
+        const std::string_view header{magic, sizeof(magic)};
+        if (header == "!<thin>\n")
+        { plan.issues.push_back("thin archive imports require an explicit member input closure and are not supported"); return false; }
+        if (archive.gcount() != static_cast<std::streamsize>(sizeof(magic)) || header != "!<arch>\n")
+        { plan.issues.push_back("imported static library must be a self-contained archive"); return false; }
+        const auto [observed, inserted] = importedContentIdentities.emplace(input, *after);
+        if (!inserted && observed->second != *after)
+        { plan.issues.push_back("imported native library changed during native planning"); return false; }
+        artifacts[name] = input;
+        executionArtifacts[name] = input;
+        dirtyTargets[name] = false;
+        cxxObjects[name] = target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx;
+        plan.artifacts.push_back({name, target.kind, input, true});
         return true;
       }
 
@@ -1240,6 +1321,9 @@ namespace vix::engine::native
                                      input.string());
             return false;
           }
+          if (const auto imported = importedContentIdentities.find(input);
+              imported != importedContentIdentities.end() && imported->second != *identity)
+          { plan.issues.push_back("imported native library changed during native planning"); return false; }
           inputObservation.contentIdentityAtPlan = *identity;
         }
         identitiesAtPlan.push_back(inputObservation.contentIdentityAtPlan);
@@ -1325,6 +1409,12 @@ namespace vix::engine::native
     for (const auto &name : selection.dependencyOrder)
       if (!planTarget(name))
         break;
+    if (plan.issues.empty())
+    {
+      std::string ownershipError;
+      if (!validate_imported_artifact_ownership(plan, ownershipError))
+        plan.issues.push_back(std::move(ownershipError));
+    }
     if (!plan.issues.empty())
     {
       for (const auto &publication : plan.publications)
@@ -1406,8 +1496,8 @@ namespace vix::engine::native
     {
       NativeTarget target = entry.target;
       target.name = entry.buildName;
-      if (!target.cxxStandard) target.cxxStandard = entry.projectStandard.value_or(CxxStandard::cxx20);
-      if (!target.cStandard && entry.projectFormat >= 2 && target.kind != TargetKind::interface_library)
+      if (!target.cxxStandard && !target.artifact) target.cxxStandard = entry.projectStandard.value_or(CxxStandard::cxx20);
+      if (!target.cStandard && !target.artifact && entry.projectFormat >= 2 && target.kind != TargetKind::interface_library)
         target.cStandard = entry.projectCStandard.value_or(CStandard::c17);
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
@@ -1415,6 +1505,7 @@ namespace vix::engine::native
       for (auto &group : target.includes)
         for (auto &include : group.paths)
           include = (entry.sourceRoot / include).lexically_normal().string();
+      if (target.artifact) *target.artifact = (entry.sourceRoot / *target.artifact).lexically_normal().string();
       target.uses = entry.resolvedUses;
       target.packageUses.clear();
       target.localUses.clear();
@@ -1461,6 +1552,9 @@ namespace vix::engine::native
 
     if (!native_plan_configuration_matches(plan, diagnostic))
     { discard_unpublished(); return false; }
+    if (!validate_imported_artifact_ownership(plan, diagnostic))
+    { discard_unpublished(); return false; }
+
 
     vix::engine::ObjectCache cache(plan.buildRoot);
     for (const auto &publication : plan.publications)

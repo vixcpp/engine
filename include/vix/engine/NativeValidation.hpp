@@ -30,6 +30,7 @@ namespace vix::engine::native
     invalid_requirement,
     invalid_workspace_member,
     invalid_local_use,
+    invalid_imported_target,
   };
   [[nodiscard]] std::string_view to_string(ProjectValidationCode code) noexcept;
 
@@ -48,6 +49,9 @@ namespace vix::engine::native
   [[nodiscard]] std::string normalize_project_relative_path(std::string_view input);
   // Checks local target semantics and lexical paths. Source acquisition and
   // provider-specific requirement validation belong to the frontend.
+  // Workspace member identities and contained relative locators only.
+  [[nodiscard]] ProjectValidationResult validate_native_workspace_members(const NativeProject &project);
+
   [[nodiscard]] ProjectValidationResult validate_native_project(const NativeProject &project);
   [[nodiscard]] ProjectValidationResult validate_native_project_paths(
       const NativeProject &project, const std::filesystem::path &root,

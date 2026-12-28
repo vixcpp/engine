@@ -58,6 +58,10 @@ namespace vix::engine::watch
     std::chrono::milliseconds maxBatchWindow{std::chrono::milliseconds(100)};
     std::chrono::milliseconds pollingInterval{std::chrono::milliseconds(100)};
     std::vector<fs::path> ignoredRoots;
+    // Explicit inputs or source subtrees can cross an ignored directory.
+    // Only their ancestor chain and subtree are included; nested ignored scopes
+    // remain excluded unless separately declared. Paths use the root convention.
+    std::vector<fs::path> includedPaths;
   };
 
   struct Result

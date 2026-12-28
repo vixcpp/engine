@@ -62,6 +62,36 @@ int main()
   assert(validate_native_project_paths(project, root).valid());
   fs::remove_all(root);
 
+  {
+    NativeProject imports;
+    imports.format = 2; imports.name = "import-validation";
+    NativeTarget library;
+    library.name = "vendor"; library.kind = TargetKind::static_library; library.artifact = "vendor/libvendor.a";
+    library.includes = {{UsageVisibility::public_, {"vendor/include"}}};
+    imports.targets = {library};
+    assert(validate_native_project(imports).valid());
+    for (auto kind : {TargetKind::executable, TargetKind::interface_library, TargetKind::shared_library})
+    {
+      imports.targets.front().kind = kind;
+      assert(has(validate_native_project(imports), ProjectValidationCode::invalid_imported_target));
+    }
+    imports.targets.front() = library;
+    imports.targets.front().sources = {"compile-instead.cpp"};
+    assert(has(validate_native_project(imports), ProjectValidationCode::invalid_imported_target));
+    imports.targets.front() = library;
+    imports.targets.front().cxxStandard = CxxStandard::cxx23;
+    assert(has(validate_native_project(imports), ProjectValidationCode::invalid_imported_target));
+    imports.targets.front() = library;
+    imports.targets.front().includes.front().visibility = UsageVisibility::private_;
+    assert(has(validate_native_project(imports), ProjectValidationCode::invalid_imported_target));
+    imports.targets.front() = library;
+    imports.targets.front().artifact = "../outside.a";
+    assert(has(validate_native_project(imports), ProjectValidationCode::invalid_path));
+    imports.targets.front() = library;
+    imports.format = 1;
+    assert(has(validate_native_project(imports), ProjectValidationCode::invalid_imported_target));
+  }
+
   project.targets.resize(10000);
   for (std::size_t i = 0; i < project.targets.size(); ++i)
   {

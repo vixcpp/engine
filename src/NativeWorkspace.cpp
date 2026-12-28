@@ -86,48 +86,78 @@ namespace vix::engine::native
   std::string workspace_qualified_name(std::string_view member, std::string_view name)
   { return member == "." ? std::string{name} : std::string{member} + "::" + std::string{name}; }
 
+  namespace
+  {
+    NativeProjectDocumentsReadResult collect_documents(NativeWorkspaceProject root,
+        const process::ObservationOptions *observation)
+    {
+      NativeProjectDocumentsReadResult result;
+      if (stopped(observation)) { result.cancelled = true; return result; }
+      std::error_code error;
+      root.root = fs::canonical(root.root, error);
+      if (error || !fs::is_directory(root.root, error) || error)
+      { fail(result, "", "workspace root is not an accessible directory", root.root); return result; }
+      if (root.project.members.size() > memberLimit || root.manifestBytes > totalManifestLimit)
+      { fail(result, "workspace.members", "workspace exceeds its loading budget", root.root / "vix.toml"); return result; }
+      const auto rootConstraints = validate_native_workspace_members(root.project);
+      if (!rootConstraints.valid())
+      { fail(result, rootConstraints.issues.front().subject, rootConstraints.issues.front().message, root.root / "vix.toml"); return result; }
+      result.value.emplace();
+      auto &projects = *result.value;
+      projects.reserve(root.project.members.size() + 1);
+      projects.push_back(std::move(root));
+      std::size_t manifestBytes = projects[0].manifestBytes;
+      // reserve() above keeps this document reference stable while adding members.
+      const auto &rootProject = projects[0];
+      for (const auto &member : rootProject.project.members)
+      {
+        if (stopped(observation)) { result.cancelled = true; return result; }
+        const auto normalized = normalize_project_relative_path(member.path);
+        if (normalized.empty())
+        { fail(result, "workspace.members", "invalid workspace member path", rootProject.root / "vix.toml"); return result; }
+        auto memberRoot = fs::canonical(rootProject.root / manifest_path(normalized), error);
+        if (error || !fs::is_directory(memberRoot, error) || error)
+        { fail(result, "workspace.members", "workspace member directory is unavailable: " + member.name, rootProject.root / "vix.toml", ParseErrorCode::io_error); return result; }
+        if (!inside_root(memberRoot, rootProject.root))
+        { fail(result, "workspace.members", "workspace member resolves outside the workspace root", rootProject.root / "vix.toml"); return result; }
+        if (fs::equivalent(memberRoot, rootProject.root, error) || error)
+        { fail(result, "workspace.members", "workspace member resolves to the workspace root", rootProject.root / "vix.toml"); return result; }
+        auto project = read_project(memberRoot, member.name, result, observation);
+        if (!project) return result;
+        if (!project->project.members.empty())
+        { fail(result, "workspace", "nested workspace declarations are not supported", memberRoot / "vix.toml"); return result; }
+        if (project->manifestBytes > totalManifestLimit - manifestBytes)
+        { fail(result, "workspace.members", "workspace manifests exceed the 64 MiB loading budget", rootProject.root / "vix.toml"); return result; }
+        manifestBytes += project->manifestBytes;
+        projects.push_back(std::move(*project));
+      }
+      return result;
+    }
+  }
+
+  NativeProjectDocumentsReadResult read_native_project_documents(const fs::path &root,
+      const process::ObservationOptions *observation)
+  {
+    NativeProjectDocumentsReadResult result;
+    auto project = read_project(root, ".", result, observation);
+    if (!project) return result;
+    return collect_documents(std::move(*project), observation);
+  }
+
   NativeWorkspaceLoadResult resolve_native_workspace(NativeWorkspaceProject root,
       const process::ObservationOptions *observation)
   {
     NativeWorkspaceLoadResult result;
     if (stopped(observation)) { result.cancelled = true; return result; }
-    std::error_code error;
-    root.root = fs::canonical(root.root, error);
-    if (error || !fs::is_directory(root.root, error) || error)
-    { fail(result, "", "workspace root is not an accessible directory", root.root); return result; }
-    if (root.project.members.size() > memberLimit || root.manifestBytes > totalManifestLimit)
-    { fail(result, "workspace.members", "workspace exceeds its loading budget", root.root / "vix.toml"); return result; }
-    NativeWorkspace workspace;
-    workspace.projects.reserve(root.project.members.size() + 1);
-    workspace.projects.push_back(std::move(root));
-    std::size_t manifestBytes = workspace.projects[0].manifestBytes;
-    // reserve() above keeps this document reference stable while adding members.
-    const auto &rootProject = workspace.projects[0];
-    const auto rootConstraints = validate_native_project(rootProject.project);
+    const auto rootConstraints = validate_native_project(root.project);
     if (!rootConstraints.valid())
-    { fail(result, rootConstraints.issues.front().subject, rootConstraints.issues.front().message, rootProject.root / "vix.toml"); return result; }
-    for (const auto &member : rootProject.project.members)
-    {
-      if (stopped(observation)) { result.cancelled = true; return result; }
-      const auto normalized = normalize_project_relative_path(member.path);
-      if (normalized.empty())
-      { fail(result, "workspace.members", "invalid workspace member path", rootProject.root / "vix.toml"); return result; }
-      auto memberRoot = fs::canonical(rootProject.root / manifest_path(normalized), error);
-      if (error || !fs::is_directory(memberRoot, error) || error)
-      { fail(result, "workspace.members", "workspace member directory is unavailable: " + member.name, rootProject.root / "vix.toml", ParseErrorCode::io_error); return result; }
-      if (!inside_root(memberRoot, rootProject.root))
-      { fail(result, "workspace.members", "workspace member resolves outside the workspace root", rootProject.root / "vix.toml"); return result; }
-      if (fs::equivalent(memberRoot, rootProject.root, error) || error)
-      { fail(result, "workspace.members", "workspace member resolves to the workspace root", rootProject.root / "vix.toml"); return result; }
-      auto project = read_project(memberRoot, member.name, result, observation);
-      if (!project) return result;
-      if (!project->project.members.empty())
-      { fail(result, "workspace", "nested workspace declarations are not supported", memberRoot / "vix.toml"); return result; }
-      if (project->manifestBytes > totalManifestLimit - manifestBytes)
-      { fail(result, "workspace.members", "workspace manifests exceed the 64 MiB loading budget", rootProject.root / "vix.toml"); return result; }
-      manifestBytes += project->manifestBytes;
-      workspace.projects.push_back(std::move(*project));
-    }
+    { fail(result, rootConstraints.issues.front().subject, rootConstraints.issues.front().message, root.root / "vix.toml"); return result; }
+    auto documents = collect_documents(std::move(root), observation);
+    if (!documents.valid())
+    { result.issues = std::move(documents.issues); result.cancelled = documents.cancelled; return result; }
+    NativeWorkspace workspace;
+    workspace.projects = std::move(*documents.value);
+    const auto &rootProject = workspace.projects.front();
     std::size_t targets = 0, edges = 0;
     std::set<std::string> members;
     for (const auto &project : workspace.projects)
@@ -164,7 +194,7 @@ namespace vix::engine::native
         const auto identity = "workspace-" + sha256_hex(name);
         if (!workspace.targetIdentities.emplace(name, identity).second)
         { fail(result, "targets.name", "duplicate workspace target identity: " + name, project.root / "vix.toml"); return result; }
-        if (target.kind != TargetKind::interface_library) workspace.defaultTargets.insert(identity);
+        if (target.kind != TargetKind::interface_library && !target.artifact) workspace.defaultTargets.insert(identity);
       }
     }
     workspace.targets.reserve(targets);

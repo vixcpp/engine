@@ -33,6 +33,7 @@ namespace vix::engine::native
     std::string target;
     TargetKind kind{TargetKind::executable};
     std::filesystem::path path;
+    bool imported{false}; // Available input, not produced or owned by this build.
   };
 
   struct NativeBuildPlan
@@ -87,6 +88,11 @@ namespace vix::engine::native
     std::vector<std::string> issues;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
+
+  // Imported inputs cannot follow paths owned by this operation. Recheck
+  // before execution and publication; distinct hardlink paths remain inputs.
+  [[nodiscard]] bool native_plan_artifact_ownership_matches(
+      const NativeBuildPlan &plan, std::string &diagnostic);
 
   [[nodiscard]] bool native_plan_configuration_matches(
       const NativeBuildPlan &plan, std::string &diagnostic);
