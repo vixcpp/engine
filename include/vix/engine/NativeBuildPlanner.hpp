@@ -86,6 +86,9 @@ namespace vix::engine::native
     std::vector<NativeConfigurationInput> configurationInputs;
     std::vector<std::string> cachedObjects;
     std::vector<std::string> issues;
+    // Computed native C++ requirements, including public/interface usage.
+    // Present for targets with C++ sources, also on a cache-only plan.
+    std::map<std::string, CxxStandard> minimumCxxStandards;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 

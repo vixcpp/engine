@@ -242,13 +242,18 @@ namespace vix::engine::native
     void append_requirements(const std::map<std::string, const NativeTarget *> &targets,
                              const std::string &name, std::set<std::string> &visited,
                              std::vector<std::string> &includes,
-                             std::vector<std::string> &definitions, bool &threads)
+                             std::vector<std::string> &definitions, bool &threads,
+                             CxxStandard projectStandard, CxxStandard &standard)
     {
       std::vector<const NativeTarget *> pending{targets.at(name)};
       while (!pending.empty())
       {
         const auto *target = pending.back(); pending.pop_back();
         if (!visited.insert(target->name).second) continue;
+        // Export the declared minimum and public/interface edges. A standard
+        // needed only by a private implementation must not leak to consumers.
+        if (!target->artifact && target->cxxStandard.value_or(projectStandard) == CxxStandard::cxx23)
+          standard = CxxStandard::cxx23;
         for (const auto &group : target->includes)
           if (group.visibility != UsageVisibility::private_)
             includes.insert(includes.end(), group.paths.begin(), group.paths.end());
@@ -747,6 +752,15 @@ namespace vix::engine::native
               std::string{sanitizer_option_issue_message(*issue)});
           return;
         }
+        if (std::any_of(component.compileOptions.begin(), component.compileOptions.end(), [](const auto &option) {
+              return option.starts_with("-std=") || option.starts_with("--std=") ||
+                  option == "-std" || option == "--std" || option == "-ansi";
+            }))
+        {
+          plan.issues.push_back("resolved SDK component " + name +
+              ": raw language-standard overrides require a native target standard declaration");
+          return;
+        }
         for (const auto &include : component.includes) includes.push_back(include.string());
         definitions.insert(definitions.end(), component.definitions.begin(), component.definitions.end());
         options.insert(options.end(), component.compileOptions.begin(), component.compileOptions.end());
@@ -837,6 +851,8 @@ namespace vix::engine::native
       std::set<std::string> visitedSdkTargets, visitedSdkComponents;
       std::vector<std::string> includes, definitions;
       bool threads = false;
+      const auto projectStandard = project.cxxStandard.value_or(CxxStandard::cxx20);
+      auto cxxStandard = target.cxxStandard.value_or(projectStandard);
       std::vector<std::string> sdkCompileOptions;
       for (const auto &group : target.includes)
         if (group.visibility != UsageVisibility::interface_)
@@ -849,7 +865,8 @@ namespace vix::engine::native
           threads = true;
       for (const auto &use : target.uses)
         if (use.visibility != UsageVisibility::interface_)
-          append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads);
+          append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads,
+              projectStandard, cxxStandard);
       for (const auto &requirement : target.sdkRequirements)
         if (requirement.visibility != UsageVisibility::interface_)
           appendSdkCompile(requirement.component, visitedSdkComponents, includes, definitions, sdkCompileOptions);
@@ -901,6 +918,7 @@ namespace vix::engine::native
             (plan.projectRoot / target.sources[index]).lexically_normal();
         const auto language = source_language(target, target.sources[index]);
         const bool isC = language == NativeLanguage::c;
+        if (!isC && !cxxObjects[name]) plan.minimumCxxStandards.emplace(name, cxxStandard);
         cxxObjects[name] = cxxObjects[name] || !isC;
         const fs::path object =
             plan.buildRoot / "objects" / name /
@@ -923,8 +941,7 @@ namespace vix::engine::native
         }
         else
         {
-          const auto standard = target.cxxStandard ? target.cxxStandard : project.cxxStandard;
-          argv.push_back(standard == CxxStandard::cxx23 ? "-std=c++23" : "-std=c++20");
+          argv.push_back(cxxStandard == CxxStandard::cxx23 ? "-std=c++23" : "-std=c++20");
         }
         if (target.language) argv.insert(argv.end(), {"-x", isC ? "c" : "c++"});
         const auto sourcePolicy = isC ? resolve_gnu_compilation_policy(profile, diagnostics,

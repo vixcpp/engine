@@ -137,6 +137,8 @@ namespace vix::engine::native
     TargetKind kind{TargetKind::executable};
     // Interface targets canonically have no sources.
     std::vector<std::string> sources;
+    // Minimum C++ mode, exported by libraries and interface targets. Public
+    // and interface dependencies can raise a consumer's declared minimum.
     std::optional<CxxStandard> cxxStandard;
     std::vector<IncludeRequirement> includes;
     std::vector<CompileDefinitions> definitions;

@@ -124,6 +124,12 @@ uses={private=["dep"]}
     assert(conflict.execution.taskResults.empty());
     options.clear();
   }
+  usage.components.at("SdkConsumer").compileOptions = {"-std=c++17"};
+  request.usage = usage;
+  const auto oldStandard = Engine{}.build(request);
+  assert(!oldStandard.success() && oldStandard.diagnostic.find("raw language-standard overrides") != std::string::npos);
+  assert(oldStandard.execution.taskResults.empty());
+  usage.components.at("SdkConsumer").compileOptions.clear();
   request.usage = usage;
   const auto restoredSdk = Engine{}.build(request);
   check(restoredSdk); assert(restoredSdk.plan.tasks.empty());

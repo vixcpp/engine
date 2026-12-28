@@ -165,6 +165,19 @@ contain both languages. Its C and C++ standard selections are independent.
 Unknown versions, fields, types and language values fail explicitly. Package
 contracts and lockfiles retain their own format-1 contracts.
 
+`cxx-standard` declares a minimum language mode (C++20 by default). Library
+and interface targets export that declared requirement together with their
+public/interface dependencies. A private implementation dependency can raise
+its owner's compilation mode without raising the mode of the owner's
+consumers. Interface-only edges affect consumers rather than the owner's
+sources. C compilation remains independent of C++ language requirements.
+Workspace members retain their own project defaults. The format-1 CMake
+compatibility projection applies the same default and minimum requirements.
+`NativeBuildPlan::minimumCxxStandards` records computed C++ requirements even
+when every object is cached, keyed by build target identity. Workspace display
+names are available through `targetNames`. Raw SDK compile options cannot override language
+standards; use native target declarations to express those requirements.
+
 The C compiler comes from `NativeBuildRequest::cCompiler`, then `CC`, then
 `cc`. C++ selection retains `compiler`, `CXX`, then `c++`. Drivers are resolved
 before execution and independently identified. Pure C linkage uses the C
