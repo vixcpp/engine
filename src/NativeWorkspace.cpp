@@ -252,7 +252,8 @@ namespace vix::engine::native
           if (!append(project.member, use.target, use.visibility)) return result;
         for (const auto &use : target.localUses)
           if (!append(use.member, use.target, use.visibility)) return result;
-        auto node = target;
+        resolved.target.localUses.clear();
+        auto node = resolved.target;
         node.name = resolved.buildName; node.uses = resolved.resolvedUses;
         graph.push_back(std::move(node));
         workspace.targets.push_back(std::move(resolved));

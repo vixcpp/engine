@@ -14,6 +14,8 @@ namespace vix::engine::native
       std::string buildName;
       std::filesystem::path sourceRoot;
       std::optional<CxxStandard> projectStandard;
+      // Local workspace edges must already be normalized into resolvedUses.
+      // Retaining localUses is an unresolved graph, never permission to ignore them.
       NativeTarget target;
       // Every edge names a buildName, including locked package exports.
       std::vector<InternalTargetUse> resolvedUses;

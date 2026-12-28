@@ -1,5 +1,6 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/Process.hpp>
+#include <vix/engine/NativeWorkspace.hpp>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -122,6 +123,23 @@ sources=["main.cpp"]
   assert(built.plan.artifacts.size() == 4 && built.plan.targetNames.size() == 4);
   assert(built.plan.configurationInputs.size() == 5);
   output(built, "root-tool", "41"); output(built, "app::app", "41"); output(built, "other::app", "other");
+  {
+    const auto workspace = native::load_native_workspace(root);
+    assert(workspace.valid());
+    auto incomplete = workspace.value->targets;
+    const auto consumer = std::find_if(incomplete.begin(), incomplete.end(), [](const auto &entry) {
+      return entry.packageNodeId.empty() && entry.localName == "root-tool";
+    });
+    assert(consumer != incomplete.end());
+    consumer->target.localUses = {{native::UsageVisibility::private_, "core", "core"}};
+    consumer->resolvedUses.clear();
+    const auto invalid = native::plan_resolved_native_graph(workspace.value->projects.front().project,
+        incomplete, root, built.context.backendDir, built.plan.compiler, built.plan.compilerIdentity,
+        request.profile, SanitizerMode::None, {}, {}, {}, {}, nullptr, nullptr, workspace.value->defaultTargets);
+    assert(!invalid.valid() && std::any_of(invalid.issues.begin(), invalid.issues.end(), [](const auto &issue) {
+      return issue.find("unresolved local target uses") != std::string::npos;
+    }));
+  }
   auto warm = Engine{}.build(request);
   check(warm); assert(warm.plan.tasks.empty());
   request.target = "app::app";

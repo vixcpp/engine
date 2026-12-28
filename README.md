@@ -249,6 +249,10 @@ workspaces need a resolved provider contract and are rejected explicitly;
 ordinary non-workspace package projects retain their provider path. Nested
 workspaces are not yet supported. Workspace target and test names cannot
 contain `::`. These interfaces do not establish source authenticity.
+Resolved graph providers must normalize all local workspace edges into
+`resolvedUses`; the planner rejects retained `localUses` rather than discarding
+unresolved requirements. The workspace loader preserves the original declarations
+in `projects` and returns normalized edges in `targets`.
 
 ## Native Test Registration
 

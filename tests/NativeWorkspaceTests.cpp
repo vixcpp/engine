@@ -66,6 +66,10 @@ visibility="public"
   assert(loaded.valid() && loaded.value->projects.size() == 3 && loaded.value->targets.size() == 2);
   assert(loaded.value->targetIdentities.contains("library::core"));
   assert(loaded.value->configurationInputs.size() == 3 && loaded.value->defaultTargets.size() == 1);
+  assert(loaded.value->projects.back().project.targets.front().localUses.size() == 1);
+  for (const auto &entry : loaded.value->targets) assert(entry.target.localUses.empty());
+  assert(loaded.value->targets.back().resolvedUses.size() == 1 &&
+      loaded.value->targets.back().resolvedUses.front().target == loaded.value->targetIdentities.at("headers::headers"));
   const auto documents = n::read_native_project_documents(root);
   assert(documents.valid() && documents.value->size() == 3);
   fs::remove(root / "library/vix.toml");

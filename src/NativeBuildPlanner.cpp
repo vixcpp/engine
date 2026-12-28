@@ -1751,6 +1751,8 @@ namespace vix::engine::native
       {
         if (entry.buildName.empty() || !buildNames.insert(entry.buildName).second)
           invalid.issues.push_back("duplicate or empty resolved native target identity");
+        if (!entry.target.localUses.empty())
+          invalid.issues.push_back("resolved native target retains unresolved local target uses: " + entry.buildName);
         auto &local = projects[{entry.packageNodeId, entry.sourceRoot}];
         if (!local.name.empty() && (local.format != entry.projectFormat ||
             local.cStandard != entry.projectCStandard || local.cxxStandard != entry.projectStandard))
@@ -1813,7 +1815,6 @@ namespace vix::engine::native
       if (target.artifact) *target.artifact = (entry.sourceRoot / *target.artifact).lexically_normal().string();
       target.uses = entry.resolvedUses;
       target.packageUses.clear();
-      target.localUses.clear();
       for (const auto &use : target.uses)
         if (!identities.contains(use.target))
           invalid.issues.emplace_back("native Engine planner cannot consume external CMake target: " + use.target);
