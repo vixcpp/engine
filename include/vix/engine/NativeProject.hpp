@@ -169,6 +169,7 @@ namespace vix::engine::native
     UsageVisibility visibility{UsageVisibility::private_};
     std::string member; // "." denotes the workspace root project.
     std::string target;
+    std::vector<std::string> requiresFeatures{}; // Conditional on the declaring project's feature selection.
   };
 
   struct WorkspaceMember

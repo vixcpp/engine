@@ -366,6 +366,24 @@ features do not prune unconditional package declarations or change resolution.
 The current frontend selection is the manifest's `project.features`, without
 an additional command-line or environment override.
 
+Conditional local workspace edges use the same feature selection of their
+owning project:
+
+```toml
+[[targets.local-uses]]
+member = "network"
+target = "client"
+visibility = "private"
+requires-features = ["network"]
+```
+
+An absent or empty list retains the existing unconditional local-use contract.
+All listed features must be enabled. Selection precedes workspace edge resolution
+and does not change member feature selections. Set a member target's
+`default-build = false` when it should be compiled only when selected or reached
+through such an edge. Members still obey the workspace's declaration, loading,
+source validation, and package-provider restrictions.
+
 ## Platform Source Groups
 
 Format 2 can add source files when explicit platform predicates match:

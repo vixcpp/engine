@@ -82,6 +82,20 @@ target="unavailable"
     together.enabledFeatures.push_back("tiny");
     const auto bothFeatures = n::configure_native_features(together);
     require(bothFeatures.valid() && bothFeatures.project->targets.size() == 3, "combined feature predicates did not enable their target");
+    auto local = raw;
+    local.members = {{"member", "member"}};
+    local.targets.back().localUses = {{n::UsageVisibility::private_, "member", "optional", {"extra"}}};
+    require(!n::resolve_target_closure(local.targets, {"app"}).valid(), "unconfigured local feature edge was ignored");
+    const auto localOn = n::configure_native_features(local);
+    require(localOn.valid() && localOn.project->targets.back().localUses.size() == 1 &&
+        localOn.project->targets.back().localUses.front().requiresFeatures.empty(), "selected local edge was not configured");
+    local.enabledFeatures.clear();
+    const auto localOff = n::configure_native_features(local);
+    require(localOff.valid() && localOff.project->targets.back().localUses.empty(), "disabled local edge was retained");
+    local.targets.back().localUses.front().requiresFeatures = {"unknown"};
+    const auto localUnknown = n::configure_native_features(local);
+    require(!localUnknown.valid() && localUnknown.validation.issues.front().subject.find("local-uses") != std::string::npos,
+        "unknown local-use feature lost its constraint context");
     auto invalid = raw; invalid.enabledFeatures.push_back("tiny");
     const auto conflict = n::configure_native_features(invalid);
     require(!conflict.valid() && conflict.validation.issues.front().message.find("conflict") != std::string::npos, "feature conflict ignored");
@@ -157,6 +171,32 @@ target="unavailable"
     const auto executed = process::execute(command);
     require(executed.started && executed.exitCode == expected, "executable did not reflect selected features");
   }
+  void conditional_local_edges(const fs::path &root)
+  {
+    write(root / "member/vix.toml", "format=2\n[project]\nname=\"optional-member\"\n"
+        "[[targets]]\nname=\"optional\"\nkind=\"static\"\ndefault-build=false\nsources=[\"optional.cpp\"]\n"
+        "definitions={public=[\"HAS_LOCAL\"]}\n");
+    write(root / "member/optional.cpp", "int local_value(){return 41;}\n");
+    write(root / "main.cpp", "#ifdef HAS_LOCAL\nint local_value();int main(){return local_value();}\n"
+        "#else\nint main(){return 0;}\n#endif\n");
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    unsigned step = 0;
+    for (const bool enabled : {false, true, false, true})
+    {
+      write(root / "vix.toml", std::string{"format=2\n[project]\nname=\"conditional-local\"\nfeatures="} +
+          (enabled ? "[\"local\"]\n" : "[]\n") + "[[features]]\nname=\"local\"\n"
+          "[[workspace.members]]\nname=\"member\"\npath=\"member\"\n"
+          "[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n"
+          "[[targets.local-uses]]\nmember=\"member\"\ntarget=\"optional\"\nvisibility=\"private\"\nrequires-features=[\"local\"]\n");
+      const auto built = Engine{}.build(request); check(built); run(built, "app", enabled ? 41 : 0);
+      require(built.plan.artifacts.size() == (enabled ? 2U : 1U), "disabled local dependency entered the build closure");
+      if (step >= 2)
+        require(std::none_of(built.plan.tasks.begin(), built.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }),
+            "conditional local edge did not restore its historical object");
+      const auto warm = Engine{}.build(request); check(warm); require(warm.plan.tasks.empty(), "unchanged conditional local graph started work");
+      ++step;
+    }
+  }
   void live(const fs::path &root)
   {
     write(root / "main.cpp", "#ifdef HAS_EXTRA\nint optional_value();int main(){return optional_value();}\n#else\nint main(){return 0;}\n#endif\n");
@@ -197,6 +237,6 @@ int main()
 {
   model();
 #ifdef VIX_ENGINE_TEST_COMPILER
-  Root root; live(root.path);
+  Root root; live(root.path); conditional_local_edges(root.path / "conditional-local");
 #endif
 }

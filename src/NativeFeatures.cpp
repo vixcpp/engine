@@ -23,7 +23,8 @@ namespace vix::engine::native
   {
     return !project.features.empty() || !project.enabledFeatures.empty() ||
         std::any_of(project.targets.begin(), project.targets.end(), [](const auto &target) {
-          return !target.requiresFeatures.empty() || !target.featureUses.empty();
+          return !target.requiresFeatures.empty() || !target.featureUses.empty() ||
+              std::any_of(target.localUses.begin(), target.localUses.end(), [](const auto &use) { return !use.requiresFeatures.empty(); });
         });
   }
   ProjectValidationResult validate_native_feature_declarations(const NativeProject &project)
@@ -67,6 +68,8 @@ namespace vix::engine::native
     for (const auto &target : project.targets)
     {
       references(target.requiresFeatures, target.name + ".requires-features");
+      for (const auto &use : target.localUses)
+        references(use.requiresFeatures, target.name + ".local-uses.requires-features");
       if (target.featureUses.size() > featureLimit)
       { issue(target.name + ".feature-uses", "a target supports at most 256 conditional feature uses"); continue; }
       for (const auto &use : target.featureUses)
@@ -126,6 +129,8 @@ namespace vix::engine::native
       available.insert(target.name);
       for (const auto &use : target.featureUses)
         if (selected(use.requiresFeatures, enabled)) target.uses.push_back({use.visibility, use.target});
+      std::erase_if(target.localUses, [&](const auto &use) { return !selected(use.requiresFeatures, enabled); });
+      for (auto &use : target.localUses) use.requiresFeatures.clear();
       target.requiresFeatures.clear();
       target.featureUses.clear();
     }

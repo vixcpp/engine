@@ -257,11 +257,11 @@ namespace vix::engine::native
       target.localUses = table_array<LocalTargetUse>(table, "local-uses", path, false,
           [](const Table &use, const std::string &usePath)
           {
-            strict_keys(use, {"member", "target", "visibility"}, usePath);
+            strict_keys(use, {"member", "target", "visibility", "requires-features"}, usePath);
             const auto &visibilityNode = required(use, "visibility", usePath);
             return LocalTargetUse{visibility_value(string_value(visibilityNode, usePath + ".visibility"),
                 usePath + ".visibility", &visibilityNode), required_string(use, "member", usePath),
-                required_string(use, "target", usePath)};
+                required_string(use, "target", usePath), feature_names(use, "requires-features", usePath)};
           });
       target.packageUses = table_array<PackageTargetUse>(table, "package-uses", path, false,
                                                          [](const Table &use, const std::string &usePath)

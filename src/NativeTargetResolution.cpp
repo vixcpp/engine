@@ -1,6 +1,7 @@
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
 
+#include <algorithm>
 #include <map>
 #include <utility>
 
@@ -70,7 +71,8 @@ namespace vix::engine::native
     std::map<std::string, const NativeTarget *> byName;
     for (const auto &target : targets)
     {
-      if (!target.requiresFeatures.empty() || !target.featureUses.empty())
+      if (!target.requiresFeatures.empty() || !target.featureUses.empty() ||
+          std::any_of(target.localUses.begin(), target.localUses.end(), [](const auto &use) { return !use.requiresFeatures.empty(); }))
         result.issues.push_back("native features must be configured before target resolution: " + target.name);
       if (!byName.emplace(target.name, &target).second)
         result.issues.push_back("duplicate native target identity: " + target.name);
