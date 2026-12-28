@@ -343,7 +343,7 @@ namespace vix::engine::native
                                         std::string_view inputEvidence,
                                         std::string_view outputIdentity)
     {
-      return "native-link-publication-v1\n" + std::string{commandSignature} +
+      return "native-link-publication-v2\n" + std::string{commandSignature} +
              "\n" + std::string{inputEvidence} + "\n" +
              std::string{outputIdentity} + "\n";
     }
@@ -503,6 +503,19 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+    // Every selected target must retain a distinct artifact destination, even
+    // when another target is already cached. Names are not output identities:
+    // a static "core" and executable "libcore.a" otherwise share both their
+    // final file and operation-local output, invalidating publication evidence.
+    std::set<fs::path> artifactDestinations;
+    for (const auto &name : selected)
+    {
+      const auto &target = *targets.at(name);
+      if (target.kind != TargetKind::interface_library &&
+          !artifactDestinations.insert(plan.buildRoot / target_artifact_name(target.kind, name)).second)
+      { plan.issues.push_back("native targets have conflicting artifact output paths"); return plan; }
+    }
+
 
     bool needsC = false;
     for (const auto &name : selected)

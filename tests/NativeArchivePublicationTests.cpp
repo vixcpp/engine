@@ -6,6 +6,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 namespace fs = std::filesystem;
 using namespace vix::engine;
 namespace
@@ -59,6 +60,23 @@ sources=["core.cpp"]
   const auto warm = engine.build(request);
   check(warm);
   assert(warm.plan.tasks.empty() && warm.execution.tasksRun == 0);
+  // Version 1 cannot establish artifact ownership across interrupted colliding
+  // publications. Preserve compilation objects but requalify the archive once.
+  const fs::path receipt = archive.string() + ".vix-signature";
+  std::ifstream evidence(receipt, std::ios::binary);
+  std::string legacy{std::istreambuf_iterator<char>{evidence}, {}};
+  evidence.close();
+  const std::string currentPrefix = "native-link-publication-v2\n";
+  assert(legacy.starts_with(currentPrefix));
+  legacy.replace(0, currentPrefix.size(), "native-link-publication-v1\n");
+  write(receipt, legacy);
+  const auto qualified = engine.build(request);
+  check(qualified);
+  assert(qualified.plan.tasks.size() == 1 && qualified.plan.tasks.front().kind == BuildTaskKind::Archive);
+  assert(sha256_file(archive) == identity);
+  const auto qualifiedWarm = engine.build(request); check(qualifiedWarm);
+  assert(qualifiedWarm.plan.tasks.empty());
+
   write(source, "int answer(){return 42;}\n"); fs::last_write_time(source, timestamp);
   check(engine.build(request));
   assert(sha256_file(archive) != identity);
