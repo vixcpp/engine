@@ -164,6 +164,14 @@ namespace vix::engine::native
     NativeBuildInputSnapshot inputSnapshot;
     std::vector<NativeBuildInputSnapshot> inheritedInputSnapshots;
     std::vector<NativeEmittedArtifact> emittedArtifacts;
+    struct Inspection
+    {
+      BuildTask task;
+      NativeEmittedArtifact artifact;
+    };
+    // Explicit data-producing tasks on successfully published native artifacts.
+    // They use Engine's existing generated-file scheduler and cache contracts.
+    std::vector<Inspection> inspections;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 
@@ -171,6 +179,9 @@ namespace vix::engine::native
   // before execution and publication; distinct hardlink paths remain inputs.
   [[nodiscard]] bool native_plan_artifact_ownership_matches(
       const NativeBuildPlan &plan, std::string &diagnostic);
+
+  [[nodiscard]] bool native_input_snapshot_matches(
+      const NativeBuildInputSnapshot &snapshot, std::string &diagnostic);
 
   [[nodiscard]] bool native_plan_configuration_matches(
       const NativeBuildPlan &plan, std::string &diagnostic);

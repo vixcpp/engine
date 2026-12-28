@@ -50,6 +50,9 @@ namespace vix::engine::native
     // Exact size and FNV-1a content identity, using Engine's existing file
     // observation contract. This is not package authentication or an ABI promise.
     std::string contentIdentity;
+    // Present when source names an inspected machine artifact, using the
+    // SHA-256 identity actually observed by the inspection task.
+    std::string sourceContentIdentity;
   };
 
   [[nodiscard]] bool requests_native_artifact(const NativeBuildControls &controls, NativeArtifactKind kind) noexcept;

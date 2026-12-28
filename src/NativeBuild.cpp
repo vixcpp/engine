@@ -8,12 +8,15 @@
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/ArtifactPublication.hpp>
+#include <vix/engine/DependencyFile.hpp>
+#include "GeneratedFilesOperation.hpp"
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
 #include <vix/env/GetOr.hpp>
 #include <algorithm>
 #include <iterator>
+#include <map>
 #include <utility>
 namespace vix::engine
 {
@@ -70,6 +73,37 @@ namespace vix::engine
         primary.line = location->line; primary.column = location->column;
         finding.primary = std::move(primary);
       }
+    }
+
+    bool retain_published_compile_inputs(const native::NativeBuildPlan &plan,
+        native::NativeBuildInputSnapshot &snapshot, std::string &diagnostic)
+    {
+      snapshot = plan.inputSnapshot;
+      InputFingerprintSession observations;
+      ObjectCache cache(plan.buildRoot);
+      for (const auto &publication : plan.publications)
+        if (publication.compileObject)
+        {
+          std::vector<std::filesystem::path> dependencies;
+          if (!dependency_file_matches(publication.finalDependencyFile, publication.source, publication.finalPath, dependencies))
+          { diagnostic = "cannot retain published compiler dependency evidence for inspection"; return false; }
+          const auto inputs = observations.compute_input_hash(publication.source, dependencies);
+          if (!inputs) { diagnostic = "cannot observe published compilation inputs for inspection"; return false; }
+          const auto key = ObjectCache::compute_object_key(publication.source, *inputs, publication.commandHash, publication.buildFingerprint);
+          const auto entry = cache.read_entry(key);
+          const auto object = ObjectCache::file_content_identity(publication.finalPath);
+          if (!entry || !object || *object != entry->objectContentHash || entry->inputHash != *inputs)
+          { diagnostic = "published compilation inputs changed before artifact inspection"; return false; }
+          const auto retain = [&](const std::filesystem::path &file) {
+            const auto value = observations.compute_input_hash(file, {});
+            if (!value) return false;
+            const auto [found, inserted] = snapshot.files.emplace(file, *value);
+            return inserted || found->second == *value;
+          };
+          if (!retain(publication.source) || std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &file) { return !retain(file); }))
+          { diagnostic = "cannot retain coherent published compilation inputs for inspection"; return false; }
+        }
+      return native::native_input_snapshot_matches(snapshot, diagnostic);
     }
 
     struct StopObservation
@@ -194,21 +228,73 @@ namespace vix::engine
     if (result.published && ((options.stopRequested && options.stopRequested->load()) ||
         (signals && signals->signal())))
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
-    if (result.success() && !plan.emittedArtifacts.empty())
+    std::vector<native::NativeEmittedArtifact> inspected;
+    std::map<std::filesystem::path, std::string> inspectedContents;
+    if (result.success() && !plan.inspections.empty())
+    {
+      native::NativeBuildInputSnapshot inputs;
+      if (!retain_published_compile_inputs(plan, inputs, result.diagnostic))
+      { result.published = false; fail(result, result.diagnostic); return result; }
+      auto inspectionOptions = options;
+      inspectionOptions.projectDir = plan.projectRoot; inspectionOptions.buildDir = plan.buildRoot;
+      inspectionOptions.tasks.clear();
+      for (const auto &inspection : plan.inspections) inspectionOptions.tasks.push_back(inspection.task);
+      auto execution = execute_impl(inspectionOptions, signals);
+      const auto status = execution.status; const auto exit = execution.exitCode;
+      result.execution.tasksRun += execution.tasksRun; result.execution.tasksSkipped += execution.tasksSkipped;
+      result.execution.diagnosticsComplete = result.execution.diagnosticsComplete && execution.diagnosticsComplete;
+      result.execution.diagnostics.insert(result.execution.diagnostics.end(), std::make_move_iterator(execution.diagnostics.begin()), std::make_move_iterator(execution.diagnostics.end()));
+      result.execution.events.insert(result.execution.events.end(), std::make_move_iterator(execution.events.begin()), std::make_move_iterator(execution.events.end()));
+      for (const auto &inspection : plan.inspections)
+      {
+        const auto task = std::find_if(execution.taskResults.begin(), execution.taskResults.end(), [&](const auto &value) { return value.taskId == inspection.task.id; });
+        if (status != ExecutionStatus::Succeeded || exit != 0 || task == execution.taskResults.end() || !task->generatedFiles) continue;
+        auto artifact = inspection.artifact;
+        const auto &files = *task->generatedFiles;
+        if (files.files.size() != 1) { fail(result, "artifact inspection did not produce its single declared output"); break; }
+        artifact.path = files.directory / files.files.front().name;
+        inspectedContents.emplace(artifact.path, files.files.front().sha256);
+        const auto source = std::find_if(files.observedInputs.begin(), files.observedInputs.end(), [&](const auto &input) { return input.path == artifact.source; });
+        const auto tool = std::find_if(files.observedInputs.begin(), files.observedInputs.end(), [&](const auto &input) { return input.path == std::filesystem::path{inspection.task.command.front()}; });
+        if (source == files.observedInputs.end() || tool == files.observedInputs.end())
+        { fail(result, "artifact inspection lacks its observed input/tool provenance"); break; }
+        artifact.sourceContentIdentity = "sha256:" + source->sha256;
+        artifact.toolchainIdentity += "\ninspection-tool-sha256:" + tool->sha256;
+        inspected.push_back(std::move(artifact));
+      }
+      result.execution.taskResults.insert(result.execution.taskResults.end(), std::make_move_iterator(execution.taskResults.begin()), std::make_move_iterator(execution.taskResults.end()));
+      if (status != ExecutionStatus::Succeeded || exit != 0)
+      { result.published = false; fail(result, "native artifact inspection failed", status, exit ? exit : 1); return result; }
+      if (!result.success() || inspected.size() != plan.inspections.size() ||
+          !native::native_plan_configuration_matches(plan, result.diagnostic) ||
+          !native::native_input_snapshot_matches(inputs, result.diagnostic))
+      { result.published = false; fail(result, result.diagnostic.empty() ? "native artifact inspection is incomplete" : result.diagnostic); return result; }
+    }
+    if (result.success() && (!plan.emittedArtifacts.empty() || !inspected.empty()))
     {
       InputFingerprintSession outputs;
-      for (auto emitted : plan.emittedArtifacts)
-      {
+      const auto retain = [&](native::NativeEmittedArtifact emitted) {
         const auto identity = outputs.file_content_identity(emitted.path);
-        if (!identity || (!emitted.contentIdentity.empty() && *identity != emitted.contentIdentity))
+        bool verifiedInspection = true;
+        if (const auto expected = inspectedContents.find(emitted.path); expected != inspectedContents.end())
+        {
+          const auto sha = outputs.sha256_file_identity_bounded(emitted.path, 8 * 1024 * 1024);
+          const auto stable = outputs.file_content_identity(emitted.path);
+          const auto machine = outputs.sha256_file_identity_bounded(emitted.source, 64 * 1024 * 1024);
+          verifiedInspection = sha && *sha == expected->second && stable == identity && machine &&
+              emitted.sourceContentIdentity == "sha256:" + *machine;
+        }
+        if (!identity || !verifiedInspection || (!emitted.contentIdentity.empty() && *identity != emitted.contentIdentity))
         {
           result.emittedArtifacts.clear(); result.published = false;
           fail(result, "emitted native artifact is missing or changed after its verified observation: " + emitted.path.string());
-          break;
+          return false;
         }
         emitted.contentIdentity = *identity;
-        result.emittedArtifacts.push_back(std::move(emitted));
-      }
+        result.emittedArtifacts.push_back(std::move(emitted)); return true;
+      };
+      for (const auto &emitted : plan.emittedArtifacts) if (!retain(emitted)) break;
+      if (result.success()) for (auto &emitted : inspected) if (!retain(std::move(emitted))) break;
     }
     return result;
   }
@@ -433,7 +519,7 @@ namespace vix::engine
             request.controls.empty() ? nullptr : &request.controls);
       result.plan.configurationInputs.insert(result.plan.configurationInputs.end(), configurationInputs.begin(), configurationInputs.end());
       if (workspace) native::name_workspace_artifacts(result.plan, *workspace, request.target);
-      if (request.outputPath && result.plan.valid() && result.plan.emittedArtifacts.size() != 1)
+      if (request.outputPath && result.plan.valid() && result.plan.emittedArtifacts.size() + result.plan.inspections.size() != 1)
       {
         std::string ignored; (void)native::publish_native_plan_outputs(result.plan, result.execution, ignored);
         fail(result, "native output path is ambiguous: the emission request must produce exactly one file", ExecutionStatus::Unsupported, 2); return result;

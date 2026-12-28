@@ -153,8 +153,8 @@ uses={private=["core"]}
   for (const auto unsupported : {"disassembly"})
   {
     selection(request, unsupported); const auto invalid = engine.build(request);
-    require(!invalid.success() && invalid.execution.tasksRun == 0 && invalid.diagnostic.find("not supported") != std::string::npos,
-        "an unavailable inspection category was silently accepted");
+    require(!invalid.success() && invalid.execution.tasksRun == 0 && invalid.diagnostic.find("unsupported") != std::string::npos,
+        "an unavailable inspection category/target combination was silently accepted");
   }
   request.target = "app"; selection(request, "artifact");
   const auto validSource = read(root.path / "main.cpp");
@@ -226,7 +226,13 @@ kind="interface"
   const auto memberWarm = engine.build(scoped); check(memberWarm); require(memberWarm.execution.tasksRun == 0, "generated workspace emissions repeated work");
   scoped.cCompiler.clear(); selection(scoped, "artifact"); scoped.profile = "release";
   const auto memberFinal = engine.build(scoped); check(memberFinal); run(output(memberFinal, n::NativeArtifactKind::artifact).path, 41);
-  scoped.controls.compilerArguments.clear(); scoped.target = "member::shared";
+  selection(scoped, "disassembly");
+  const auto workspaceInspection = engine.build(scoped); check(workspaceInspection);
+  const auto &inspected = output(workspaceInspection, n::NativeArtifactKind::disassembly);
+  require(inspected.target == "member::app" && !inspected.sourceContentIdentity.empty() &&
+      read(inspected.path).find("<main>") != std::string::npos,
+      "workspace generated-source inspection lost its source closure or exposed an internal target identity");
+  scoped.controls.compilerArguments.clear(); scoped.target = "member::shared"; selection(scoped, "artifact");
   const auto shared = engine.build(scoped); check(shared);
   require(output(shared, n::NativeArtifactKind::artifact).producer == "native linker operation", "shared artifact provenance identifies an archive");
   selection(scoped, "assembly"); const auto sharedAssembly = engine.build(scoped); check(sharedAssembly);

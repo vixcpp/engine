@@ -1147,11 +1147,9 @@ native generators and host tools instead of discarding their contracts.
 `NativeBuildRequest::controls.emit` selects compiler results independently of a
 frontend. An absent selection retains an ordinary native build. The supported
 GCC/Clang backend produces `preprocessed`, `assembly`, `object`, `artifact` and
-`dependencies`, and `link-map`. `parse_native_artifact_selection("all")` selects exactly the
+`dependencies`, `link-map` and `disassembly`. `parse_native_artifact_selection("all")` selects exactly the
 first four categories. Comma-separated repetitions are deduplicated in canonical
-order. Empty, malformed and unknown categories fail explicitly. `disassembly`
-has a semantic category identity but is currently rejected as an unsupported
-operation; accepting its name does not execute an inspection.
+order. Empty, malformed and unknown categories fail explicitly.
 
 ```cpp
 #include <vix/engine/Engine.hpp>
@@ -1200,6 +1198,22 @@ payloads are rejected before replacing a valid destination. Legacy receipts
 without output identities require a new successful compilation; cache keys and
 input-fingerprint formats are unchanged. This local derived-artifact check does
 not replace cryptographic package verification.
+
+`disassembly` inspects a successfully published executable or shared library
+using `objdump -d` from the selected tool environment. It executes no user
+program. Static archives, interface libraries and imported artifacts are
+currently rejected by this inspection backend. Its ordinary generated-file task
+binds the actual tool and machine-input SHA-256 identities, ordered arguments,
+environment and configuration; verified reports are reused without another
+inspection. The returned `sourceContentIdentity` identifies those machine bytes.
+The compiler's discovered dependency closure is retained through inspection,
+including headers first observed during compilation. A changed input or failed
+inspection fails the requested build without certifying a report; a previously
+successful link can still be reused on retry. Reports use bounded stdout capture
+(8 MiB) and a private, verified output set. The tool and declared input set are
+limited to 64 MiB together by the existing generated-file task contract.
+This is a backend inspection, not a universal disassembler or a claim that a
+separate compiler assembly listing represents final executable instructions.
 
 `link-map` invokes the selected executable/shared-library link and exposes the
 map from that same operation. Archives, interface libraries and imports have no

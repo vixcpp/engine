@@ -361,6 +361,9 @@ namespace vix::engine::native
     for (auto &emitted : plan.emittedArtifacts)
       if (const auto found = plan.targetNames.find(emitted.target); found != plan.targetNames.end())
         emitted.target = found->second;
+    for (auto &inspection : plan.inspections)
+      if (const auto found = plan.targetNames.find(inspection.artifact.target); found != plan.targetNames.end())
+        inspection.artifact.target = found->second;
     plan.requestedTarget = requested.value_or("");
   }
 }

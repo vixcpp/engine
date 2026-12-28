@@ -803,6 +803,26 @@ namespace vix::engine::native
     return true;
   }
 
+  static bool input_snapshot_matches(const NativeBuildInputSnapshot &snapshot,
+      std::string &diagnostic, InputFingerprintSession &observations)
+  {
+    for (const auto &[file, expected] : snapshot.files)
+    {
+      const auto actual = observations.compute_input_hash(file, {});
+      if (!actual || *actual != expected)
+      { diagnostic = "native build source input changed after its observation: " + file.string(); return false; }
+    }
+    for (const auto &names : snapshot.includeNamespaces)
+      if (include_directory_identity(names.paths, names.generatedSourceDirectory, names.generatedDirectories) != names.identity)
+      { diagnostic = "native build include namespace changed after its observation"; return false; }
+    return true;
+  }
+  bool native_input_snapshot_matches(const NativeBuildInputSnapshot &snapshot, std::string &diagnostic)
+  {
+    InputFingerprintSession observations;
+    return input_snapshot_matches(snapshot, diagnostic, observations);
+  }
+
   bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic)
   {
     InputFingerprintSession observations;
@@ -810,20 +830,8 @@ namespace vix::engine::native
     for (const auto &files : plan.generatedFileSets)
       if (!files || !vix::engine::detail::generated_file_set_matches(*files, observations))
       { diagnostic = "prepared generated output set changed during native build"; return false; }
-    const auto snapshotMatches = [&](const NativeBuildInputSnapshot &snapshot) {
-      for (const auto &[file, expected] : snapshot.files)
-      {
-        const auto actual = observations.compute_input_hash(file, {});
-        if (!actual || *actual != expected)
-        { diagnostic = "native build source input changed after its observation: " + file.string(); return false; }
-      }
-      for (const auto &names : snapshot.includeNamespaces)
-        if (include_directory_identity(names.paths, names.generatedSourceDirectory, names.generatedDirectories) != names.identity)
-        { diagnostic = "native build include namespace changed after its observation"; return false; }
-      return true;
-    };
-    if (!snapshotMatches(plan.inputSnapshot)) return false;
-    for (const auto &snapshot : plan.inheritedInputSnapshots) if (!snapshotMatches(snapshot)) return false;
+    if (!input_snapshot_matches(plan.inputSnapshot, diagnostic, observations)) return false;
+    for (const auto &snapshot : plan.inheritedInputSnapshots) if (!input_snapshot_matches(snapshot, diagnostic, observations)) return false;
     return true;
   }
 
@@ -875,6 +883,7 @@ namespace vix::engine::native
     if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
     const bool produceFinal = native_emission_requires_final_artifact(controls);
+    const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
     plan.role = role;
     const std::string taskPrefix = role == NativeBuildRole::host ? "host:" : "";
@@ -963,6 +972,9 @@ namespace vix::engine::native
         const auto &target = *targets.at(name);
         if (!controls.compilerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library))
         { plan.issues.push_back("compiler arguments require a locally compiled selected target: " + name); return plan; }
+        if (requests_native_artifact(controls, NativeArtifactKind::disassembly) &&
+            (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
+        { plan.issues.push_back("disassembly currently requires a locally linked executable or shared library; archives, interfaces and imports are unsupported by this inspection backend: " + name); return plan; }
         if (requests_native_artifact(controls, NativeArtifactKind::link_map) &&
             (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
         { plan.issues.push_back("link-map requires a selected executable or shared-library link, not an archive or import: " + name); return plan; }
@@ -1329,7 +1341,7 @@ namespace vix::engine::native
             std::any_of(command.begin(), command.end(), [&](const auto &argument) { return !retain(argument); }))
         { plan.issues.push_back("native emission metadata exceeds 16 MiB"); return; }
         plan.emittedArtifacts.push_back({category, name, source, path, std::move(producer), plan.compilerIdentity,
-            std::string{profile}, plan.configurationIdentity, command, {}});
+            std::string{profile}, plan.configurationIdentity, command, {}, {}});
       };
       const bool compileProbe = compileTest && name == compileTest->target;
       bool dependencyDirty = false;
@@ -1377,7 +1389,7 @@ namespace vix::engine::native
         const auto [observed, inserted] = importedContentIdentities.emplace(input, *after);
         if (!inserted && observed->second != *after)
         { plan.issues.push_back("imported native library changed during native planning"); return false; }
-        if (role == NativeBuildRole::host)
+        if (retainInputSnapshot)
         {
           const auto snapshot = inputFingerprints.compute_input_hash(input, {});
           if (!snapshot) { plan.issues.push_back("cannot snapshot host imported library"); return false; }
@@ -1648,7 +1660,7 @@ namespace vix::engine::native
               source.string());
           return false;
         }
-        if (role == NativeBuildRole::host)
+        if (retainInputSnapshot)
         {
           const auto retain = [&](const fs::path &file) {
             const auto snapshot = inputFingerprints.compute_input_hash(file, {});
@@ -1657,11 +1669,11 @@ namespace vix::engine::native
             return inserted || found->second == *snapshot;
           };
           if (!retain(source) || std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &file) { return !retain(file); }))
-          { plan.issues.push_back("cannot retain coherent host compilation input observations"); return false; }
+          { plan.issues.push_back("cannot retain coherent native compilation input observations"); return false; }
           auto namespacePaths = includeDirectories;
           namespacePaths.insert(namespacePaths.end(), candidateDirectories.begin(), candidateDirectories.end());
           auto namespaceIdentity = include_directory_identity(namespacePaths, generatedSourceDirectory, plan.generatedDirectories);
-          if (namespaceIdentity.empty()) { plan.issues.push_back("cannot retain host include namespace"); return false; }
+          if (namespaceIdentity.empty()) { plan.issues.push_back("cannot retain native include namespace"); return false; }
           plan.inputSnapshot.includeNamespaces.push_back({std::move(namespacePaths), generatedSourceDirectory, plan.generatedDirectories, std::move(namespaceIdentity)});
         }
         bool compileDirty = compileProbe || !cached.hit || candidateDirectoryChanged;
@@ -2208,6 +2220,42 @@ namespace vix::engine::native
     for (const auto &name : selection.dependencyOrder)
       if (!planTarget(name))
         break;
+    if (plan.valid() && requests_native_artifact(controls, NativeArtifactKind::disassembly))
+    {
+      const auto inspector = resolve_native_executable("objdump", plan.projectRoot, environment);
+      if (!inspector) plan.issues.push_back("disassembly requires a compatible objdump executable in the selected tool environment");
+      else for (const auto &artifact : plan.artifacts)
+        if (exposedTargets.contains(artifact.target))
+        {
+          if (plan.inspections.size() + plan.emittedArtifacts.size() >= 16384)
+          { plan.issues.push_back("native emission exceeds 16384 output records"); break; }
+          BuildTask task; task.id = taskPrefix + "inspect:disassembly:" + artifact.target;
+          task.kind = BuildTaskKind::Generate; task.workingDirectory = plan.projectRoot;
+          task.inheritEnvironment = false; task.environment = {{"LC_ALL", "C"}};
+          if (const auto selectedPath = native_environment_value(environment, "PATH")) task.environment.emplace_back("PATH", *selectedPath);
+          task.command = {inspector->string(), "-d", "--", "{input:0}"};
+          task.commandHash = sha256_hex("native-disassembly-v1\n" + plan.configurationIdentity);
+          auto recipe = std::make_shared<GeneratedFilesTask>();
+          recipe->stateRoot = plan.buildRoot / ".vix-generators" / "inspections";
+          recipe->isolatedWorkingDirectory = true;
+          recipe->inputs = {{artifact.path, {}, {}}};
+          recipe->outputs = {"disassembly.txt"}; recipe->stdoutOutput = recipe->outputs.front();
+          task.generation = std::move(recipe);
+          NativeEmittedArtifact emitted{NativeArtifactKind::disassembly, artifact.target, artifact.path, {},
+              "objdump disassembly of the published native machine artifact", plan.compilerIdentity,
+              std::string{profile}, plan.configurationIdentity, task.command, {}, {}};
+          emitted.command.back() = artifact.path.string();
+          std::size_t bytes = emitted.target.size() + emitted.source.string().size() + emitted.producer.size() +
+              emitted.toolchainIdentity.size() + emitted.configurationIdentity.size() + task.commandHash.size() +
+              task.workingDirectory.string().size() + task.generation->stateRoot.string().size() + 256;
+          for (const auto &argument : task.command) bytes += argument.size();
+          for (const auto &[key, value] : task.environment) bytes += key.size() + value.size();
+          if (bytes > 16 * 1024 * 1024 - emittedMetadataBytes)
+          { plan.issues.push_back("native emission metadata exceeds 16 MiB"); break; }
+          emittedMetadataBytes += bytes;
+          plan.inspections.push_back({std::move(task), std::move(emitted)});
+        }
+    }
     for (auto &artifact : plan.artifacts) artifact.role = role;
     if (plan.issues.empty())
     {

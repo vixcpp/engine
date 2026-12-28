@@ -56,7 +56,8 @@ namespace vix::engine::native
   bool native_emission_requires_final_artifact(const NativeBuildControls &controls) noexcept
   {
     return !controls.emit || requests_native_artifact(controls, NativeArtifactKind::artifact) ||
-        requests_native_artifact(controls, NativeArtifactKind::link_map);
+        requests_native_artifact(controls, NativeArtifactKind::link_map) ||
+        requests_native_artifact(controls, NativeArtifactKind::disassembly);
   }
 
   std::string native_build_controls_issue(const NativeBuildControls &controls)
@@ -66,8 +67,6 @@ namespace vix::engine::native
       if (controls.emit->empty() || controls.emit->size() > categories.size()) return "artifact selection must contain between one and seven categories";
       for (const auto kind : *controls.emit)
         if (std::find(categories.begin(), categories.end(), kind) == categories.end()) return "unsupported native artifact category";
-      if (requests_native_artifact(controls, NativeArtifactKind::disassembly))
-        return "disassembly emission is not supported by the current native toolchain backend";
       if (!controls.linkerArguments.empty() && !native_emission_requires_final_artifact(controls))
         return "linker arguments require emission of a final linked artifact";
     }

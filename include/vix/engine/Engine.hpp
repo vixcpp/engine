@@ -34,7 +34,8 @@ namespace vix::engine
         const NativePreparationRequest &request, const Options &options,
         const InterruptionScope &signals) const;
     // Low-level orchestration for frontends already holding NativeBuildLock.
-    // Uses exactly plan.tasks, validates configuration, executes and publishes.
+    // Executes the declared native tasks and post-publication inspections,
+    // validating their configuration and publication evidence.
     [[nodiscard]] NativePlanExecution execute_native_plan(
         const native::NativeBuildPlan &plan, const Options &options) const;
     // Borrow an operation-wide scope through publication. Its signal policy
