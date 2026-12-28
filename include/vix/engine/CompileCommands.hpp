@@ -80,6 +80,10 @@ namespace vix::engine
    * @return Parsed argv tokens
    */
   std::vector<std::string> split_compile_command(const std::string &command);
+  // Checked argument tokenization for compiler evidence, without executing a
+  // shell. Preserves quoted empty arguments and rejects incomplete quoting,
+  // a trailing escape or NUL. The legacy splitter keeps its best-effort policy.
+  std::optional<std::vector<std::string>> parse_compile_command_arguments(const std::string &command);
 
   /**
    * @brief Parse compile_commands.json content.

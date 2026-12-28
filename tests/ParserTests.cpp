@@ -55,5 +55,14 @@ int main()
   assert(tokens.at(1) == "two words.cpp");
   assert(tokens.at(2) == "-DNAME=\"value\"");
 
+  const auto observedTokens = parse_compile_command_arguments("c++ \"two words.cpp\" -DNAME=\\\"value\\\"");
+  assert(observedTokens && *observedTokens == tokens);
+  for (const auto &incomplete : {std::string{"c++ \"unfinished"}, std::string{"c++ 'unfinished"},
+      std::string{"c++ dangling\\"}, std::string{"cc\0hidden", 9}})
+    assert(!parse_compile_command_arguments(incomplete));
+  const auto empty = parse_compile_command_arguments("   "); assert(empty && empty->empty());
+  const auto quoted = parse_compile_command_arguments("tool \"\" '' 'literal\\path' \"literal\\path\"");
+  assert(quoted && *quoted == std::vector<std::string>({"tool", "", "", "literal\\path", "literal\\path"}));
+  assert(split_compile_command("tool \"unfinished") == std::vector<std::string>({"tool", "unfinished"}));
   return 0;
 }

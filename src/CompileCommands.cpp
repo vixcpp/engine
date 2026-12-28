@@ -208,7 +208,7 @@ namespace vix::engine
     return buildDir / "compile_commands.json";
   }
 
-  std::vector<std::string> split_compile_command(const std::string &command)
+  static std::vector<std::string> tokenize_compile_command(const std::string &command, bool &complete, bool checked)
   {
     std::vector<std::string> tokens;
     std::string current;
@@ -216,17 +216,26 @@ namespace vix::engine
     bool inSingleQuote = false;
     bool inDoubleQuote = false;
     bool escaped = false;
+    bool tokenStarted = false;
+    const auto finish = [&] {
+      if (checked && tokenStarted && current.empty()) tokens.emplace_back();
+      else push_token_if_not_empty(tokens, current);
+      tokenStarted = false;
+    };
 
     for (char c : command)
     {
+      if (escaped || inSingleQuote || inDoubleQuote || !is_space(c)) tokenStarted = true;
       if (escaped)
       {
+        if (checked && inDoubleQuote && c != '"' && c != '\\' && c != '$' && c != '`' && c != '\n')
+          current.push_back('\\');
         current.push_back(c);
         escaped = false;
         continue;
       }
 
-      if (c == '\\')
+      if (c == '\\' && !(checked && inSingleQuote))
       {
         escaped = true;
         continue;
@@ -266,18 +275,33 @@ namespace vix::engine
 
       if (is_space(c))
       {
-        push_token_if_not_empty(tokens, current);
+        finish();
         continue;
       }
 
       current.push_back(c);
     }
 
+    complete = !inSingleQuote && !inDoubleQuote && !escaped && command.find('\0') == std::string::npos;
     if (escaped)
       current.push_back('\\');
 
-    push_token_if_not_empty(tokens, current);
+    finish();
 
+    return tokens;
+  }
+
+  std::vector<std::string> split_compile_command(const std::string &command)
+  {
+    bool complete = false;
+    return tokenize_compile_command(command, complete, false);
+  }
+
+  std::optional<std::vector<std::string>> parse_compile_command_arguments(const std::string &command)
+  {
+    bool complete = false;
+    auto tokens = tokenize_compile_command(command, complete, true);
+    if (!complete) return std::nullopt;
     return tokens;
   }
 
