@@ -69,8 +69,12 @@ namespace vix::engine::native
     TargetSelection result;
     std::map<std::string, const NativeTarget *> byName;
     for (const auto &target : targets)
+    {
+      if (!target.requiresFeatures.empty() || !target.featureUses.empty())
+        result.issues.push_back("native features must be configured before target resolution: " + target.name);
       if (!byName.emplace(target.name, &target).second)
         result.issues.push_back("duplicate native target identity: " + target.name);
+    }
     if (!result.valid()) return result;
 
     auto pending = roots;

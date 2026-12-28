@@ -1,5 +1,6 @@
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <array>
@@ -160,7 +161,7 @@ namespace vix::engine::native
     const auto &rootProject = workspace.projects.front();
     std::size_t targets = 0, edges = 0;
     std::set<std::string> members;
-    for (const auto &project : workspace.projects)
+    for (auto &project : workspace.projects)
     {
       if (stopped(observation)) { result.cancelled = true; return result; }
       if (!members.insert(project.member).second)
@@ -168,6 +169,17 @@ namespace vix::engine::native
       const auto constraints = project.member == "." ? ProjectValidationResult{} : validate_native_project(project.project);
       if (!constraints.valid())
       { fail(result, constraints.issues.front().subject, constraints.issues.front().message, project.root / "vix.toml"); return result; }
+      // Loading budgets cover declarations, including disabled targets.
+      if (project.project.targets.size() > targetLimit - targets)
+      { fail(result, "targets", "workspace exceeds the 100000-target loading budget", project.root / "vix.toml"); return result; }
+      targets += project.project.targets.size();
+      if (has_native_feature_configuration(project.project))
+      {
+        auto configured = configure_native_features(project.project);
+        if (!configured.valid())
+        { fail(result, configured.validation.issues.front().subject, configured.validation.issues.front().message, project.root / "vix.toml"); return result; }
+        project.project = std::move(*configured.project);
+      }
       const auto paths = validate_native_project_paths(project.project, project.root);
       if (!paths.valid())
       { fail(result, paths.issues.front().subject, paths.issues.front().message, project.root / "vix.toml"); return result; }
@@ -176,9 +188,6 @@ namespace vix::engine::native
       for (const auto &test : project.project.tests)
         if (test.name.find("::") != std::string::npos || test.name.find('\0') != std::string::npos)
         { fail(result, "tests.name", "workspace test names cannot contain '::' or NUL", project.root / "vix.toml"); return result; }
-      if (project.project.targets.size() > targetLimit - targets)
-      { fail(result, "targets", "workspace exceeds the 100000-target loading budget", project.root / "vix.toml"); return result; }
-      targets += project.project.targets.size();
       workspace.configurationInputs.push_back({project.root / "vix.toml", project.manifestIdentity});
       for (const auto &target : project.project.targets)
       {

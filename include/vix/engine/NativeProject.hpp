@@ -185,6 +185,19 @@ namespace vix::engine::native
     std::vector<std::pair<std::string, std::string>> values{};
   };
 
+  struct NativeFeature
+  {
+    std::string name;
+    std::vector<std::string> requiresFeatures{};
+    std::vector<std::string> conflicts{};
+  };
+  struct NativeFeatureTargetUse
+  {
+    UsageVisibility visibility{UsageVisibility::private_};
+    std::string target;
+    std::vector<std::string> requiresFeatures;
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -218,6 +231,8 @@ namespace vix::engine::native
       std::vector<NativeArchitecture> architectures;
     };
     std::vector<SourceGroup> sourceGroups{};
+    std::vector<std::string> requiresFeatures{}; // All named features must be enabled.
+    std::vector<NativeFeatureTargetUse> featureUses{};
   };
 
   struct TestRegistration
@@ -245,6 +260,8 @@ namespace vix::engine::native
     std::vector<PackageRequirement> packages{};
     std::optional<CStandard> cStandard{};
     std::vector<WorkspaceMember> members{};
+    std::vector<NativeFeature> features{};
+    std::vector<std::string> enabledFeatures{}; // Explicit selection, plus resolved requirements after configuration.
   };
 }
 #endif

@@ -2,6 +2,7 @@
 #include "NativeCompileRequirements.hpp"
 #include "ConfiguredHeaderTemplate.hpp"
 #include "NativeSourceSelectionInternal.hpp"
+#include <vix/engine/NativeFeatures.hpp>
 #include <set>
 #include <map>
 #include <algorithm>
@@ -201,6 +202,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_compile_requirement: return "invalid_compile_requirement";
     case ProjectValidationCode::invalid_configured_header: return "invalid_configured_header";
     case ProjectValidationCode::invalid_source_condition: return "invalid_source_condition";
+    case ProjectValidationCode::invalid_feature: return "invalid_feature";
     }
     return "unknown_constraint";
   }
@@ -230,7 +232,7 @@ namespace vix::engine::native
 
   ProjectValidationResult validate_native_project(const NativeProject &project)
   {
-    ProjectValidationResult result;
+    auto result = validate_native_feature_declarations(project);
     if (project.format != 1 && project.format != 2)
       add(result, ProjectValidationCode::unsupported_format, "format", "native project format must be 1 or 2");
     if (project.cStandard && (project.format < 2 || !valid_c_standard(*project.cStandard)))

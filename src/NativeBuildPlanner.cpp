@@ -1,5 +1,6 @@
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
+#include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 
 #include <vix/engine/CompilationPolicy.hpp>
@@ -1710,7 +1711,20 @@ namespace vix::engine::native
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const TestRegistration *compileTest)
   {
-    return plan_native_project_impl(project, projectRoot, buildRoot,
+    NativeFeatureConfiguration configured;
+    const auto *effective = &project;
+    if (has_native_feature_configuration(project))
+    {
+      configured = configure_native_features(project);
+      if (!configured.valid())
+      {
+        NativeBuildPlan invalid;
+        for (const auto &issue : configured.validation.issues) invalid.issues.push_back(issue.message);
+        return invalid;
+      }
+      effective = &*configured.project;
+    }
+    return plan_native_project_impl(*effective, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, false,
         std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest);

@@ -1,5 +1,6 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeManifest.hpp>
+#include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
@@ -227,9 +228,21 @@ namespace vix::engine
       const auto validated = native::validate_native_project(result.project);
       if (!validated.valid())
       { constraint_failure(result, validated); return result; }
-      const auto paths = native::validate_native_project_paths(result.project, root);
-      if (!paths.valid())
-      { constraint_failure(result, paths); return result; }
+      const bool workspaceDeclared = !result.project.members.empty() || std::any_of(result.project.targets.begin(), result.project.targets.end(),
+          [](const auto &target) { return !target.localUses.empty(); });
+      const bool featuresInWorkspace = workspaceDeclared && native::has_native_feature_configuration(result.project);
+      if (!featuresInWorkspace && native::has_native_feature_configuration(result.project))
+      {
+        auto configured = native::configure_native_features(result.project);
+        if (!configured.valid()) { constraint_failure(result, configured.validation); return result; }
+        result.project = std::move(*configured.project);
+      }
+      if (!featuresInWorkspace)
+      {
+        const auto paths = native::validate_native_project_paths(result.project, root);
+        if (!paths.valid())
+        { constraint_failure(result, paths); return result; }
+      }
       if (!request.resolvedTargets.empty() && request.resolvedManifestIdentity != documentIdentity)
       { fail(result, "resolved native dependencies do not match the current root manifest"); return result; }
       std::optional<native::NativeWorkspace> workspace;
@@ -237,8 +250,7 @@ namespace vix::engine
       auto requestedTarget = request.target;
       std::set<std::string> defaultTargets;
       std::optional<native::TestRegistration> compileTest;
-      if (!result.project.members.empty() || std::any_of(result.project.targets.begin(), result.project.targets.end(),
-          [](const auto &target) { return !target.localUses.empty(); }))
+      if (workspaceDeclared)
       {
         if (!request.resolvedTargets.empty())
         { fail(result, "local workspace loading cannot be combined with an external dependency graph", ExecutionStatus::Unsupported, 2); return result; }
@@ -249,6 +261,7 @@ namespace vix::engine
         if (!loaded.valid())
         { manifest_failure(result, loaded.issues.front()); return result; }
         workspace = std::move(*loaded.value);
+        if (featuresInWorkspace) result.project = workspace->projects.front().project;
         if (requestedTarget)
         {
           const auto found = workspace->targetIdentities.find(*requestedTarget);

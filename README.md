@@ -298,6 +298,74 @@ CMake script for exact nonzero expectations. The script observes the program
 directly; environment setup occurs outside that observation so a signal cannot
 be mistaken for an expected numeric failure.
 
+## Native Features
+
+Format 2 supports a finite, explicitly selected feature graph:
+
+```toml
+[project]
+name = "application"
+features = ["network"]
+
+[[features]]
+name = "tasks"
+
+[[features]]
+name = "network"
+requires = ["tasks"]
+conflicts = ["offline"]
+
+[[features]]
+name = "offline"
+
+[[targets]]
+name = "network"
+kind = "static"
+requires-features = ["network"]
+sources = ["network.cpp"]
+
+[[targets]]
+name = "app"
+kind = "executable"
+sources = ["main.cpp"]
+
+[[targets.feature-uses]]
+target = "network"
+visibility = "private"
+requires-features = ["network"]
+```
+
+Only names in `project.features` and their transitive `requires` closure are
+enabled. Feature definitions do not enable themselves. Conflicts are enforced
+if either enabled feature declares them. Undefined names, duplicate references,
+self-conflicts, dependency cycles (including disabled branches), unknown fields,
+and wrong types fail explicitly. Names are unique ASCII identifiers of 1 to 128
+bytes using letters, digits, `_`, and `-`. There are at most 256 features per
+project, 256 entries per feature list, and 256 feature uses per target.
+
+All names in a target's `requires-features` must be enabled. Disabled targets
+and their registered tests are absent from the effective build graph; their
+sources, templates, compilation and link inputs are not prepared. Their existing
+artifacts are preserved but do not make the targets available. Unconditional
+edges to disabled targets fail instead of silently substituting another target.
+Conditional uses are appended after unconditional uses, in declaration order,
+and participate in the existing visibility, cycle, toolchain, cache, and
+successful-link contracts. No expression language or process runs during this
+configuration.
+
+`NativeFeatures.hpp` exposes owned, independent configuration results and pure
+validation. Keep the parsed declarations if another selection will be configured
+later; returned projects are projections, not replacements for the source
+manifest. Configure these declarations before low-level target/language resolution;
+unconfigured conditional edges are rejected. The result records the sorted enabled closure. Each workspace member
+and each locked native package retains its own feature selection. Root features
+do not implicitly enable member/package features. An export referencing a
+disabled native target is invalid. Public package identity and all declared
+package dependencies retain their existing lock and integrity requirements;
+features do not prune unconditional package declarations or change resolution.
+The current frontend selection is the manifest's `project.features`, without
+an additional command-line or environment override.
+
 ## Platform Source Groups
 
 Format 2 can add source files when explicit platform predicates match:

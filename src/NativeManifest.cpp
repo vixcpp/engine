@@ -18,6 +18,19 @@ namespace vix::engine::native
             std::to_string(minimum) + " and " + std::to_string(maximum), &node);
       return *value;
     }
+    std::vector<std::string> feature_names(const Table &table, std::string_view key, const std::string &path, bool needed = false)
+    {
+      const auto *node = table.get(key);
+      if (!node)
+      {
+        if (needed) (void)required(table, key, path);
+        return {};
+      }
+      const auto field = path.empty() ? std::string{key} : path + "." + std::string{key};
+      if (as_array(*node, field).size() > 256)
+        fail(ParseErrorCode::invalid_value, field, "a feature list supports at most 256 entries", node);
+      return string_array(*node, field);
+    }
     std::vector<std::string> visibility_array(const Table &table, std::string_view key, const std::string &path)
     {
       const auto *node = table.get(key);
@@ -120,9 +133,19 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers", "requires-features", "feature-uses"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
+      target.requiresFeatures = feature_names(table, "requires-features", path);
+      if (const auto *uses = table.get("feature-uses"))
+        if (as_array(*uses, path + ".feature-uses").size() > 256)
+          fail(ParseErrorCode::invalid_value, path + ".feature-uses", "a target supports at most 256 conditional uses", uses);
+      target.featureUses = table_array<NativeFeatureTargetUse>(table, "feature-uses", path, false,
+          [&](const Table &use, const std::string &field) {
+            strict_keys(use, {"target", "visibility", "requires-features"}, field);
+            return NativeFeatureTargetUse{visibility_value(required_string(use, "visibility", field), field + ".visibility", use.get("visibility")),
+                required_string(use, "target", field), feature_names(use, "requires-features", field, true)};
+          });
       if (const auto *selected = table.get("default-build"))
       {
         if (!selected->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".default-build", "expected a boolean", selected);
@@ -265,12 +288,22 @@ namespace vix::engine::native
       NativeProject project;
       project.format = format_value(root, 2);
       if (project.format == 1) strict_keys(root, {"format", "project", "packages", "targets", "tests"}, "");
-      else strict_keys(root, {"format", "project", "packages", "targets", "tests", "workspace"}, "");
+      else strict_keys(root, {"format", "project", "packages", "targets", "tests", "workspace", "features"}, "");
       const auto &projectNode = required(root, "project", "");
       const auto &projectTable = as_table(projectNode, "project");
       if (project.format == 1) strict_keys(projectTable, {"name", "cxx-standard"}, "project");
-      else strict_keys(projectTable, {"name", "cxx-standard", "c-standard"}, "project");
+      else strict_keys(projectTable, {"name", "cxx-standard", "c-standard", "features"}, "project");
       project.name = required_string(projectTable, "name", "project");
+      project.enabledFeatures = feature_names(projectTable, "features", "project");
+      if (const auto *features = root.get("features"))
+        if (as_array(*features, "features").size() > 256)
+          fail(ParseErrorCode::invalid_value, "features", "a project supports at most 256 features", features);
+      project.features = table_array<NativeFeature>(root, "features", "", false,
+          [&](const Table &feature, const std::string &field) {
+            strict_keys(feature, {"name", "requires", "conflicts"}, field);
+            return NativeFeature{required_string(feature, "name", field),
+                feature_names(feature, "requires", field), feature_names(feature, "conflicts", field)};
+          });
       if (const auto standard = optional_string(projectTable, "c-standard", "project"))
         project.cStandard = c_standard_value(*standard, "project.c-standard", projectTable.get("c-standard"));
       if (const auto standard = optional_string(projectTable, "cxx-standard", "project"))
