@@ -120,6 +120,99 @@ uses={private=["public-owner"]}
     require(warm.plan.minimumCxxStandards == built.plan.minimumCxxStandards, "cache-only plan lost language requirements");
   }
 
+  void c_requirements(const fs::path &root)
+  {
+    write(root / "vix.toml", R"(format=2
+[project]
+name="c-minimum-requirements"
+c-standard="c99"
+[[targets]]
+name="api"
+kind="interface"
+c-standard="c11"
+[[targets]]
+name="relay"
+kind="interface"
+uses={interface=["api"]}
+[[targets]]
+name="private-owner"
+kind="static"
+sources=["private.c"]
+uses={private=["relay"]}
+[[targets]]
+name="interface-owner"
+kind="static"
+sources=["interface.c"]
+uses={interface=["relay"]}
+[[targets]]
+name="private-consumer"
+kind="executable"
+sources=["private-main.c"]
+uses={private=["private-owner"]}
+[[targets]]
+name="interface-consumer"
+kind="executable"
+sources=["interface-main.c","part.cpp"]
+uses={private=["interface-owner"]}
+[[targets]]
+name="modern"
+kind="static"
+c-standard="c17"
+sources=["modern.c"]
+[[targets]]
+name="public-consumer"
+kind="executable"
+sources=["public-main.c"]
+uses={private=["modern"]}
+)");
+    const std::string mode99 = "#if __STDC_VERSION__ != 199901L\n#error private C requirement leaked\n#endif\n";
+    const std::string mode11 = "#if __STDC_VERSION__ != 201112L\n#error C11 requirement was not propagated\n#endif\n";
+    const std::string mode17 = "#if __STDC_VERSION__ != 201710L\n#error C17 requirement was not propagated\n#endif\n";
+    write(root / "private.c", mode11 + "int hidden(void);int hidden(void){return 99;}\n");
+    write(root / "interface.c", mode99 + "int exposed(void);int exposed(void){return 11;}\n");
+    write(root / "private-main.c", mode99 + "int hidden(void);int main(void){return hidden()!=99;}\n");
+    write(root / "interface-main.c", mode11 + "int exposed(void);int main(void){return exposed()!=11;}\n");
+    write(root / "part.cpp", "#if __cplusplus!=202002L\n#error C standard changed the C++ mode\n#endif\nint part(){return 0;}\n");
+    write(root / "modern.c", mode17 + "int modern(void);int modern(void){return 17;}\n");
+    write(root / "public-main.c", mode17 + "int modern(void);int main(void){return modern()!=17;}\n");
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.profile = "release"; request.jobs = 2;
+    const auto built = Engine{}.build(request); check(built);
+    run(built, "private-consumer", ""); run(built, "interface-consumer", ""); run(built, "public-consumer", "");
+    for (const auto &[name, standard] : {
+        std::pair{"private-owner", native::CStandard::c11},
+        std::pair{"interface-owner", native::CStandard::c99},
+        std::pair{"private-consumer", native::CStandard::c99},
+        std::pair{"interface-consumer", native::CStandard::c11},
+        std::pair{"modern", native::CStandard::c17},
+        std::pair{"public-consumer", native::CStandard::c17}})
+      require(built.plan.minimumCStandards.at(name) == standard, "structured C mode differs from actual compilation");
+    require(built.plan.minimumCxxStandards.at("interface-consumer") == native::CxxStandard::cxx20,
+        "mixed target lost its independent C++ minimum");
+    const auto warm = Engine{}.build(request); check(warm);
+    require(warm.plan.tasks.empty(), "unchanged C requirements started work");
+    require(warm.plan.minimumCStandards == built.plan.minimumCStandards, "cache-only plan lost C requirements");
+    const auto member = root / "member";
+    fs::create_directory(member);
+    for (const auto *name : {"vix.toml", "private.c", "interface.c", "private-main.c", "interface-main.c", "part.cpp", "modern.c", "public-main.c"})
+      fs::rename(root / name, member / name);
+    write(root / "vix.toml", "format=2\n[project]\nname=\"c-workspace\"\nc-standard=\"c17\"\n"
+        "[[workspace.members]]\nname=\"member\"\npath=\"member\"\n"
+        "[[workspace.members]]\nname=\"independent\"\npath=\"independent\"\n");
+    write(root / "independent/vix.toml", "format=2\n[project]\nname=\"c-independent\"\n"
+        "[[targets]]\nname=\"no-c-requirement\"\nkind=\"interface\"\n"
+        "[[targets]]\nname=\"implementation-default\"\nkind=\"static\"\nsources=[\"default.c\"]\n"
+        "[[targets]]\nname=\"app\"\nkind=\"executable\"\nc-standard=\"c11\"\nsources=[\"main.c\"]\n"
+        "uses={private=[\"no-c-requirement\",\"implementation-default\"]}\n");
+    write(root / "independent/default.c", mode17 + "int default_value(void);int default_value(void){return 0;}\n");
+    write(root / "independent/main.c", mode11 + "int default_value(void);int main(void){return default_value();}\n");
+    const auto workspace = Engine{}.build(request); check(workspace);
+    run(workspace, "member::private-consumer", ""); run(workspace, "member::interface-consumer", "");
+    run(workspace, "member::public-consumer", ""); run(workspace, "independent::app", "");
+    const auto workspaceWarm = Engine{}.build(request); check(workspaceWarm);
+    require(workspaceWarm.plan.tasks.empty(), "unchanged C workspace started work");
+  }
+
   void cached_transitions(const fs::path &root)
   {
     write(root / "main.cpp", "#include <cstdio>\nint main(){std::puts(__cplusplus>202002L ? \"23\" : \"20\");}\n");
@@ -219,6 +312,7 @@ int main()
 {
   TempRoot root;
   scoped_requirements(root.path / "scoped");
+  c_requirements(root.path / "c-scoped");
   cached_transitions(root.path / "cached");
   c_only(root.path / "c-only");
   workspace(root.path / "workspace");

@@ -251,8 +251,8 @@ namespace vix::engine::native
       if (target.language && (project.format < 2 ||
           (*target.language != NativeLanguage::c && *target.language != NativeLanguage::cxx)))
         add(result, ProjectValidationCode::invalid_language, target.name, "source language requires format 2 and c or c++");
-      if (target.kind == TargetKind::interface_library && (target.language || target.cStandard))
-        add(result, ProjectValidationCode::invalid_language, target.name, "interface targets cannot select a compilation language or C standard");
+      if (target.kind == TargetKind::interface_library && target.language)
+        add(result, ProjectValidationCode::invalid_language, target.name, "interface targets cannot select a compilation language");
       if (!valid_target_kind(target.kind)) add(result, ProjectValidationCode::invalid_target_kind_semantics, target.name, "unsupported native target kind");
       if (target.cxxStandard && !valid_standard(*target.cxxStandard))
         add(result, ProjectValidationCode::invalid_cxx_standard, target.name, "target C++ standard must be c++20 or c++23");

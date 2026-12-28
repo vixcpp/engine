@@ -178,6 +178,14 @@ when every object is cached, keyed by build target identity. Workspace display
 names are available through `targetNames`. Raw SDK compile options cannot override language
 standards; use native target declarations to express those requirements.
 
+`c-standard` likewise declares a minimum C mode. Libraries and interface
+libraries export their declared C minimum along public/interface edges;
+private implementation edges affect only their owner. C++ sources ignore this
+requirement. An interface with no C requirement does not impose C17 on a C99
+or C11 consumer. `NativeBuildPlan::minimumCStandards` records the effective
+mode of targets that compile C, including cache-only plans. Workspace members
+keep their own C defaults instead of inheriting an unrelated root's default.
+
 The C compiler comes from `NativeBuildRequest::cCompiler`, then `CC`, then
 `cc`. C++ selection retains `compiler`, `CXX`, then `c++`. Drivers are resolved
 before execution and independently identified. Pure C linkage uses the C

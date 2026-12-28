@@ -250,6 +250,8 @@ namespace vix::engine::native
                              std::vector<std::string> &includes,
                              std::vector<std::string> &definitions, bool &threads,
                              CxxStandard projectStandard, CxxStandard &standard,
+                             const std::map<std::string, std::optional<CStandard>> &ownerCMinima,
+                             std::optional<CStandard> projectCStandard, CStandard &cStandard,
                              NativeCompileOptions &compile, bool cxx, std::string &conflict,
                              const std::map<std::string, std::vector<IncludeRequirement>> &configuredIncludes)
     {
@@ -262,6 +264,10 @@ namespace vix::engine::native
         // needed only by a private implementation must not leak to consumers.
         if (!target->artifact && target->cxxStandard.value_or(projectStandard) == CxxStandard::cxx23)
           standard = CxxStandard::cxx23;
+        const auto owner = ownerCMinima.find(target->name);
+        const auto requiredC = owner != ownerCMinima.end() ? owner->second :
+            target->cStandard ? target->cStandard : projectCStandard;
+        if (!target->artifact && requiredC && *requiredC > cStandard) cStandard = *requiredC;
         for (const auto &requirement : target->compileRequirements)
           if (requirement.visibility != UsageVisibility::private_)
           {
@@ -644,7 +650,8 @@ namespace vix::engine::native
                       const process::ObservationOptions *observation,
                       const NativeToolchainIdentity *cToolchain,
                       const std::set<std::string> &defaultTargets = {},
-                      const TestRegistration *compileTest = nullptr)
+                      const TestRegistration *compileTest = nullptr,
+                      const std::map<std::string, std::optional<CStandard>> &ownerCMinima = {})
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
@@ -1029,6 +1036,7 @@ namespace vix::engine::native
       bool threads = false;
       const auto projectStandard = project.cxxStandard.value_or(CxxStandard::cxx20);
       auto cxxStandard = target.cxxStandard.value_or(projectStandard);
+      auto cStandard = target.cStandard.value_or(project.cStandard.value_or(CStandard::c17));
       const auto &sources = sourcesOf(target);
       const bool hasCxx = std::any_of(sources.begin(), sources.end(), [&](const auto &source) {
         return source_language(target, source) == NativeLanguage::cxx;
@@ -1062,7 +1070,7 @@ namespace vix::engine::native
         {
           std::string conflict;
           if (!append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads,
-              projectStandard, cxxStandard, compile, hasCxx, conflict, configuredIncludes))
+              projectStandard, cxxStandard, ownerCMinima, project.cStandard, cStandard, compile, hasCxx, conflict, configuredIncludes))
           { plan.issues.push_back("target " + name + ": " + conflict); return false; }
         }
       for (const auto &requirement : target.sdkRequirements)
@@ -1139,7 +1147,8 @@ namespace vix::engine::native
             (plan.projectRoot / sources[index]).lexically_normal();
         const auto language = source_language(target, sources[index]);
         const bool isC = language == NativeLanguage::c;
-        if (!isC && !cxxObjects[name]) plan.minimumCxxStandards.emplace(name, cxxStandard);
+        if (isC) plan.minimumCStandards.emplace(name, cStandard);
+        else if (!cxxObjects[name]) plan.minimumCxxStandards.emplace(name, cxxStandard);
         cxxObjects[name] = cxxObjects[name] || !isC;
         const fs::path object =
             plan.buildRoot / "objects" / name /
@@ -1163,7 +1172,7 @@ namespace vix::engine::native
             .compiler = isC ? plan.cCompiler : plan.compiler,
             .language = language, .forceLanguage = target.language.has_value(),
             .cxxStandard = cxxStandard,
-            .cStandard = target.cStandard.value_or(project.cStandard.value_or(CStandard::c17)),
+            .cStandard = cStandard,
             .policy = isC ? cPolicy : cxxPolicy, .options = compile, .threads = threads,
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
@@ -1720,6 +1729,7 @@ namespace vix::engine::native
   {
     NativeBuildPlan invalid;
     std::set<std::string> legacyCTargets;
+    std::map<std::string, std::optional<CStandard>> ownerCMinima;
     {
       std::map<std::pair<std::string, fs::path>, NativeProject> projects;
       std::set<std::string> buildNames;
@@ -1763,10 +1773,18 @@ namespace vix::engine::native
     for (const auto &entry : graph)
     {
       NativeTarget target = entry.target;
+      // Preserve usage declarations independently of the frozen compilation
+      // default; a root default must not become another member's requirement.
+      ownerCMinima.emplace(entry.buildName, target.artifact ? std::nullopt :
+          target.cStandard ? target.cStandard : entry.projectCStandard);
       target.name = entry.buildName;
       if (!target.cxxStandard && !target.artifact) target.cxxStandard = entry.projectStandard.value_or(CxxStandard::cxx20);
       if (!target.cStandard && !target.artifact && entry.projectFormat >= 2 && target.kind != TargetKind::interface_library)
         target.cStandard = entry.projectCStandard.value_or(CStandard::c17);
+      // Interface targets export an explicitly declared owner C minimum. They
+      // do not acquire C17 merely because the current root defaults to it.
+      if (!target.cStandard && !target.artifact && entry.projectFormat >= 2 && target.kind == TargetKind::interface_library)
+        target.cStandard = entry.projectCStandard;
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
         source = (entry.sourceRoot / source).lexically_normal().string();
@@ -1804,7 +1822,7 @@ namespace vix::engine::native
     return plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima);
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,
