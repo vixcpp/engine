@@ -12,6 +12,19 @@
 
 namespace vix::engine
 {
+  namespace detail
+  {
+    inline void append_compiler_tool_search_options(std::vector<std::string> &arguments,
+        const std::vector<std::string> &options)
+    {
+      for (std::size_t index = 0; index < options.size(); ++index)
+        if (options[index] == "-B" && index + 1 < options.size())
+        { arguments.push_back(options[index]); arguments.push_back(options[++index]); }
+        else if (options[index].starts_with("-B") && options[index].size() > 2)
+          arguments.push_back(options[index]);
+    }
+  }
+
   inline std::string linker_executable_name(std::string_view selection)
   {
     if (selection == "mold") return "ld.mold";
@@ -67,17 +80,7 @@ namespace vix::engine
     vix::engine::process::Command query;
     query.argv = {selectedCompiler->string()};
     query.workingDirectory = workingDirectory;
-    for (std::size_t index = 0; index < linkOptions.size(); ++index)
-    {
-      const auto &option = linkOptions[index];
-      if (option == "-B" && index + 1 < linkOptions.size())
-      {
-        query.argv.push_back(option);
-        query.argv.push_back(linkOptions[++index]);
-      }
-      else if (option.starts_with("-B") && option.size() > 2)
-        query.argv.push_back(option);
-    }
+    detail::append_compiler_tool_search_options(query.argv, linkOptions);
     query.argv.push_back("-print-prog-name=" + linker);
     query.environment.emplace_back("LC_ALL", "C");
     query.mergeStdErr = false;

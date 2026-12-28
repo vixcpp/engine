@@ -17,6 +17,8 @@ namespace vix::engine::native::detail
     if (input.forceLanguage) argv.insert(argv.end(), {"-x", isC ? "c" : "c++"});
     argv.insert(argv.end(), input.policy.compileOptions.begin(), input.policy.compileOptions.end());
     if (input.options.pic.value_or(false)) argv.push_back("-fPIC");
+    if (input.interproceduralOptimization)
+      argv.push_back(*input.interproceduralOptimization ? "-flto" : "-fno-lto");
     std::set<std::string> seen;
     for (const auto &include : input.includes)
     {

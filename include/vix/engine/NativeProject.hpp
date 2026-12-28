@@ -254,6 +254,9 @@ namespace vix::engine::native
     std::vector<NativeFeatureTargetUse> featureUses{};
     // Deterministic template outputs compiled as private target sources.
     std::vector<NativeConfiguredSource> configuredSources{};
+    // Local code generation and final linkage. Static LTO inputs impose a
+    // link-only requirement on consumers, never a public compilation policy.
+    std::optional<bool> interproceduralOptimization{};
   };
 
   struct TestRegistration

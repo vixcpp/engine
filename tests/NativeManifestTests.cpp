@@ -30,6 +30,20 @@ namespace
     const auto &requirement = parsed.value->targets.front().systemRequirements.front();
     assert(requirement.kind == n::SystemRequirementKind::threads && requirement.visibility == n::UsageVisibility::private_);
     assert(n::to_string(requirement.kind) == "threads");
+    const auto ipo = n::parse_native_manifest_text(prefix + "interprocedural-optimization=true\n");
+    assert(ipo.valid() && n::validate_native_project(*ipo.value).valid());
+    assert(ipo.value->targets.front().interproceduralOptimization == true);
+    const auto noIpo = n::parse_native_manifest_text(prefix + "interprocedural-optimization=false\n");
+    assert(noIpo.valid() && noIpo.value->targets.front().interproceduralOptimization == false);
+    const auto badIpo = n::parse_native_manifest_text(prefix + "interprocedural-optimization=\"yes\"\n");
+    assert(!badIpo.valid() && badIpo.issues.front().code == n::ParseErrorCode::wrong_type &&
+        badIpo.issues.front().fieldPath == "targets[0].interprocedural-optimization");
+    auto interfaceIpo = *ipo.value;
+    interfaceIpo.targets.front().kind = n::TargetKind::interface_library;
+    interfaceIpo.targets.front().sources.clear();
+    assert(!n::validate_native_project(interfaceIpo).valid());
+    auto legacyIpo = *ipo.value; legacyIpo.format = 1;
+    assert(!n::validate_native_project(legacyIpo).valid());
     const auto math = n::parse_native_manifest_text(prefix + "system={private=[\"math\"]}\n");
     assert(math.valid() && n::validate_native_project(*math.value).valid());
     assert(math.value->targets.front().systemRequirements.front().kind == n::SystemRequirementKind::math &&

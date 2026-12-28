@@ -69,4 +69,16 @@ int main()
     require(std::find(command.arguments.begin(), command.arguments.end(), flag) == command.arguments.end(),
         "negative compiler command produced persistent build outputs");
 
+  for (const bool enabled : {true, false})
+  {
+    const auto ipo = n::detail::make_gnu_native_compile_command({
+        .compiler = "configured compiler", .language = n::NativeLanguage::cxx,
+        .cxxStandard = n::CxxStandard::cxx23, .policy = policy, .options = options,
+        .includes = includes, .definitions = definitions, .sdkOptions = sdkOptions,
+        .projectRoot = root, .source = source, .object = object, .depfile = depfile,
+        .interproceduralOptimization = enabled});
+    require(std::find(ipo.arguments.begin(), ipo.arguments.end(), enabled ? "-flto" : "-fno-lto") != ipo.arguments.end(),
+        "explicit IPO policy was lost during command construction");
+  }
+
 }

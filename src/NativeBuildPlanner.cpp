@@ -9,6 +9,7 @@
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include "NativeCompileRequirements.hpp"
+#include "NativeLtoTools.hpp"
 #include "GnuNativeCompileCommand.hpp"
 #include "ConfiguredHeaderTemplate.hpp"
 #include "FileReplacement.hpp"
@@ -38,6 +39,7 @@
 #include <set>
 #include <sstream>
 #include <system_error>
+#include <tuple>
 
 namespace vix::engine::native
 {
@@ -683,10 +685,21 @@ namespace vix::engine::native
   bool native_plan_artifact_ownership_matches(const NativeBuildPlan &plan, std::string &diagnostic)
   { return validate_imported_artifact_ownership(plan, diagnostic); }
 
-  bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic)
+  static bool native_inputs_match(const std::vector<NativeConfigurationInput> &inputs, std::string &diagnostic,
+      vix::engine::InputFingerprintSession *fingerprints = nullptr)
   {
-    for (const auto &input : plan.configurationInputs)
+    for (const auto &input : inputs)
     {
+      if (input.resolvedPathAtLoad)
+      {
+        std::error_code error;
+        const auto path = fs::canonical(input.path, error);
+        if (error || path != *input.resolvedPathAtLoad)
+        {
+          diagnostic = "native configuration input location changed during build: " + input.path.string();
+          return false;
+        }
+      }
       if (input.sourceRootAtLoad)
       {
         std::error_code error;
@@ -710,8 +723,14 @@ namespace vix::engine::native
       }
       else
       {
-        const auto digest = sha256_file(input.path);
+        const auto &contentPath = input.resolvedPathAtLoad ? *input.resolvedPathAtLoad : input.path;
+        const auto digest = fingerprints ? fingerprints->sha256_file_identity(contentPath) : sha256_file(contentPath);
         matches = digest && *digest == input.sha256;
+        if (matches && input.resolvedPathAtLoad)
+        {
+          std::error_code error;
+          matches = fs::canonical(input.path, error) == *input.resolvedPathAtLoad && !error;
+        }
       }
       if (!matches)
       {
@@ -721,6 +740,9 @@ namespace vix::engine::native
     }
     return true;
   }
+
+  bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic)
+  { return native_inputs_match(plan.configurationInputs, diagnostic); }
 
   std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation, const fs::path &workingDirectory,
@@ -768,10 +790,11 @@ namespace vix::engine::native
 #endif
 
     const auto linkEnvironment = vix::env::get_or("LDFLAGS");
-    if (const auto issue = validate_gnu_native_link_options(split_compile_command(linkEnvironment)))
+    const auto environmentLinkOptions = split_compile_command(linkEnvironment);
+    if (const auto issue = validate_gnu_native_link_options(environmentLinkOptions))
     { plan.issues.push_back("LDFLAGS: " + issue->message); return plan; }
     if (const auto issue = validate_gnu_sanitizer_options(diagnostics,
-        split_compile_command(linkEnvironment)))
+        environmentLinkOptions))
     {
       plan.issues.emplace_back(sanitizer_option_issue_message(*issue));
       return plan;
@@ -1008,6 +1031,34 @@ namespace vix::engine::native
     vix::engine::InputFingerprintSession inputFingerprints;
     const auto compilationPolicy =
         vix::engine::resolve_gnu_compilation_policy(profile, diagnostics);
+    std::optional<vix::engine::InputFingerprintSession> ltoFingerprints;
+    std::map<std::tuple<std::string, NativeLanguage, bool, std::vector<std::string>>, detail::NativeLtoTools> ltoTools;
+    const auto observeLto = [&](NativeLanguage language, bool linking,
+        const std::vector<std::string> &toolOptions) -> const detail::NativeLtoTools & {
+      const auto &compilerPath = language == NativeLanguage::c ? plan.cCompiler : plan.compiler;
+      const auto key = std::tuple{compilerPath, language, linking, toolOptions};
+      auto found = ltoTools.find(key);
+      if (found == ltoTools.end())
+      {
+        if (!ltoFingerprints) ltoFingerprints.emplace();
+        auto tools = detail::observe_native_lto_tools(compilerPath, language, plan.projectRoot,
+            toolOptions, linking, observation, &*ltoFingerprints);
+        if (!tools.valid()) plan.issues.push_back(tools.issue);
+        else for (const auto &input : tools.inputs)
+        {
+          const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(), [&](const auto &item) {
+            return item.path == input.path;
+          });
+          if (previous == plan.toolchainInputs.end()) plan.toolchainInputs.push_back(input);
+          else if (previous->sha256 != input.sha256 ||
+              (previous->resolvedPathAtLoad && previous->resolvedPathAtLoad != input.resolvedPathAtLoad))
+            plan.issues.push_back("interprocedural optimization tool changed during planning");
+          else previous->resolvedPathAtLoad = input.resolvedPathAtLoad;
+        }
+        found = ltoTools.emplace(key, std::move(tools)).first;
+      }
+      return found->second;
+    };
     std::map<std::string, fs::path> artifacts;
     std::map<std::string, fs::path> executionArtifacts;
     std::map<std::string, std::string> stablePublicationPaths;
@@ -1284,14 +1335,22 @@ namespace vix::engine::native
             .policy = isC ? cPolicy : cxxPolicy, .options = compile, .threads = threads,
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
-            .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail});
+            .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
+            .interproceduralOptimization = target.interproceduralOptimization});
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
         const auto generatedSourceDirectory = generatedSourcePaths.contains(source) ? source.parent_path() : fs::path{};
         const std::string includeIdentity = include_directory_identity(includeDirectories, generatedSourceDirectory);
         if (includeIdentity.empty())
         { plan.issues.push_back("cannot observe generated source include namespace within its resource limits"); return false; }
-        const std::string cmdHash = sha256_hex(command_hash(argv) + includeIdentity);
+        std::string ltoIdentity;
+        if (target.interproceduralOptimization.value_or(false))
+        {
+          const auto &tools = observeLto(language, false, {});
+          if (!plan.issues.empty()) return false;
+          ltoIdentity = tools.identity;
+        }
+        const std::string cmdHash = sha256_hex(command_hash(argv) + includeIdentity + ltoIdentity);
 
         if (compileProbe)
         {
@@ -1483,7 +1542,9 @@ namespace vix::engine::native
         return true;
       }
       std::vector<std::string> linkLibraries;
+      std::vector<std::string> sdkLinkOptions;
       bool cxxLinkRequired = cxxObjects[name];
+      bool ltoLinkRequired = target.interproceduralOptimization.value_or(false);
       bool managedRuntimeNeeded = false;
       std::set<std::string> managedRuntimeDirectories;
       std::set<std::string> dependencyTasks(targetDeps.begin(),
@@ -1529,6 +1590,7 @@ namespace vix::engine::native
               return;
             }
             linkLibraries.insert(linkLibraries.end(), component.linkOptions.begin(), component.linkOptions.end());
+            sdkLinkOptions.insert(sdkLinkOptions.end(), component.linkOptions.begin(), component.linkOptions.end());
             for (const auto &system : component.systemRequirements)
               if (system == "Threads::Threads") linkLibraries.push_back("-pthread");
             continue;
@@ -1551,6 +1613,8 @@ namespace vix::engine::native
           const auto &dependency = *frame.target;
           if (dependency.kind != TargetKind::interface_library)
             cxxLinkRequired = cxxLinkRequired || cxxObjects.at(dependency.name);
+          if (dependency.kind == TargetKind::static_library && dependency.interproceduralOptimization.value_or(false))
+            ltoLinkRequired = true;
           if (frame.finish)
           {
             for (const auto &requirement : dependency.sdkRequirements)
@@ -1630,6 +1694,31 @@ namespace vix::engine::native
         }
       }
 
+      std::string ltoLinkIdentity;
+      if (target.kind != TargetKind::static_library)
+      {
+        std::vector<std::string> effectiveLinkOptions = sdkLinkOptions;
+        effectiveLinkOptions.insert(effectiveLinkOptions.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
+        std::optional<bool> explicitLinkLto, explicitPlugin;
+        for (const auto &option : effectiveLinkOptions)
+        {
+          if (option == "-flto" || option.starts_with("-flto=")) explicitLinkLto = true;
+          else if (option == "-fno-lto") explicitLinkLto = false;
+          else if (option == "-fuse-linker-plugin") explicitPlugin = true;
+          else if (option == "-fno-use-linker-plugin") explicitPlugin = false;
+        }
+        if ((ltoLinkRequired && ((target.interproceduralOptimization && !*target.interproceduralOptimization) ||
+                (explicitLinkLto && !*explicitLinkLto) || (explicitPlugin && !*explicitPlugin))) ||
+            (target.interproceduralOptimization && !*target.interproceduralOptimization && explicitLinkLto.value_or(false)))
+        { plan.issues.push_back("interprocedural optimization link requirements contradict an explicit disable: " + name); return false; }
+        ltoLinkRequired = ltoLinkRequired || explicitLinkLto.value_or(false);
+        if (ltoLinkRequired)
+        {
+          const auto &tools = observeLto(cxxLinkRequired ? NativeLanguage::cxx : NativeLanguage::c, true, effectiveLinkOptions);
+          if (!plan.issues.empty()) return false;
+          ltoLinkIdentity = tools.identity;
+        }
+      }
       std::vector<std::string> linkArgv;
       if (target.kind == TargetKind::static_library)
       {
@@ -1637,6 +1726,17 @@ namespace vix::engine::native
         const auto selectedArchiver = resolve_executable_on_path(!ar.empty() ? fs::path{ar} : fs::path{"ar"});
         if (!selectedArchiver)
         { plan.issues.push_back("native archiver was not found"); return false; }
+        if (target.interproceduralOptimization.value_or(false))
+        {
+          if (!ltoFingerprints) ltoFingerprints.emplace();
+          const auto input = detail::observe_native_tool_file(*selectedArchiver, *ltoFingerprints);
+          if (!input) { plan.issues.push_back("cannot verify the selected LTO archiver"); return false; }
+          const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(), [&](const auto &item) { return item.path == input->path; });
+          if (previous == plan.toolchainInputs.end()) plan.toolchainInputs.push_back(*input);
+          else if (previous->sha256 != input->sha256 || previous->resolvedPathAtLoad != input->resolvedPathAtLoad)
+          { plan.issues.push_back("LTO archiver changed during planning"); return false; }
+          ltoLinkIdentity = detail::native_tool_input_identity(*input);
+        }
         linkArgv = {selectedArchiver->string(), "rcs"};
         linkArgv.push_back(targetOutput.string());
         for (const auto &object : objects)
@@ -1647,6 +1747,8 @@ namespace vix::engine::native
         linkArgv = {cxxLinkRequired ? plan.compiler : plan.cCompiler};
         linkArgv.insert(linkArgv.end(), compilationPolicy.linkOptions.begin(),
                         compilationPolicy.linkOptions.end());
+        if (ltoLinkRequired) linkArgv.push_back("-flto");
+        else if (target.interproceduralOptimization) linkArgv.push_back("-fno-lto");
         if (nativeSharedInputs)
         {
           // Match the final $ORIGIN directory for warm native dependencies.
@@ -1672,10 +1774,9 @@ namespace vix::engine::native
         // The generated native CMake route passed the caller's LDFLAGS to
         // executable and shared links. Include them in the structured link
         // command so the signature invalidates when that environment changes.
-        if (const auto flags = vix::env::get("LDFLAGS"); flags && !flags.value().empty())
+        if (!linkEnvironment.empty())
         {
-          const auto arguments = vix::engine::split_compile_command(flags.value());
-          linkArgv.insert(linkArgv.end(), arguments.begin(), arguments.end());
+          linkArgv.insert(linkArgv.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
         }
         linkArgv.insert(linkArgv.end(), {"-o", targetOutput.string()});
       }
@@ -1687,6 +1788,7 @@ namespace vix::engine::native
       }
       if (nativeSharedInputs) signatureParts.push_back("native-shared-link-search-staging-first-v1");
       signatureParts.push_back(buildFingerprint);
+      if (!ltoLinkIdentity.empty()) signatureParts.push_back(ltoLinkIdentity);
       const std::string signature = command_hash(signatureParts);
       const fs::path signaturePath = targetOutput.string() + ".vix-signature";
       std::vector<NativeBuildPlan::Publication::LinkInput> plannedInputs;
@@ -1979,6 +2081,14 @@ namespace vix::engine::native
       return false;
     }
 
+    // Tools have finished producing the staged data. Verify their observed
+    // bytes once at this gate; subsequent renames execute no tool processes.
+    if (!plan.toolchainInputs.empty())
+    {
+      vix::engine::InputFingerprintSession publicationToolFingerprints;
+      if (!native_inputs_match(plan.toolchainInputs, diagnostic, &publicationToolFingerprints))
+      { discard_unpublished(); return false; }
+    }
     if (!native_plan_configuration_matches(plan, diagnostic))
     { discard_unpublished(); return false; }
     if (!validate_imported_artifact_ownership(plan, diagnostic))

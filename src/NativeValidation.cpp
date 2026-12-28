@@ -316,6 +316,9 @@ namespace vix::engine::native
           add(result, ProjectValidationCode::invalid_visibility, target.name + ".system",
               "system requirement visibility is invalid for this target kind");
       }
+      if (target.interproceduralOptimization && (project.format != 2 || target.kind == TargetKind::interface_library || target.artifact))
+        add(result, ProjectValidationCode::invalid_compile_requirement, target.name + ".interprocedural-optimization",
+            "interprocedural optimization requires format 2 and a locally compiled target");
       if (target.configuredHeaders.size() > 256)
         add(result, ProjectValidationCode::invalid_configured_header, target.name + ".configured-headers", "a target supports at most 256 configured headers");
       std::set<std::string> configuredNames;

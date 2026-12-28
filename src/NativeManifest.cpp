@@ -133,7 +133,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers", "configured-sources", "requires-features", "feature-uses"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       target.requiresFeatures = feature_names(table, "requires-features", path);
@@ -150,6 +150,11 @@ namespace vix::engine::native
       {
         if (!selected->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".default-build", "expected a boolean", selected);
         target.defaultBuild = *selected->value<bool>();
+      }
+      if (const auto *ipo = table.get("interprocedural-optimization"))
+      {
+        if (!ipo->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".interprocedural-optimization", "expected a boolean", ipo);
+        target.interproceduralOptimization = *ipo->value<bool>();
       }
       target.configuredHeaders = table_array<NativeConfiguredHeader>(table, "configured-headers", path, false,
           [&](const Table &item, const std::string &field) {

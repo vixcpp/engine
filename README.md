@@ -745,6 +745,57 @@ declarations instead of unobserved compiler inputs. Unknown extensions require
 an explicit input/policy contract. These rules concern the native Engine
 backend; external CMake projects retain their own configuration authority.
 
+## Interprocedural Optimization
+
+Format 2 compiled executable, static and shared targets can opt into IPO/LTO:
+
+```toml
+[[targets]]
+name = "core"
+kind = "static"
+sources = ["core.cpp"]
+interprocedural-optimization = true
+```
+
+The optional boolean is local to the target's compilation. `false` explicitly
+requests non-LTO compilation; omission retains the existing compiler defaults.
+Interface and imported targets cannot declare it. IPO does not change the
+selected profile, language standard, sanitizer or warning policy.
+
+The current Linux GCC/Clang backend passes `-flto` during opted-in compilation
+and the links that consume its static archives, including transitive archive
+operands. It does not pass compiler flags to the archiver. Select a compatible
+archiver with the existing `AR` override when the toolchain requires one. An
+IPO shared library satisfies its private IPO requirements at its own link;
+those requirements do not automatically propagate to its consumers.
+An explicit consumer disable, or an incompatible final `LDFLAGS` disable,
+fails planning rather than silently discarding a required link capability.
+SDK link options participate in the same checks before the final caller
+`LDFLAGS` override. Supported raw LTO link options retain their existing order
+and cache identity. Distinct SDK tool-search/linker selections receive distinct
+observations even when they use the same compiler driver.
+
+Engine observes bounded compiler-owned driver traces without executing printed
+commands. It verifies the selected frontend, reported LTO plugins/backends,
+linker and IPO archiver as file inputs, binding their exact bytes and resolved
+locations into the affected compilation/link identities. These observations
+share a bounded fingerprint session only within planning, then use fresh
+observations after execution before output publication. Ordinary non-LTO
+builds do not perform this additional tool scan. The contract covers observed
+tool files; it does not claim an exhaustive closure of every dynamically loaded
+system library or an arbitrary wrapper's hidden dependencies. Missing,
+incomplete, malformed, interrupted or excessive tool evidence fails explicitly.
+Query outputs use an operation-owned temporary directory, and no compiler
+query is allowed to publish an artifact into the project.
+
+Existing object-cache and successful-link receipts remain authoritative for
+artifact reuse, including returns to an earlier cached source state and
+retries after failed links. The CLI uses the same native implementation.
+External CMake projects retain their own IPO configuration; the legacy native
+to CMake compatibility bridge rejects this declaration instead of losing it.
+Other native platforms and compiler drivers require their own implementation
+and qualification before this capability can be claimed there.
+
 ## Native Link Options
 
 Native link receipts cover declared target and SDK inputs. `LDFLAGS` may supply

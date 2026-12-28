@@ -119,6 +119,14 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
   add_executable(vix_engine_executable_lookup_tests ExecutableLookupTests.cpp)
   target_link_libraries(vix_engine_executable_lookup_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_executable_lookup_tests COMMAND vix_engine_executable_lookup_tests)
+  add_executable(vix_engine_native_ipo_tests NativeInterproceduralOptimizationTests.cpp)
+  target_compile_definitions(vix_engine_native_ipo_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_ARCHIVER="${CMAKE_CXX_COMPILER_AR}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_ipo_tests PRIVATE vix::engine vix::env)
+  add_test(NAME vix_engine_native_ipo_tests COMMAND vix_engine_native_ipo_tests)
+  set_tests_properties(vix_engine_native_ipo_tests PROPERTIES TIMEOUT 120)
   add_executable(vix_engine_native_link_options_tests NativeLinkOptionsTests.cpp)
   target_link_libraries(vix_engine_native_link_options_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_link_options_tests COMMAND vix_engine_native_link_options_tests)

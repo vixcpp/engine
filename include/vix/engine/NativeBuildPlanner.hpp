@@ -29,6 +29,9 @@ namespace vix::engine::native
     // Optional locator binding, in addition to the file's byte identity. The
     // declared path's parent must still name this observed source directory.
     std::optional<std::filesystem::path> sourceRootAtLoad{};
+    // Optional file-locator binding for tool paths that may themselves be
+    // symlinks. Byte verification also follows the original declared path.
+    std::optional<std::filesystem::path> resolvedPathAtLoad{};
   };
 
   struct NativePlannedArtifact
@@ -87,6 +90,9 @@ namespace vix::engine::native
     std::map<std::string, std::string> targetNames;
     std::vector<Publication> publications;
     std::vector<NativeConfigurationInput> configurationInputs;
+    // Execution inputs are verified after all tool processes finish, before
+    // admitting any output. They are not rehashed for each individual rename.
+    std::vector<NativeConfigurationInput> toolchainInputs;
     std::vector<std::string> cachedObjects;
     std::vector<std::string> issues;
     // Computed native C++ requirements, including public/interface usage.
