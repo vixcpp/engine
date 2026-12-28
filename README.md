@@ -246,8 +246,8 @@ Arguments are passed individually without shell expansion. Environment values
 replace inherited child values without modifying the parent process; a present
 empty variable remains present. Names use ASCII letters, digits and underscores,
 start with a letter or underscore, and must be unique ignoring ASCII case.
-Arguments, names and values cannot contain NUL. Registration names are unique
-within each project. Workspace qualification preserves all registration data.
+Arguments, names and values cannot contain NUL. Format 2 registration names are
+unique within each project. Workspace qualification preserves all registration data.
 Format 1 retains its existing `name` and `target` contract.
 
 The common model owns this data; frontends execute it through Engine's existing

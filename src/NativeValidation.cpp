@@ -326,7 +326,7 @@ namespace vix::engine::native
     std::unordered_set<std::string> testNames;
     for (const auto &test : project.tests)
     {
-      if (!testNames.insert(test.name).second)
+      if (project.format == 2 && !testNames.insert(test.name).second)
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration names must be unique");
       if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
         add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");

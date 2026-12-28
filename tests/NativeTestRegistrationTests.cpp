@@ -84,4 +84,8 @@ int main(int argc, char **argv)
   project.tests.front() = registration;
   project.tests.front().environment.front().second = std::string{"a\0b", 3}; assert(invalid());
   assert(n::validate_native_project(*parsed.value).valid());
+  auto legacy = *parsed.value;
+  legacy.format = 1;
+  legacy.tests = {{"legacy", "app"}, {"legacy", "app"}};
+  assert(n::validate_native_project(legacy).valid());
 }
