@@ -1,5 +1,6 @@
 #ifndef VIX_ENGINE_INTERRUPTION_SCOPE_HPP
 #define VIX_ENGINE_INTERRUPTION_SCOPE_HPP
+#include <vix/engine/InterruptionScopeFwd.hpp>
 #include <atomic>
 #include <csignal>
 #include <mutex>
@@ -94,10 +95,4 @@ namespace vix::engine::process::detail
   };
 } // namespace vix::engine::process::detail
 
-namespace vix::engine
-{
-  // Share the Engine's signal ownership with CLI work that precedes task
-  // execution, such as waiting for a native build transaction lock.
-  using InterruptionScope = process::detail::SignalScope;
-}
 #endif

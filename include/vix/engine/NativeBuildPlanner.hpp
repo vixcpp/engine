@@ -3,7 +3,9 @@
 #define VIX_ENGINE_NATIVE_BUILD_PLANNER_HPP
 
 #include <filesystem>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -77,6 +79,8 @@ namespace vix::engine::native
     std::optional<NativeSdkUsage> sdkUsage;
     std::vector<vix::engine::BuildTask> tasks;
     std::vector<NativePlannedArtifact> artifacts;
+    // Internal task target ID -> source-level target identity, when scoped.
+    std::map<std::string, std::string> targetNames;
     std::vector<Publication> publications;
     std::vector<NativeConfigurationInput> configurationInputs;
     std::vector<std::string> cachedObjects;
@@ -116,7 +120,8 @@ namespace vix::engine::native
       std::string compilerLibstdcxxAbi = {},
       const std::optional<NativeSdkUsage> &usage = std::nullopt,
       const process::ObservationOptions *observation = nullptr,
-      const NativeToolchainIdentity *cToolchain = nullptr);
+      const NativeToolchainIdentity *cToolchain = nullptr,
+      const std::set<std::string> &defaultTargets = {});
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

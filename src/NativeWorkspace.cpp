@@ -1,0 +1,242 @@
+#include <vix/engine/NativeWorkspace.hpp>
+#include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/NativeTargetResolution.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <array>
+#include <fstream>
+#include <unordered_set>
+#include <utility>
+namespace vix::engine::native
+{
+  namespace fs = std::filesystem;
+  namespace
+  {
+    constexpr std::size_t manifestLimit = 16 * 1024 * 1024;
+    constexpr std::size_t totalManifestLimit = 64 * 1024 * 1024;
+    constexpr std::size_t memberLimit = 4096;
+    constexpr std::size_t targetLimit = 100000;
+    constexpr std::size_t edgeLimit = 1000000;
+
+    fs::path manifest_path(std::string_view utf8)
+    {
+      std::u8string bytes;
+      bytes.reserve(utf8.size());
+      for (const char byte : utf8) bytes.push_back(static_cast<char8_t>(static_cast<unsigned char>(byte)));
+      return fs::path{bytes};
+    }
+    std::string source_name(const fs::path &path)
+    {
+      const auto bytes = path.generic_u8string();
+      return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+    }
+
+    bool stopped(const process::ObservationOptions *observation)
+    {
+      return observation && ((observation->stopRequested && observation->stopRequested->load()) ||
+          (observation->pollStop && observation->pollStop(observation->stopContext)));
+    }
+    template <typename T> void fail(NativeSourceLoadResult<T> &result, std::string field, std::string message,
+        const fs::path &source, ParseErrorCode code = ParseErrorCode::invalid_value)
+    {
+      result.issues.push_back({code, std::move(field), std::move(message),
+          ManifestLocation{source_name(source), std::nullopt, std::nullopt}});
+    }
+    template <typename T> std::optional<NativeWorkspaceProject> read_project(const fs::path &root, std::string member,
+        NativeSourceLoadResult<T> &result, const process::ObservationOptions *observation)
+    {
+      if (stopped(observation)) { result.cancelled = true; return std::nullopt; }
+      const auto manifest = root / "vix.toml";
+      std::error_code error;
+      if (!fs::is_regular_file(manifest, error) || error)
+      { fail(result, "", "native project manifest is not a regular file: " + source_name(manifest), manifest, ParseErrorCode::io_error); return std::nullopt; }
+      std::ifstream input(manifest, std::ios::binary);
+      std::string text;
+      std::array<char, 8192> buffer{};
+      while (input.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || input.gcount())
+      {
+        if (stopped(observation)) { result.cancelled = true; return std::nullopt; }
+        const auto count = static_cast<std::size_t>(input.gcount());
+        if (count > manifestLimit - text.size())
+        { fail(result, "", "native project manifest exceeds the 16 MiB limit", manifest); return std::nullopt; }
+        text.append(buffer.data(), count);
+      }
+      if (input.bad() || !input.eof())
+      { fail(result, "", "cannot read native project manifest: " + source_name(manifest), manifest, ParseErrorCode::io_error); return std::nullopt; }
+      auto parsed = parse_native_manifest_text(text, source_name(manifest));
+      if (!parsed.valid()) { result.issues = std::move(parsed.issues); return std::nullopt; }
+      return NativeWorkspaceProject{std::move(member), root, std::move(*parsed.value), sha256_hex(text), text.size()};
+    }
+
+    bool inside_root(const fs::path &member, const fs::path &root)
+    {
+      // Physical ancestor comparison also handles Windows drive and path case
+      // aliases without imposing case folding on case-sensitive directories.
+      for (auto ancestor = member; !ancestor.empty();)
+      {
+        std::error_code error;
+        if (fs::equivalent(ancestor, root, error) && !error) return true;
+        const auto parent = ancestor.parent_path();
+        if (parent == ancestor) break;
+        ancestor = parent;
+      }
+      return false;
+    }
+  }
+
+  std::string workspace_qualified_name(std::string_view member, std::string_view name)
+  { return member == "." ? std::string{name} : std::string{member} + "::" + std::string{name}; }
+
+  NativeWorkspaceLoadResult resolve_native_workspace(NativeWorkspaceProject root,
+      const process::ObservationOptions *observation)
+  {
+    NativeWorkspaceLoadResult result;
+    if (stopped(observation)) { result.cancelled = true; return result; }
+    std::error_code error;
+    root.root = fs::canonical(root.root, error);
+    if (error || !fs::is_directory(root.root, error) || error)
+    { fail(result, "", "workspace root is not an accessible directory", root.root); return result; }
+    if (root.project.members.size() > memberLimit || root.manifestBytes > totalManifestLimit)
+    { fail(result, "workspace.members", "workspace exceeds its loading budget", root.root / "vix.toml"); return result; }
+    NativeWorkspace workspace;
+    workspace.projects.reserve(root.project.members.size() + 1);
+    workspace.projects.push_back(std::move(root));
+    std::size_t manifestBytes = workspace.projects[0].manifestBytes;
+    // reserve() above keeps this document reference stable while adding members.
+    const auto &rootProject = workspace.projects[0];
+    const auto rootConstraints = validate_native_project(rootProject.project);
+    if (!rootConstraints.valid())
+    { fail(result, rootConstraints.issues.front().subject, rootConstraints.issues.front().message, rootProject.root / "vix.toml"); return result; }
+    for (const auto &member : rootProject.project.members)
+    {
+      if (stopped(observation)) { result.cancelled = true; return result; }
+      const auto normalized = normalize_project_relative_path(member.path);
+      if (normalized.empty())
+      { fail(result, "workspace.members", "invalid workspace member path", rootProject.root / "vix.toml"); return result; }
+      auto memberRoot = fs::canonical(rootProject.root / manifest_path(normalized), error);
+      if (error || !fs::is_directory(memberRoot, error) || error)
+      { fail(result, "workspace.members", "workspace member directory is unavailable: " + member.name, rootProject.root / "vix.toml", ParseErrorCode::io_error); return result; }
+      if (!inside_root(memberRoot, rootProject.root))
+      { fail(result, "workspace.members", "workspace member resolves outside the workspace root", rootProject.root / "vix.toml"); return result; }
+      if (fs::equivalent(memberRoot, rootProject.root, error) || error)
+      { fail(result, "workspace.members", "workspace member resolves to the workspace root", rootProject.root / "vix.toml"); return result; }
+      auto project = read_project(memberRoot, member.name, result, observation);
+      if (!project) return result;
+      if (!project->project.members.empty())
+      { fail(result, "workspace", "nested workspace declarations are not supported", memberRoot / "vix.toml"); return result; }
+      if (project->manifestBytes > totalManifestLimit - manifestBytes)
+      { fail(result, "workspace.members", "workspace manifests exceed the 64 MiB loading budget", rootProject.root / "vix.toml"); return result; }
+      manifestBytes += project->manifestBytes;
+      workspace.projects.push_back(std::move(*project));
+    }
+    std::size_t targets = 0, edges = 0;
+    std::set<std::string> members;
+    for (const auto &project : workspace.projects)
+    {
+      if (stopped(observation)) { result.cancelled = true; return result; }
+      if (!members.insert(project.member).second)
+      { fail(result, "workspace.members", "duplicate workspace member identity", project.root / "vix.toml"); return result; }
+      const auto constraints = project.member == "." ? ProjectValidationResult{} : validate_native_project(project.project);
+      if (!constraints.valid())
+      { fail(result, constraints.issues.front().subject, constraints.issues.front().message, project.root / "vix.toml"); return result; }
+      const auto paths = validate_native_project_paths(project.project, project.root);
+      if (!paths.valid())
+      { fail(result, paths.issues.front().subject, paths.issues.front().message, project.root / "vix.toml"); return result; }
+      if (!project.project.packages.empty())
+      { fail(result, "packages", "local workspace loading requires package-free members; package acquisition and lock policy belong to a dependency provider", project.root / "vix.toml"); return result; }
+      for (const auto &test : project.project.tests)
+        if (test.name.find("::") != std::string::npos || test.name.find('\0') != std::string::npos)
+        { fail(result, "tests.name", "workspace test names cannot contain '::' or NUL", project.root / "vix.toml"); return result; }
+      if (project.project.targets.size() > targetLimit - targets)
+      { fail(result, "targets", "workspace exceeds the 100000-target loading budget", project.root / "vix.toml"); return result; }
+      targets += project.project.targets.size();
+      workspace.configurationInputs.push_back({project.root / "vix.toml", project.manifestIdentity});
+      for (const auto &target : project.project.targets)
+      {
+        if (!target.packageUses.empty())
+        { fail(result, "targets.package-uses", "package target uses require a resolved dependency provider", project.root / "vix.toml"); return result; }
+        const auto count = target.uses.size() + target.localUses.size();
+        if (count > edgeLimit - edges)
+        { fail(result, "targets", "workspace exceeds the dependency-edge loading budget", project.root / "vix.toml"); return result; }
+        edges += count;
+        if (target.name.find("::") != std::string::npos || target.name.find('\0') != std::string::npos)
+        { fail(result, "targets.name", "workspace target names cannot contain '::' or NUL", project.root / "vix.toml"); return result; }
+        const auto name = workspace_qualified_name(project.member, target.name);
+        const auto identity = "workspace-" + sha256_hex(name);
+        if (!workspace.targetIdentities.emplace(name, identity).second)
+        { fail(result, "targets.name", "duplicate workspace target identity: " + name, project.root / "vix.toml"); return result; }
+        if (target.kind != TargetKind::interface_library) workspace.defaultTargets.insert(identity);
+      }
+    }
+    workspace.targets.reserve(targets);
+    std::vector<NativeTarget> graph;
+    graph.reserve(targets);
+    for (const auto &project : workspace.projects)
+      for (const auto &target : project.project.targets)
+      {
+        if (stopped(observation)) { result.cancelled = true; return result; }
+        ResolvedNativeTarget resolved;
+        resolved.packageNodeId = project.member == "." ? "" : "local:" + project.member;
+        resolved.localName = target.name;
+        resolved.buildName = workspace.targetIdentities.at(workspace_qualified_name(project.member, target.name));
+        resolved.sourceRoot = project.root;
+        resolved.projectStandard = project.project.cxxStandard;
+        resolved.projectCStandard = project.project.cStandard;
+        resolved.projectFormat = project.project.format;
+        resolved.target = target;
+        const auto append = [&](std::string_view member, const std::string &dependency, UsageVisibility visibility)
+        {
+          const auto name = workspace_qualified_name(member, dependency);
+          const auto found = workspace.targetIdentities.find(name);
+          if (found == workspace.targetIdentities.end())
+          { fail(result, "targets.local-uses", "unknown workspace target: " + name, project.root / "vix.toml"); return false; }
+          resolved.resolvedUses.push_back({visibility, found->second});
+          return true;
+        };
+        for (const auto &use : target.uses)
+          if (!append(project.member, use.target, use.visibility)) return result;
+        for (const auto &use : target.localUses)
+          if (!append(use.member, use.target, use.visibility)) return result;
+        auto node = target;
+        node.name = resolved.buildName; node.uses = resolved.resolvedUses;
+        graph.push_back(std::move(node));
+        workspace.targets.push_back(std::move(resolved));
+      }
+    std::vector<std::string> roots;
+    for (const auto &[name, identity] : workspace.targetIdentities) { (void)name; roots.push_back(identity); }
+    const auto closure = resolve_target_closure(graph, roots);
+    if (!closure.valid())
+    { fail(result, "targets.local-uses", closure.issues.front(), rootProject.root / "vix.toml"); return result; }
+    result.value = std::move(workspace);
+    return result;
+  }
+
+  NativeWorkspaceLoadResult load_native_workspace(const fs::path &root,
+      const process::ObservationOptions *observation)
+  {
+    NativeWorkspaceLoadResult result;
+    auto project = read_project(root, ".", result, observation);
+    if (!project) return result;
+    return resolve_native_workspace(std::move(*project), observation);
+  }
+
+  NativeProjectReadResult read_native_project(const fs::path &root,
+      const process::ObservationOptions *observation)
+  {
+    NativeProjectReadResult result;
+    result.value = read_project(root, ".", result, observation);
+    return result;
+  }
+
+  void name_workspace_artifacts(NativeBuildPlan &plan, const NativeWorkspace &workspace,
+      const std::optional<std::string> &requested)
+  {
+    std::unordered_set<std::string_view> selected;
+    for (const auto &artifact : plan.artifacts) selected.insert(artifact.target);
+    for (const auto &[name, identity] : workspace.targetIdentities)
+      if (selected.contains(identity)) plan.targetNames.emplace(identity, name);
+    for (auto &artifact : plan.artifacts)
+      if (const auto found = plan.targetNames.find(artifact.target); found != plan.targetNames.end())
+        artifact.target = found->second;
+    plan.requestedTarget = requested.value_or("");
+  }
+}

@@ -73,7 +73,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       if (const auto standard = optional_string(table, "c-standard", path))
@@ -103,6 +103,15 @@ namespace vix::engine::native
       target.includes = include_requirements(table, path);
       target.uses = internal_uses(table, path);
       target.definitions = definitions(table, path);
+      target.localUses = table_array<LocalTargetUse>(table, "local-uses", path, false,
+          [](const Table &use, const std::string &usePath)
+          {
+            strict_keys(use, {"member", "target", "visibility"}, usePath);
+            const auto &visibilityNode = required(use, "visibility", usePath);
+            return LocalTargetUse{visibility_value(string_value(visibilityNode, usePath + ".visibility"),
+                usePath + ".visibility", &visibilityNode), required_string(use, "member", usePath),
+                required_string(use, "target", usePath)};
+          });
       target.packageUses = table_array<PackageTargetUse>(table, "package-uses", path, false,
                                                          [](const Table &use, const std::string &usePath)
                                                          {
@@ -125,9 +134,10 @@ namespace vix::engine::native
 
     NativeProject native_project(const Table &root)
     {
-      strict_keys(root, {"format", "project", "packages", "targets", "tests"}, "");
       NativeProject project;
       project.format = format_value(root, 2);
+      if (project.format == 1) strict_keys(root, {"format", "project", "packages", "targets", "tests"}, "");
+      else strict_keys(root, {"format", "project", "packages", "targets", "tests", "workspace"}, "");
       const auto &projectNode = required(root, "project", "");
       const auto &projectTable = as_table(projectNode, "project");
       if (project.format == 1) strict_keys(projectTable, {"name", "cxx-standard"}, "project");
@@ -138,7 +148,19 @@ namespace vix::engine::native
       if (const auto standard = optional_string(projectTable, "cxx-standard", "project"))
         project.cxxStandard = standard_value(*standard, "project.cxx-standard", projectTable.get("cxx-standard"));
       project.packages = requirements(root, "");
-      project.targets = table_array<NativeTarget>(root, "targets", "", true,
+      if (const auto *workspaceNode = root.get("workspace"))
+      {
+        const auto &workspace = as_table(*workspaceNode, "workspace");
+        strict_keys(workspace, {"members"}, "workspace");
+        project.members = table_array<WorkspaceMember>(workspace, "members", "workspace", true,
+            [](const Table &member, const std::string &memberPath)
+            {
+              strict_keys(member, {"name", "path"}, memberPath);
+              return WorkspaceMember{required_string(member, "name", memberPath), required_string(member, "path", memberPath)};
+            });
+        if (project.members.empty()) fail(ParseErrorCode::invalid_value, "workspace.members", "workspace members must be nonempty", workspaceNode);
+      }
+      project.targets = table_array<NativeTarget>(root, "targets", "", project.members.empty(),
         [&](const Table &table, const std::string &path) { return target_value(table, path, project.format); });
       project.tests = table_array<TestRegistration>(root, "tests", "", false,
                                                     [](const Table &table, const std::string &path)

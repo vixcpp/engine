@@ -165,6 +165,8 @@ namespace vix::engine::native
     case ProjectValidationCode::target_cycle: return "target_cycle";
     case ProjectValidationCode::invalid_test: return "invalid_test";
     case ProjectValidationCode::invalid_requirement: return "invalid_requirement";
+    case ProjectValidationCode::invalid_workspace_member: return "invalid_workspace_member";
+    case ProjectValidationCode::invalid_local_use: return "invalid_local_use";
     }
     return "unknown_constraint";
   }
@@ -183,6 +185,17 @@ namespace vix::engine::native
     if (project.cStandard && (project.format < 2 || !valid_c_standard(*project.cStandard)))
       add(result, ProjectValidationCode::invalid_c_standard, "project.c-standard", "C standard requires format 2 and c99, c11, or c17");
     if (project.name.empty()) add(result, ProjectValidationCode::invalid_project_name, "project.name", "project name must be nonempty");
+    if (!project.members.empty() && project.format != 2)
+      add(result, ProjectValidationCode::invalid_workspace_member, "workspace", "workspace declarations require format 2");
+    std::unordered_set<std::string> memberNames;
+    for (const auto &member : project.members)
+    {
+      if (member.name.empty() || !std::all_of(member.name.begin(), member.name.end(),
+          [](char c) { return alnum(c) || c == '_' || c == '-'; }) || !memberNames.insert(member.name).second)
+        add(result, ProjectValidationCode::invalid_workspace_member, "workspace.members", "workspace member names must be unique nonempty ASCII identifiers using letters, digits, '_' or '-'");
+      if (normalize_project_relative_path(member.path).empty())
+        add(result, ProjectValidationCode::invalid_workspace_member, member.name, "workspace member path must remain within the workspace root and name a subdirectory");
+    }
     if (project.cxxStandard && !valid_standard(*project.cxxStandard))
       add(result, ProjectValidationCode::invalid_cxx_standard, "project.cxx-standard", "project C++ standard must be c++20 or c++23");
     std::unordered_map<std::string, const NativeTarget *> targets;
@@ -239,6 +252,13 @@ namespace vix::engine::native
         if (!valid_visibility(use.visibility)) add(result, ProjectValidationCode::invalid_visibility, target.name, "unknown package-use visibility");
         if (!visibility_allowed(target.kind, use.visibility))
           add(result, ProjectValidationCode::invalid_visibility, target.name, "package-use visibility '" + visibility_name(use.visibility) + "' is invalid for this target kind");
+      }
+      for (const auto &use : target.localUses)
+      {
+        if (project.format != 2 || !valid_visibility(use.visibility) || !visibility_allowed(target.kind, use.visibility))
+          add(result, ProjectValidationCode::invalid_local_use, target.name, "local target uses require format 2 and a visibility permitted by the target kind");
+        if (use.member.empty() || use.target.empty() || use.member.find('\0') != std::string::npos || use.target.find('\0') != std::string::npos)
+          add(result, ProjectValidationCode::invalid_local_use, target.name, "local target uses require nonempty member and target identities");
       }
 
       std::unordered_set<std::string> sdkComponents;

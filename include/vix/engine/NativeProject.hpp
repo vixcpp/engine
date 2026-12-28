@@ -106,6 +106,19 @@ namespace vix::engine::native
     std::string component;
   };
 
+  struct LocalTargetUse
+  {
+    UsageVisibility visibility{UsageVisibility::private_};
+    std::string member; // "." denotes the workspace root project.
+    std::string target;
+  };
+
+  struct WorkspaceMember
+  {
+    std::string name;
+    std::string path;
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -121,6 +134,7 @@ namespace vix::engine::native
     // Format 2: absent language infers C from .c and C++ otherwise.
     std::optional<NativeLanguage> language{};
     std::optional<CStandard> cStandard{};
+    std::vector<LocalTargetUse> localUses{};
   };
 
   struct TestRegistration
@@ -139,6 +153,7 @@ namespace vix::engine::native
     // Declarations only. Acquisition, trust and resolution are provider policy.
     std::vector<PackageRequirement> packages{};
     std::optional<CStandard> cStandard{};
+    std::vector<WorkspaceMember> members{};
   };
 }
 #endif

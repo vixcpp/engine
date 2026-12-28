@@ -9,7 +9,7 @@
 #include <vix/engine/ExecutionResult.hpp>
 #include <vix/engine/Options.hpp>
 #include <vix/engine/NativeBuild.hpp>
-namespace vix::engine::process::detail { class SignalScope; }
+#include <vix/engine/InterruptionScopeFwd.hpp>
 
 namespace vix::engine
 {
@@ -28,6 +28,11 @@ namespace vix::engine
     // Uses exactly plan.tasks, validates configuration, executes and publishes.
     [[nodiscard]] NativePlanExecution execute_native_plan(
         const native::NativeBuildPlan &plan, const Options &options) const;
+    // Borrow an operation-wide scope through publication. Its signal policy
+    // supersedes forwardInterrupts, which controls only internally owned scopes.
+    [[nodiscard]] NativePlanExecution execute_native_plan(
+        const native::NativeBuildPlan &plan, const Options &options,
+        const InterruptionScope &signals) const;
   private:
     ExecutionResult execute_impl(const Options &, const process::detail::SignalScope *) const;
     NativePlanExecution execute_native_plan_impl(const native::NativeBuildPlan &,

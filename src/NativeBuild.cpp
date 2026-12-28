@@ -5,11 +5,10 @@
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/NativeWorkspace.hpp>
 #include <vix/env/GetOr.hpp>
-#include <array>
 #include <algorithm>
 #include <iterator>
-#include <fstream>
 #include <utility>
 namespace vix::engine
 {
@@ -52,6 +51,22 @@ namespace vix::engine
       result.execution.diagnosticsComplete = batch.complete;
     }
 
+    void manifest_failure(NativeBuildResult &result, const native::ParseIssue &issue)
+    {
+      const bool io = issue.code == native::ParseErrorCode::io_error;
+      fail(result, issue.message, io ? ExecutionStatus::Failed : ExecutionStatus::Unsupported, io ? 1 : 2);
+      auto &finding = result.execution.diagnostics.back();
+      finding.domainCode = native::to_string(issue.code);
+      if (!issue.fieldPath.empty()) finding.notes.push_back("field: " + issue.fieldPath);
+      if (const auto &location = issue.location)
+      {
+        vix::diagnostics::SourceLocation primary;
+        primary.file = location->source;
+        primary.line = location->line; primary.column = location->column;
+        finding.primary = std::move(primary);
+      }
+    }
+
     struct StopObservation
     {
       const std::atomic<bool> *external;
@@ -67,6 +82,12 @@ namespace vix::engine
       const Options &options) const
   {
     InterruptionScope signals(options.forwardInterrupts);
+    return execute_native_plan(plan, options, signals);
+  }
+
+  NativePlanExecution Engine::execute_native_plan(const native::NativeBuildPlan &plan,
+      const Options &options, const InterruptionScope &signals) const
+  {
     if (!signals.valid())
     {
       NativePlanExecution result;
@@ -142,40 +163,20 @@ namespace vix::engine
       if (!lock.valid())
       { fail(result, lock.cancelled() ? "native Engine build cancelled" : "cannot lock native Engine build-state root",
           lock.cancelled() ? ExecutionStatus::Cancelled : ExecutionStatus::Failed, lock.cancelled() ? 130 : 1); return result; }
+      process::ObservationOptions observation;
+      observation.stopRequested = request.stopRequested;
+      observation.stopContext = &stop;
+      observation.pollStop = &StopObservation::stopped;
+      observation.ownProcessGroup = true;
       const auto manifest = root / "vix.toml";
-      if (!std::filesystem::is_regular_file(manifest, error) || error)
-      { fail(result, "native project manifest is not a regular file: " + manifest.string()); return result; }
-      std::ifstream input(manifest, std::ios::binary);
-      std::string text;
-      std::array<char, 8192> buffer{};
-      constexpr std::size_t maximumManifestBytes = 16 * 1024 * 1024;
-      while (input.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || input.gcount())
-      {
-        const auto count = static_cast<std::size_t>(input.gcount());
-        if (count > maximumManifestBytes - text.size())
-        { fail(result, "native project manifest exceeds the supported size limit"); return result; }
-        text.append(buffer.data(), count);
-      }
-      if (input.bad() || !input.eof())
-      { fail(result, "cannot read native project manifest: " + manifest.string()); return result; }
-      const auto documentIdentity = sha256_hex(text);
-      auto parsed = native::parse_native_manifest_text(text, manifest.string());
-      if (!parsed.valid())
-      {
-        fail(result, parsed.issues.front().message, ExecutionStatus::Unsupported, 2);
-        auto &finding = result.execution.diagnostics.back();
-        finding.domainCode = native::to_string(parsed.issues.front().code);
-        finding.notes.push_back("field: " + parsed.issues.front().fieldPath);
-        if (const auto &location = parsed.issues.front().location)
-        {
-          vix::diagnostics::SourceLocation primary;
-          primary.file = location->source;
-          primary.line = location->line; primary.column = location->column;
-          finding.primary = std::move(primary);
-        }
-        return result;
-      }
-      result.project = std::move(*parsed.value);
+      auto document = native::read_native_project(root, &observation);
+      if (document.cancelled)
+      { fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130); return result; }
+      if (!document.valid())
+      { manifest_failure(result, document.issues.front()); return result; }
+      const auto documentIdentity = std::move(document.value->manifestIdentity);
+      const auto manifestBytes = document.value->manifestBytes;
+      result.project = std::move(document.value->project);
       const auto validated = native::validate_native_project(result.project);
       if (!validated.valid())
       { constraint_failure(result, validated); return result; }
@@ -184,16 +185,37 @@ namespace vix::engine
       { constraint_failure(result, paths); return result; }
       if (!request.resolvedTargets.empty() && request.resolvedManifestIdentity != documentIdentity)
       { fail(result, "resolved native dependencies do not match the current root manifest"); return result; }
-      process::ObservationOptions observation;
-      observation.stopRequested = request.stopRequested;
-      observation.stopContext = &stop;
-      observation.pollStop = &StopObservation::stopped;
-      observation.ownProcessGroup = true;
+      std::optional<native::NativeWorkspace> workspace;
+      const auto *resolvedTargets = &request.resolvedTargets;
+      auto requestedTarget = request.target;
+      std::set<std::string> defaultTargets;
+      if (!result.project.members.empty() || std::any_of(result.project.targets.begin(), result.project.targets.end(),
+          [](const auto &target) { return !target.localUses.empty(); }))
+      {
+        if (!request.resolvedTargets.empty())
+        { fail(result, "local workspace loading cannot be combined with an external dependency graph", ExecutionStatus::Unsupported, 2); return result; }
+        auto loaded = native::resolve_native_workspace(
+            {".", root, result.project, documentIdentity, manifestBytes}, &observation);
+        if (loaded.cancelled)
+        { fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130); return result; }
+        if (!loaded.valid())
+        { manifest_failure(result, loaded.issues.front()); return result; }
+        workspace = std::move(*loaded.value);
+        if (requestedTarget)
+        {
+          const auto found = workspace->targetIdentities.find(*requestedTarget);
+          if (found == workspace->targetIdentities.end())
+          { fail(result, "workspace target was not found: " + *requestedTarget, ExecutionStatus::Unsupported, 2); return result; }
+          requestedTarget = found->second;
+        }
+        defaultTargets = workspace->defaultTargets;
+        resolvedTargets = &workspace->targets;
+      }
       native::NativeSourceLanguages languages;
       languages.cxx = true; // Format 1 has only the C++ native backend contract.
-      if (result.project.format >= 2 || std::any_of(request.resolvedTargets.begin(), request.resolvedTargets.end(),
+      if (result.project.format >= 2 || std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
           [](const auto &entry) { return entry.projectFormat >= 2; }))
-        languages = native::native_source_languages(result.project, request.resolvedTargets, request.target);
+        languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets);
       if (!languages.valid())
       { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
@@ -221,15 +243,21 @@ namespace vix::engine
       if (request.clean && !native::reset_native_build_state_context(result.context, result.diagnostic))
       { fail(result, result.diagnostic); return result; }
       const auto prefix = request.usage ? request.usage->prefix : std::filesystem::path{};
-      if (request.resolvedTargets.empty())
+      if (resolvedTargets->empty())
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
-            identity, request.profile, request.diagnosticMode, request.target, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr);
+            identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr);
       else
-        result.plan = native::plan_resolved_native_graph(result.project, request.resolvedTargets, root,
+        result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
-            request.target, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr);
+            requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets);
       result.plan.configurationInputs = request.configurationInputs;
-      result.plan.configurationInputs.push_back({manifest, documentIdentity});
+      if (workspace)
+      {
+        result.plan.configurationInputs.insert(result.plan.configurationInputs.end(),
+            workspace->configurationInputs.begin(), workspace->configurationInputs.end());
+        native::name_workspace_artifacts(result.plan, *workspace, request.target);
+      }
+      else result.plan.configurationInputs.push_back({manifest, documentIdentity});
       if (cancelled())
       { (void)native::publish_native_plan_outputs(result.plan, result.execution, result.diagnostic); return result; }
       Options options;

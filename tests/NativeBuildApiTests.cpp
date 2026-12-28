@@ -80,6 +80,19 @@ uses={private=["shim"]}
   auto warm = engine.build(request);
   succeeded(warm); output(warm, "41\n");
   assert(warm.plan.tasks.empty() && warm.execution.tasksRun == 0);
+  {
+    n::NativeBuildLock lock(root);
+    assert(lock.valid());
+    const auto planned = n::plan_native_project(warm.project, root, warm.context.backendDir,
+        first.plan.compiler, first.plan.compilerIdentity, request.profile, request.diagnosticMode, request.target);
+    assert(planned.valid() && planned.tasks.empty());
+    InterruptionScope operation(true);
+    assert(operation.valid());
+    Options options;
+    options.forwardInterrupts = true;
+    const auto borrowed = engine.execute_native_plan(planned, options, operation);
+    assert(borrowed.success() && borrowed.execution.tasksRun == 0);
+  }
   auto requiresUsage = first.project;
   requiresUsage.targets.back().sdkRequirements.push_back({n::UsageVisibility::private_, "example"});
   n::NativeSdkUsage badUsage;

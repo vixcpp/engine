@@ -439,11 +439,17 @@ namespace vix::engine::native
     if (!verifiedGraph && !project.packages.empty())
       plan.issues.emplace_back(
           "native Engine planner currently requires package-free vix.toml");
+    if (!verifiedGraph && !project.members.empty())
+      plan.issues.emplace_back("workspace members require native workspace resolution");
     for (const auto &target : project.targets)
+    {
       if (!target.packageUses.empty())
         plan.issues.emplace_back("package target use is not yet represented by "
                                  "the native Engine planner: " +
                                  target.name);
+      if (!target.localUses.empty())
+        plan.issues.push_back("local target uses require native workspace resolution: " + target.name);
+    }
     if (!plan.issues.empty())
       return plan;
 
@@ -1233,7 +1239,8 @@ namespace vix::engine::native
       const std::optional<std::string> &requestedTarget,
       const fs::path &sdkPrefix, std::string compilerLibstdcxxAbi,
       const std::optional<NativeSdkUsage> &usage,
-      const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain)
+      const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
+      const std::set<std::string> &defaultTargets)
   {
     NativeBuildPlan invalid;
     std::set<std::string> legacyCTargets;
@@ -1281,8 +1288,9 @@ namespace vix::engine::native
     {
       NativeTarget target = entry.target;
       target.name = entry.buildName;
-      if (!target.cxxStandard) target.cxxStandard = entry.projectStandard;
-      if (!target.cStandard) target.cStandard = entry.projectCStandard;
+      if (!target.cxxStandard) target.cxxStandard = entry.projectStandard.value_or(CxxStandard::cxx20);
+      if (!target.cStandard && entry.projectFormat >= 2 && target.kind != TargetKind::interface_library)
+        target.cStandard = entry.projectCStandard.value_or(CStandard::c17);
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
         source = (entry.sourceRoot / source).lexically_normal().string();
@@ -1291,6 +1299,7 @@ namespace vix::engine::native
           include = (entry.sourceRoot / include).lexically_normal().string();
       target.uses = entry.resolvedUses;
       target.packageUses.clear();
+      target.localUses.clear();
       for (const auto &use : target.uses)
         if (!identities.contains(use.target))
           invalid.issues.emplace_back("native Engine planner cannot consume external CMake target: " + use.target);
@@ -1298,7 +1307,8 @@ namespace vix::engine::native
     }
     if (!invalid.valid()) return invalid;
     std::set<std::string> roots;
-    for (const auto &target : rootProject.targets) roots.insert(target.name);
+    if (!defaultTargets.empty()) roots = defaultTargets;
+    else for (const auto &target : rootProject.targets) roots.insert(target.name);
     if (merged.format >= 2 && !legacyCTargets.empty())
     {
       const auto selected = resolve_targets(merged.targets, requestedTarget, roots);

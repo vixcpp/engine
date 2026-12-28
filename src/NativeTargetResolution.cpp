@@ -13,7 +13,7 @@ namespace vix::engine::native
 
   NativeSourceLanguages native_source_languages(const NativeProject &project,
       const std::vector<ResolvedNativeTarget> &resolved,
-      const std::optional<std::string> &requested)
+      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets)
   {
     NativeSourceLanguages languages;
     std::vector<NativeTarget> adapted;
@@ -32,7 +32,7 @@ namespace vix::engine::native
       }
       targets = &adapted;
     }
-    const auto selection = resolve_targets(*targets, requested, roots);
+    const auto selection = resolve_targets(*targets, requested, defaultTargets.empty() ? roots : defaultTargets);
     if (!selection.valid()) { languages.issues = selection.issues; return languages; }
     for (const auto &target : *targets)
       if (selection.selected.contains(target.name))

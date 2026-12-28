@@ -135,6 +135,9 @@ serially after the native transaction and signal ownership have ended, so
 reentrant builds are permitted. They receive borrowed event references;
 exceptions are ignored. Frontends needing live events can use the lower-level
 `execute_native_plan` interface while managing `NativeBuildLock` themselves.
+A frontend owning interruption handling throughout preparation can pass its
+`InterruptionScope` to the explicit borrowed-scope overload; that scope must
+remain alive through execution and publication.
 The process environment must remain stable throughout a build operation.
 Compiler selections are resolved from the invocation directory and bound to
 that selected absolute executable before tasks run in the project directory.
@@ -174,3 +177,49 @@ their effects can be represented by the manifest policy. A selected pure-C
 closure does not require a C++ compiler. The legacy native-to-CMake bridge supports format 1
 only; format 2 requires the native Engine backend. External CMake projects keep
 their existing configuration authority.
+
+## Local Native Workspaces
+
+Format 2 can compose a flat workspace of local projects. For example, a root
+manifest can declare a member and use one of its targets:
+
+```toml
+format = 2
+[project]
+name = "application"
+[[workspace.members]]
+name = "core"
+path = "modules/core"
+[[targets]]
+name = "app"
+kind = "executable"
+sources = ["main.cpp"]
+[[targets.local-uses]]
+member = "core"
+target = "core"
+visibility = "private"
+```
+
+Each member owns its own `vix.toml`, source root, language standards and usage
+requirements. `uses` refers to targets in the same project; `local-uses` names
+a workspace member, or `"."` for the root. Public target names are root names
+or `member::target`; internal task IDs remain separate. Building without a
+target selects all compiled workspace targets. A selected member target builds
+only its dependency closure. Interface requirements propagate through the same
+native graph as other local targets. Cycles and unknown references fail before
+execution.
+
+`read_native_project` owns the bounded document and its exact SHA-256 identity.
+`load_native_workspace` resolves local members without processes or network.
+The returned configuration observations must accompany a subsequently executed
+plan; `Engine::build` does this automatically and rechecks all member manifests
+before publication. Members must remain physically inside the workspace root.
+Loading is bounded to 4,096 members, 100,000 targets, 1,000,000 declared edges,
+16 MiB per document and 64 MiB of aggregate manifest bytes. These are resource
+limits, not a performance qualification for graphs at those limits.
+
+The current workspace loader requires package-free projects. Package-bearing
+workspaces need a resolved provider contract and are rejected explicitly;
+ordinary non-workspace package projects retain their provider path. Nested
+workspaces are not yet supported. Workspace target and test names cannot
+contain `::`. These interfaces do not establish source authenticity.
