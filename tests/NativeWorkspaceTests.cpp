@@ -1,5 +1,6 @@
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/ContentHash.hpp>
 #include <cassert>
 #include <atomic>
 #include <chrono>
@@ -91,10 +92,53 @@ visibility="public"
   guard.configurationInputs = loaded.value->configurationInputs;
   std::string diagnostic;
   assert(n::native_plan_configuration_matches(guard, diagnostic));
+  auto wrongRoot = guard;
+  wrongRoot.configurationInputs.front().sourceRootAtLoad = root / "headers";
+  assert(!n::native_plan_configuration_matches(wrongRoot, diagnostic) &&
+      diagnostic.find("configuration source root changed") != std::string::npos);
   write(root / "library/vix.toml", std::string{library} + "\n# changed after loading\n");
   assert(!n::native_plan_configuration_matches(guard, diagnostic));
   assert(diagnostic.find("library") != std::string::npos);
   write(root / "library/vix.toml", library);
+#ifndef _WIN32
+  // Equal manifest bytes do not identify which source tree a declared member
+  // path selects. Keep the old tree accessible while replacing only the alias.
+  fs::rename(root / "library", root / "library-a");
+  fs::copy(root / "library-a", root / "library-b", fs::copy_options::recursive);
+  write(root / "library-b/core.cpp", "int value(){return 42;}\n");
+  assert(vix::engine::sha256_file(root / "library-a/vix.toml") == vix::engine::sha256_file(root / "library-b/vix.toml"));
+  fs::create_directory_symlink(root / "library-a", root / "library");
+  const auto aliased = n::load_native_workspace(root);
+  assert(aliased.valid());
+  n::NativeBuildPlan aliasGuard;
+  aliasGuard.configurationInputs = aliased.value->configurationInputs;
+  assert(n::native_plan_configuration_matches(aliasGuard, diagnostic));
+  fs::remove(root / "library");
+  fs::create_directory_symlink(root / "library-b", root / "library");
+  assert(!n::native_plan_configuration_matches(aliasGuard, diagnostic));
+  assert(diagnostic.find("configuration source root changed") != std::string::npos);
+  fs::remove(root / "library");
+  fs::create_directory_symlink(root / "library-a", root / "library");
+  assert(n::native_plan_configuration_matches(aliasGuard, diagnostic));
+  fs::remove(root / "library");
+  fs::rename(root / "library-a", root / "library");
+  fs::remove_all(root / "library-b");
+  const auto rootAlias = base / "root-alias", otherRoot = base / "other-root";
+  fs::copy(root, otherRoot, fs::copy_options::recursive);
+  write(otherRoot / "library/core.cpp", "int value(){return 43;}\n");
+  fs::create_directory_symlink(root, rootAlias);
+  const auto aliasedRoot = n::load_native_workspace(rootAlias);
+  assert(aliasedRoot.valid() && aliasedRoot.value->projects.front().declaredRoot == rootAlias &&
+      fs::equivalent(aliasedRoot.value->projects.front().root, root));
+  aliasGuard.configurationInputs = aliasedRoot.value->configurationInputs;
+  assert(n::native_plan_configuration_matches(aliasGuard, diagnostic));
+  fs::remove(rootAlias); fs::create_directory_symlink(otherRoot, rootAlias);
+  assert(!n::native_plan_configuration_matches(aliasGuard, diagnostic) &&
+      diagnostic.find("configuration source root changed") != std::string::npos);
+  fs::remove(rootAlias); fs::create_directory_symlink(root, rootAlias);
+  assert(n::native_plan_configuration_matches(aliasGuard, diagnostic));
+  fs::remove(rootAlias); fs::remove_all(otherRoot);
+#endif
   auto text = std::string{library};
   text.replace(text.find("member=\"headers\""), 16, "member=\"missing\"");
   write(root / "library/vix.toml", text);

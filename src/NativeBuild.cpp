@@ -111,7 +111,14 @@ namespace vix::engine
     if (!native::native_plan_artifact_ownership_matches(plan, result.diagnostic))
     { fail(result, result.diagnostic); return result; }
     if (!native::native_plan_configuration_matches(plan, result.diagnostic))
-    { fail(result, result.diagnostic); return result; }
+    {
+      fail(result, result.diagnostic);
+      // A valid, ownership-checked plan can already own empty staging
+      // directories. Retire them even when its inputs changed before execution.
+      std::string cleanupDiagnostic;
+      (void)native::publish_native_plan_outputs(plan, result.execution, cleanupDiagnostic);
+      return result;
+    }
     if ((options.stopRequested && options.stopRequested->load()) || (signals && signals->signal()))
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
     else if (plan.tasks.empty())

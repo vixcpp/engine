@@ -1,11 +1,15 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/engine/NativeWorkspace.hpp>
+#include <vix/engine/NativeBuildLock.hpp>
+#include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/ContentHash.hpp>
 #include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 namespace fs = std::filesystem;
 using namespace vix::engine;
 namespace
@@ -163,5 +167,60 @@ sources=["main.cpp"]
   const auto missing = Engine{}.build(request);
   assert(!missing.success() && missing.diagnostic.find("workspace target was not found") != std::string::npos);
   assert(missing.execution.taskResults.empty());
+#ifndef _WIN32
+  const auto alias = root / "core", firstRoot = root / "core-a", secondRoot = root / "core-b";
+  fs::rename(alias, firstRoot);
+  fs::copy(firstRoot, secondRoot, fs::copy_options::recursive);
+  fs::create_directory_symlink(firstRoot, alias);
+  std::string originalCore;
+  { std::ifstream source(firstRoot / "core.cpp", std::ios::binary); originalCore.assign(std::istreambuf_iterator<char>{source}, {}); }
+  const auto replaceValue = [&](int increment) {
+    auto text = originalCore;
+    text.replace(text.find("value+base()"), std::string{"value+base()"}.size(), "value+base()+" + std::to_string(increment));
+    return text;
+  };
+  write(secondRoot / "core.cpp", replaceValue(2));
+  request.target = "app::app";
+  const auto beforeAliasChange = Engine{}.build(request); check(beforeAliasChange); output(beforeAliasChange, "app::app", "41");
+  const auto consumerArtifact = std::find_if(beforeAliasChange.plan.artifacts.begin(), beforeAliasChange.plan.artifacts.end(), [](const auto &item) {
+    return item.target == "app::app";
+  });
+  assert(consumerArtifact != beforeAliasChange.plan.artifacts.end());
+  const auto previous = sha256_file(consumerArtifact->path); assert(previous);
+  write(firstRoot / "core.cpp", replaceValue(1));
+  {
+    native::NativeBuildLock lock(root); assert(lock.valid());
+    const auto observed = native::load_native_workspace(root); assert(observed.valid());
+    const auto cTools = native::native_toolchain_identity(root, VIX_ENGINE_TEST_C_COMPILER, nullptr, native::NativeLanguage::c);
+    auto plan = native::plan_resolved_native_graph(observed.value->projects.front().project, observed.value->targets,
+        root, beforeAliasChange.context.backendDir, beforeAliasChange.plan.compiler, beforeAliasChange.plan.compilerIdentity,
+        request.profile, SanitizerMode::None, observed.value->targetIdentities.at("app::app"), {}, {}, {}, nullptr, &cTools,
+        observed.value->defaultTargets);
+    assert(plan.valid() && !plan.tasks.empty());
+    plan.configurationInputs = observed.value->configurationInputs;
+    fs::remove(alias); fs::create_directory_symlink(secondRoot, alias);
+    const auto rejected = Engine{}.execute_native_plan(plan, {});
+    assert(!rejected.success() && rejected.execution.taskResults.empty() &&
+        rejected.diagnostic.find("configuration source root changed") != std::string::npos);
+    assert(sha256_file(consumerArtifact->path) == previous);
+    for (const auto &publication : plan.publications)
+    {
+      assert(!fs::exists(publication.temporaryPath));
+      if (!publication.temporaryDependencyFile.empty()) assert(!fs::exists(publication.temporaryDependencyFile));
+      if (publication.temporaryPath.parent_path().filename().string().starts_with(".vix-tmp-"))
+        assert(!fs::exists(publication.temporaryPath.parent_path()));
+    }
+  }
+  const auto recovered = Engine{}.build(request); check(recovered); output(recovered, "app::app", "43");
+  write(firstRoot / "core.cpp", originalCore);
+  fs::remove(alias); fs::create_directory_symlink(firstRoot, alias);
+  const auto restored = Engine{}.build(request); check(restored); output(restored, "app::app", "41");
+  // The current .d files name the other physical source tree. Requalifying
+  // those units is safe; unrelated units and the next warm build stay reusable.
+  for (const auto &task : restored.plan.tasks)
+    if (task.kind == BuildTaskKind::Compile)
+      assert(task.inputs.size() == 1 && fs::path{task.inputs.front()}.parent_path() == firstRoot);
+  const auto unchanged = Engine{}.build(request); check(unchanged); assert(unchanged.plan.tasks.empty());
+#endif
   fs::remove_all(root);
 }

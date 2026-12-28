@@ -239,7 +239,11 @@ target edges nor authenticates source providers.
 `load_native_workspace` resolves local members without processes or network.
 The returned configuration observations must accompany a subsequently executed
 plan; `Engine::build` does this automatically and rechecks all member manifests
-before publication. Members must remain physically inside the workspace root.
+before publication. Observations bind each declared root/member directory to
+the physical source directory loaded, as well as the manifest's exact bytes.
+Replacing an alias with another source tree invalidates the observation even
+when the two manifests are identical. Members must remain physically inside
+the workspace root.
 Loading is bounded to 4,096 members, 100,000 targets, 1,000,000 declared edges,
 16 MiB per document and 64 MiB of aggregate manifest bytes. These are resource
 limits, not a performance qualification for graphs at those limits.

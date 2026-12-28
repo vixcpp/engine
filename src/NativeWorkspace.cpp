@@ -66,7 +66,7 @@ namespace vix::engine::native
       { fail(result, "", "cannot read native project manifest: " + source_name(manifest), manifest, ParseErrorCode::io_error); return std::nullopt; }
       auto parsed = parse_native_manifest_text(text, source_name(manifest));
       if (!parsed.valid()) { result.issues = std::move(parsed.issues); return std::nullopt; }
-      return NativeWorkspaceProject{std::move(member), root, std::move(*parsed.value), sha256_hex(text), text.size()};
+      return NativeWorkspaceProject{std::move(member), root, std::move(*parsed.value), sha256_hex(text), text.size(), root};
     }
 
     bool inside_root(const fs::path &member, const fs::path &root)
@@ -97,6 +97,9 @@ namespace vix::engine::native
       NativeProjectDocumentsReadResult result;
       if (stopped(observation)) { result.cancelled = true; return result; }
       std::error_code error;
+      root.declaredRoot = fs::absolute(root.root, error).lexically_normal();
+      if (error)
+      { fail(result, "", "workspace root is not an accessible directory", root.root); return result; }
       root.root = fs::canonical(root.root, error);
       if (error || !fs::is_directory(root.root, error) || error)
       { fail(result, "", "workspace root is not an accessible directory", root.root); return result; }
@@ -139,6 +142,7 @@ namespace vix::engine::native
         { fail(result, "workspace.members", "workspace member resolves to the workspace root", rootProject.root / "vix.toml"); return result; }
         auto project = read_project(memberRoot, member.name, result, observation);
         if (!project) return result;
+        project->declaredRoot = (rootProject.declaredRoot / manifest_path(normalized)).lexically_normal();
         if (!project->project.members.empty())
         { fail(result, "workspace", "nested workspace declarations are not supported", memberRoot / "vix.toml"); return result; }
         if (project->manifestBytes > totalManifestLimit - manifestBytes)
@@ -235,7 +239,7 @@ namespace vix::engine::native
       for (const auto &test : project.project.tests)
         if (test.name.find("::") != std::string::npos || test.name.find('\0') != std::string::npos)
         { fail(result, "tests.name", "workspace test names cannot contain '::' or NUL", project.root / "vix.toml"); return result; }
-      workspace.configurationInputs.push_back({project.root / "vix.toml", project.manifestIdentity});
+      workspace.configurationInputs.push_back({project.declaredRoot / "vix.toml", project.manifestIdentity, false, project.root});
       for (const auto &target : project.project.targets)
       {
         if (!target.packageUses.empty())

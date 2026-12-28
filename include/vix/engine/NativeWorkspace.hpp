@@ -14,6 +14,9 @@ namespace vix::engine::native
     NativeProject project;
     std::string manifestIdentity;
     std::size_t manifestBytes{0};
+    // Original locator; collected root is physical. Retain both so replacing a
+    // member/root alias cannot certify a build against another source tree.
+    std::filesystem::path declaredRoot{};
   };
 
   // Owned observations from one load operation, not source authentication.

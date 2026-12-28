@@ -613,6 +613,19 @@ namespace vix::engine::native
   {
     for (const auto &input : plan.configurationInputs)
     {
+      if (input.sourceRootAtLoad)
+      {
+        std::error_code error;
+        const auto parent = input.path.has_parent_path() ? input.path.parent_path() : fs::path{"."};
+        const auto currentRoot = fs::canonical(parent, error);
+        if (error || !fs::equivalent(currentRoot, *input.sourceRootAtLoad, error) || error)
+        {
+          const auto bytes = input.path.generic_u8string();
+          diagnostic = "native configuration source root changed during build: " +
+              std::string{reinterpret_cast<const char *>(bytes.data()), bytes.size()};
+          return false;
+        }
+      }
       bool matches = false;
       if (input.expectAbsent)
       {

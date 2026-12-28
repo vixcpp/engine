@@ -26,6 +26,9 @@ namespace vix::engine::native
     std::filesystem::path path;
     std::string sha256;
     bool expectAbsent{false};
+    // Optional locator binding, in addition to the file's byte identity. The
+    // declared path's parent must still name this observed source directory.
+    std::optional<std::filesystem::path> sourceRootAtLoad{};
   };
 
   struct NativePlannedArtifact
