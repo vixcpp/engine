@@ -476,6 +476,12 @@ namespace vix::engine::process
       result.errorMessage = "Process time limit cannot be negative";
       return result;
     }
+    if (options.retireDescendantsOnExit && !options.ownProcessGroup)
+    { result.errorMessage = "Strict process retirement requires an owned process group"; return result; }
+#if !defined(WNOWAIT)
+    if (options.retireDescendantsOnExit)
+    { result.errorMessage = "Strict process retirement is unavailable on this platform"; return result; }
+#endif
     detail::SignalScope signals(options.forwardInterrupts);
     if (!signals.valid())
     {
@@ -692,11 +698,13 @@ namespace vix::engine::process
     std::size_t startupCount = 0;
     int status = -1;
     bool childExited = false;
+    bool retiredAtExit = false;
+    bool groupDrainRequired = false;
     auto exitObservedAt = std::chrono::steady_clock::time_point{};
     auto stopRequestedAt = std::chrono::steady_clock::time_point{};
     const auto grace = std::max(options.postExitDrainGrace,
                                 std::chrono::milliseconds::zero());
-    while (reads[0] >= 0 || reads[1] >= 0 || reads[2] >= 0 || !childExited)
+    while (reads[0] >= 0 || reads[1] >= 0 || reads[2] >= 0 || !childExited || groupDrainRequired)
     {
       if (!childExited)
       {
@@ -704,7 +712,27 @@ namespace vix::engine::process
             options.inheritOutput && reads[0] < 0 && reads[1] < 0 && reads[2] < 0 && input.fd < 0 &&
             !signals.signal() && !result.interrupted && !options.stopRequested && !options.pollStop &&
             options.timeout.count() == 0;
-        const pid_t observed = ::waitpid(child, &status, inheritedWait ? 0 : WNOHANG);
+        pid_t observed = 0;
+#if defined(WNOWAIT)
+        if (options.retireDescendantsOnExit)
+        {
+          // Keep the leader waitable until the group has been signalled: its
+          // reserved PID prevents accidentally signalling a reused group ID.
+          siginfo_t information{};
+          const int waited = ::waitid(P_PID, static_cast<id_t>(child), &information, WEXITED | WNOHANG | WNOWAIT);
+          if (waited < 0) observed = -1;
+          else if (information.si_pid == child)
+          {
+            retiredAtExit = true;
+            if (::kill(signalTarget, SIGKILL) != 0 && errno != ESRCH)
+            { result.evidenceComplete = false; result.errorMessage = errno_message("owned process group retirement failed", errno); }
+            do { observed = ::waitpid(child, &status, 0); } while (observed < 0 && errno == EINTR);
+            groupDrainRequired = observed == child;
+          }
+        }
+        else
+#endif
+          observed = ::waitpid(child, &status, inheritedWait ? 0 : WNOHANG);
         if (observed == child)
         {
           childExited = true;
@@ -716,6 +744,7 @@ namespace vix::engine::process
           result.captureComplete = false;
           childExited = true;
           guard.reaped = errno == ECHILD;
+          if (options.retireDescendantsOnExit && guard.reaped) retiredAtExit = true;
           exitObservedAt = std::chrono::steady_clock::now();
         }
       }
@@ -724,9 +753,19 @@ namespace vix::engine::process
         close_fd(input.fd);
         input.fd = -1;
       }
+      if (groupDrainRequired)
+      {
+        if (::kill(signalTarget, 0) != 0 && errno == ESRCH) groupDrainRequired = false;
+        else if (std::chrono::steady_clock::now() - exitObservedAt >= grace)
+        {
+          result.evidenceComplete = false;
+          result.errorMessage = "Owned process group did not retire within its completion grace";
+          groupDrainRequired = false;
+        }
+      }
       // waitpid may complete the last outstanding work in this iteration.
       // Do not sleep in poll with three closed descriptors after retirement.
-      if (childExited && reads[0] < 0 && reads[1] < 0 && reads[2] < 0)
+      if (childExited && !groupDrainRequired && reads[0] < 0 && reads[1] < 0 && reads[2] < 0)
         break;
       const auto now = std::chrono::steady_clock::now();
       const bool stop = !childExited && !result.interrupted &&
@@ -842,7 +881,7 @@ namespace vix::engine::process
       result.interrupted = true;
       result.captureComplete = false;
     }
-    if (options.ownProcessGroup &&
+    if (options.ownProcessGroup && !retiredAtExit &&
         (result.interrupted || result.descendantPipeRetained || !result.captureComplete))
       ::kill(signalTarget, SIGKILL);
     for (int &fd : reads) { close_fd(fd); fd = -1; }

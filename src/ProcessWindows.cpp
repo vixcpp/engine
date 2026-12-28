@@ -328,6 +328,8 @@ namespace vix::engine::process
       result.errorMessage = "Process time limit cannot be negative";
       return result;
     }
+    if (options.retireDescendantsOnExit && !options.ownProcessGroup)
+    { result.errorMessage = "Strict process retirement requires an owned process group"; return result; }
     detail::SignalScope signals(options.forwardInterrupts);
     if (!signals.valid())
     {
@@ -599,6 +601,27 @@ namespace vix::engine::process
     const auto grace = std::max(options.postExitDrainGrace,
                                 std::chrono::milliseconds::zero());
     const auto endDrain = std::chrono::steady_clock::now() + grace;
+    if (options.retireDescendantsOnExit && waited == WAIT_OBJECT_0 && job.handle)
+    {
+      bool terminated = false;
+      while (true)
+      {
+        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+        if (!QueryInformationJobObject(job.handle, JobObjectBasicAccountingInformation, &accounting,
+                static_cast<DWORD>(sizeof(accounting)), nullptr))
+        { result.evidenceComplete = false; result.errorMessage = last_error_message("owned process job observation failed"); break; }
+        if (accounting.ActiveProcesses == 0) break;
+        if (!terminated)
+        {
+          if (!TerminateJobObject(job.handle, 0))
+          { result.evidenceComplete = false; result.errorMessage = last_error_message("owned process job retirement failed"); break; }
+          terminated = true;
+        }
+        if (std::chrono::steady_clock::now() >= endDrain)
+        { result.evidenceComplete = false; result.errorMessage = "Owned process job did not retire within its completion grace"; break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+      }
+    }
     auto finish_reader = [&](std::thread &reader)
     {
       if (!reader.joinable()) return;

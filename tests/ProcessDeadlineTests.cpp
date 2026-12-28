@@ -56,6 +56,17 @@ int main(int argc, char **argv)
   }
   p::Command fast;
   fast.argv = {self, "fast"};
+  p::ObservationOptions unowned;
+  unowned.retireDescendantsOnExit = true;
+  const auto unownedResult = p::observe(fast, unowned);
+  require(!unownedResult.started && unownedResult.errorMessage.find("owned process") != std::string::npos,
+      "strict completion policy accepted an unowned process lifetime");
+  p::ObservationOptions finite;
+  finite.ownProcessGroup = true; finite.retireDescendantsOnExit = true; finite.timeout = 2s;
+  const auto completedScope = p::observe(fast, finite);
+  require(completedScope.started && completedScope.exitCode == 0 && completedScope.evidenceComplete &&
+      completedScope.captureComplete && !completedScope.interrupted,
+      "strict process completion rejected a fully retired successful command");
   for (const auto timeout : {0ms, std::chrono::milliseconds::max()})
   {
     p::ObservationOptions options;

@@ -110,6 +110,10 @@ namespace vix::engine::process
     // process creation. Zero is unlimited; negative limits are invalid. Owned
     // descendants use the existing interruption and drain retirement policy.
     std::chrono::milliseconds timeout{0};
+    // Opt-in finite task lifetime: retire the owned group/job when its leader
+    // exits, then verify retirement before returning complete evidence.
+    // Requires ownProcessGroup. Escaped descendants remain outside ownership.
+    bool retireDescendantsOnExit{false};
   };
 
   struct Observation
