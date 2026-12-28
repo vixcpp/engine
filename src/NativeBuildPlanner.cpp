@@ -585,13 +585,48 @@ namespace vix::engine::native
       return command_hash(parts);
     }
 
+    struct AdditionalOutputEvidence
+    {
+      std::string identity;
+      std::map<fs::path, std::string> files;
+    };
+    std::optional<AdditionalOutputEvidence> additional_output_evidence(
+        const std::vector<NativeBuildPlan::Publication::AdditionalOutput> &outputs,
+        bool staged, InputFingerprintSession *fingerprints = nullptr)
+    {
+      if (outputs.size() > 64) return std::nullopt;
+      if (outputs.empty()) return AdditionalOutputEvidence{};
+      AdditionalOutputEvidence result;
+      InputFingerprintSession fresh;
+      auto &observations = fingerprints ? *fingerprints : fresh;
+      std::vector<std::string> material;
+      for (const auto &output : outputs)
+      {
+        const auto &path = staged ? output.temporaryPath : output.finalPath;
+        std::error_code error;
+        const auto status = fs::symlink_status(path, error);
+        if (error || status.type() != fs::file_type::regular) return std::nullopt;
+        // This bounds admission and observation, not the behavior of the tool.
+        if (fs::file_size(path, error) > 64 * 1024 * 1024 || error) return std::nullopt;
+        const auto identity = observations.file_content_identity_bounded(path, 64 * 1024 * 1024);
+        if (!identity || !result.files.emplace(output.finalPath, *identity).second) return std::nullopt;
+        material.push_back(output.finalPath.lexically_normal().generic_string());
+        material.push_back(*identity);
+      }
+      if (!outputs.empty()) result.identity = command_hash(material);
+      return result;
+    }
+
     std::string link_publication_record(std::string_view commandSignature,
                                         std::string_view inputEvidence,
-                                        std::string_view outputIdentity)
+                                        std::string_view outputIdentity,
+                                        std::string_view additionalEvidence = {})
     {
-      return "native-link-publication-v3\n" + std::string{commandSignature} +
-             "\n" + std::string{inputEvidence} + "\n" +
-             std::string{outputIdentity} + "\n";
+      auto record = (additionalEvidence.empty() ? std::string{"native-link-publication-v3\n"}
+                                               : std::string{"native-link-publication-v4\n"}) +
+          std::string{commandSignature} + "\n" + std::string{inputEvidence} + "\n" + std::string{outputIdentity} + "\n";
+      if (!additionalEvidence.empty()) record += std::string{additionalEvidence} + "\n";
+      return record;
     }
 
     void retire_temporary_directory(const NativeBuildPlan::Publication &publication)
@@ -607,6 +642,13 @@ namespace vix::engine::native
       if ((compiled || linked) && directory.filename().string().starts_with(".vix-tmp-") &&
           publication.temporaryPath.filename() == publication.finalPath.filename())
         fs::remove(directory, ignored);
+      for (const auto &output : publication.additionalOutputs)
+      {
+        const auto associated = output.temporaryPath.parent_path();
+        if (associated.parent_path() == publication.finalPath.parent_path() / ".vix-staging" &&
+            associated.filename().string().starts_with(".vix-tmp-associated-"))
+          fs::remove(associated, ignored);
+      }
     }
 
     void discard_temporary_output(const NativeBuildPlan::Publication &publication)
@@ -615,6 +657,8 @@ namespace vix::engine::native
       fs::remove(publication.temporaryPath, ignored);
       if (!publication.temporaryDependencyFile.empty())
         fs::remove(publication.temporaryDependencyFile, ignored);
+      for (const auto &output : publication.additionalOutputs)
+        fs::remove(output.temporaryPath, ignored);
       retire_temporary_directory(publication);
     }
 
@@ -646,6 +690,20 @@ namespace vix::engine::native
           { diagnostic = "cannot resolve native artifact output location"; return false; }
           outputs.insert(*output);
           outputs.insert(output->string() + ".vix-signature");
+        }
+      for (const auto &emitted : plan.emittedArtifacts)
+        if (emitted.category == NativeArtifactKind::link_map)
+        {
+          const auto output = location(emitted.path);
+          if (!output) { diagnostic = "cannot resolve native map output location"; return false; }
+          outputs.insert(*output);
+        }
+      for (const auto &publication : plan.publications)
+        for (const auto &additional : publication.additionalOutputs)
+        {
+          const auto output = location(additional.finalPath);
+          if (!output) { diagnostic = "cannot resolve native associated output location"; return false; }
+          outputs.insert(*output);
         }
       for (const auto &header : plan.configuredHeaders)
       {
@@ -816,7 +874,7 @@ namespace vix::engine::native
     { plan.issues.push_back("registered compiler checks cannot override their emission or tool arguments"); return plan; }
     if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
-    const bool produceFinal = !controls.emit || requests_native_artifact(controls, NativeArtifactKind::artifact);
+    const bool produceFinal = native_emission_requires_final_artifact(controls);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
     plan.role = role;
     const std::string taskPrefix = role == NativeBuildRole::host ? "host:" : "";
@@ -905,6 +963,9 @@ namespace vix::engine::native
         const auto &target = *targets.at(name);
         if (!controls.compilerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library))
         { plan.issues.push_back("compiler arguments require a locally compiled selected target: " + name); return plan; }
+        if (requests_native_artifact(controls, NativeArtifactKind::link_map) &&
+            (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
+        { plan.issues.push_back("link-map requires a selected executable or shared-library link, not an archive or import: " + name); return plan; }
         if (!controls.linkerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
         { plan.issues.push_back("linker arguments require a selected executable or shared-library link, not an archive or import: " + name); return plan; }
         if (controls.emit && (target.artifact || target.kind == TargetKind::interface_library))
@@ -1985,6 +2046,14 @@ namespace vix::engine::native
         if (exposed) linkArgv.insert(linkArgv.end(), controls.linkerArguments.begin(), controls.linkerArguments.end());
         linkArgv.insert(linkArgv.end(), {"-o", targetOutput.string()});
       }
+      std::vector<NativeBuildPlan::Publication::AdditionalOutput> additionalOutputs;
+      if (exposed && requests_native_artifact(controls, NativeArtifactKind::link_map))
+      {
+        const auto path = plan.buildRoot / "emitted/link-map" / (name + ".map");
+        linkArgv.insert(linkArgv.end(), {"-Xlinker", "-Map", "-Xlinker", path.string()});
+        additionalOutputs.push_back({{}, path});
+        emit(NativeArtifactKind::link_map, path, {}, linkArgv, "linker map produced by the same successful artifact link");
+      }
       emit(NativeArtifactKind::artifact, targetOutput, {}, linkArgv,
           target.kind == TargetKind::static_library ? "native archive operation" : "native linker operation");
       auto signatureParts = linkArgv;
@@ -2056,12 +2125,16 @@ namespace vix::engine::native
       {
         const auto outputIdentity = file_content_identity(
             targetOutput, {}, &inputFingerprints);
-        if (!outputIdentity ||
+        const auto additional = additional_output_evidence(additionalOutputs, false, &inputFingerprints);
+        if (!outputIdentity || !additional ||
             previousSignature != link_publication_record(
                 signature, link_input_evidence(signature, plannedInputs,
                                                identitiesAtPlan),
-                *outputIdentity))
+                *outputIdentity, additional->identity))
           linkDirty = true;
+        else for (auto &emitted : plan.emittedArtifacts)
+          if (const auto found = additional->files.find(emitted.path); found != additional->files.end())
+            emitted.contentIdentity = found->second;
       }
 
       artifacts[name] = targetOutput;
@@ -2085,6 +2158,15 @@ namespace vix::engine::native
         for (std::size_t arg = 0; arg + 1 < linkArgv.size(); ++arg)
           if (linkArgv[arg] == "-o")
             linkArgv[arg + 1] = temporaryOutput.string();
+        for (auto &output : additionalOutputs)
+        {
+          const auto associatedDirectory = create_native_temporary_directory(plan.buildRoot, "associated");
+          if (!associatedDirectory)
+          { plan.issues.push_back("cannot claim associated link output staging directory"); return false; }
+          output.temporaryPath = *associatedDirectory / (targetOutput.filename().string() + ".map");
+          for (auto &argument : linkArgv)
+            if (argument == output.finalPath.string()) argument = output.temporaryPath.string();
+        }
         if (target.kind == TargetKind::static_library && linkArgv.size() > 2)
           linkArgv[2] = temporaryOutput.string();
         vix::engine::BuildTask task;
@@ -2099,6 +2181,7 @@ namespace vix::engine::native
         for (const auto &input : linkInputs)
           task.inputs.push_back(input.string());
         task.outputs = {temporaryOutput.string()};
+        for (const auto &output : additionalOutputs) task.outputs.push_back(output.temporaryPath.string());
         if (environment) environment->apply(task);
         plan.tasks.push_back(std::move(task));
         NativeBuildPlan::Publication publication;
@@ -2107,6 +2190,7 @@ namespace vix::engine::native
         publication.finalPath = targetOutput;
         publication.commandHash = signature;
         publication.linkInputs = std::move(plannedInputs);
+        publication.additionalOutputs = std::move(additionalOutputs);
         plan.publications.push_back(std::move(publication));
         stablePublicationPaths.emplace(temporaryOutput.string(), targetOutput.string());
         executionArtifacts[name] = temporaryOutput;
@@ -2329,6 +2413,7 @@ namespace vix::engine::native
     std::set<fs::path> generatedSourcePaths;
     for (const auto &source : plan.configuredSources) generatedSourcePaths.insert(source.path);
     for (const auto &source : plan.generatedSources) generatedSourcePaths.insert(source.path);
+    std::map<std::string, AdditionalOutputEvidence> additionalEvidence;
     for (const auto &publication : plan.publications)
     {
       std::error_code ec;
@@ -2338,6 +2423,13 @@ namespace vix::engine::native
                      publication.taskId;
         discard_unpublished();
         return false;
+      }
+      if (!publication.additionalOutputs.empty())
+      {
+        const auto evidence = additional_output_evidence(publication.additionalOutputs, true);
+        if (!evidence)
+        { diagnostic = "Engine task did not produce a complete, bounded associated output set: " + publication.taskId; discard_unpublished(); return false; }
+        additionalEvidence.emplace(publication.taskId, *evidence);
       }
       if (publication.compileObject)
       {
@@ -2533,6 +2625,9 @@ namespace vix::engine::native
         discard_unpublished();
         return false;
       }
+      for (const auto &output : publication.additionalOutputs)
+        if (!publish_file(output.temporaryPath, output.finalPath))
+        { diagnostic = "cannot publish native associated output: " + output.finalPath.string(); discard_unpublished(); return false; }
       if (publication.compileObject)
       {
         if (!fs::is_regular_file(publication.temporaryDependencyFile, ec) ||
@@ -2577,11 +2672,13 @@ namespace vix::engine::native
       else
       {
         const auto outputIdentity = file_content_identity(publication.finalPath);
-        if (!outputIdentity ||
+        const auto associated = additional_output_evidence(publication.additionalOutputs, false);
+        const std::string expectedAdditional = publication.additionalOutputs.empty() ? std::string{} : additionalEvidence.at(publication.taskId).identity;
+        if (!outputIdentity || !associated || associated->identity != expectedAdditional ||
             !write_text(signature,
                         link_publication_record(publication.commandHash,
                                                 linkEvidence.at(publication.taskId),
-                                                *outputIdentity)))
+                                                *outputIdentity, expectedAdditional)))
         {
           diagnostic = "unable to publish native target signature";
           discard_unpublished();

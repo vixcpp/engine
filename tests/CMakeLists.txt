@@ -361,6 +361,12 @@ target_compile_definitions(vix_engine_native_artifact_emission_tests PRIVATE VIX
 add_test(NAME vix_engine_native_artifact_emission_tests COMMAND vix_engine_native_artifact_emission_tests)
 set_tests_properties(vix_engine_native_artifact_emission_tests PROPERTIES TIMEOUT 120)
 
+add_executable(vix_engine_native_link_map_tests NativeLinkMapTests.cpp)
+target_link_libraries(vix_engine_native_link_map_tests PRIVATE vix::engine)
+target_compile_definitions(vix_engine_native_link_map_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+add_test(NAME vix_engine_native_link_map_tests COMMAND vix_engine_native_link_map_tests)
+set_tests_properties(vix_engine_native_link_map_tests PROPERTIES TIMEOUT 120)
+
 # Keep assertion-based regression checks active in optimized test builds.
 get_property(_engine_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _engine_test_targets)

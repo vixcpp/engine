@@ -191,6 +191,16 @@ namespace
     require(!ObjectCache::file_content_identity(temp.path),
             "directory has no content identity");
 
+    InputFingerprintSession bounded;
+    const auto limited = bounded.file_content_identity_bounded(object, 8);
+    require(limited.has_value(), "exact-size bounded observation failed");
+    require(!bounded.file_content_identity_bounded(object, 7), "retained observation bypassed a smaller bound");
+    require(bounded.file_content_identity_bounded(object, 8) == limited, "size rejection poisoned independent valid observations");
+    const auto empty = temp.path / "empty"; write_file(empty, "");
+    require(bounded.file_content_identity_bounded(empty, 0).has_value(), "empty file cannot satisfy a zero-byte bound");
+    const auto block = temp.path / "block"; write_file(block, std::string(64 * 1024, 'x'));
+    require(bounded.file_content_identity_bounded(block, 64 * 1024).has_value(), "exact chunk-boundary file was rejected");
+    require(!bounded.file_content_identity_bounded(block, 64 * 1024 - 1), "chunk-boundary bound was ignored");
     InputFingerprintSession session;
     const auto retained = session.file_content_identity(object);
     require(retained.has_value(), "session observes a regular file");

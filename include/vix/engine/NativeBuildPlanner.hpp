@@ -105,6 +105,14 @@ namespace vix::engine::native
       std::string buildFingerprint;
       std::vector<LinkInput> linkInputs;
       bool compileObject{false};
+      struct AdditionalOutput
+      {
+        std::filesystem::path temporaryPath;
+        std::filesystem::path finalPath;
+      };
+      // One successful link can publish associated files. Their complete byte
+      // identities join the same success receipt; no independent cache layer.
+      std::vector<AdditionalOutput> additionalOutputs{};
     };
     std::filesystem::path projectRoot;
     std::filesystem::path buildRoot;

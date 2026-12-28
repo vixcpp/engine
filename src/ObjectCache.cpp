@@ -349,7 +349,8 @@ namespace vix::engine
       return published;
     }
 
-    static std::optional<std::uint64_t> hash_file_content(const fs::path &path);
+    static std::optional<std::uint64_t> hash_file_content(const fs::path &path,
+        std::uintmax_t maxBytes = std::numeric_limits<std::uintmax_t>::max());
 
     static bool copy_file_replace(
         const fs::path &from,
@@ -425,7 +426,7 @@ namespace vix::engine
       return true;
     }
 
-    static std::optional<std::uint64_t> hash_file_content(const fs::path &path)
+    static std::optional<std::uint64_t> hash_file_content(const fs::path &path, std::uintmax_t maxBytes)
     {
       VIX_INPUT_COUNT(fileHashRequests);
       VIX_INPUT_FILE(path);
@@ -437,15 +438,22 @@ namespace vix::engine
 
       std::uint64_t h = FNV_OFFSET;
       char buffer[64 * 1024];
-
+      std::uintmax_t total = 0;
       while (in)
       {
-        in.read(buffer, sizeof(buffer));
+        const auto count = std::min<std::uintmax_t>(sizeof(buffer), maxBytes - total);
+        if (count == 0)
+        {
+          if (in.peek() != std::char_traits<char>::eof()) return std::nullopt;
+          break;
+        }
+        in.read(buffer, static_cast<std::streamsize>(count));
         const std::streamsize n = in.gcount();
 
         if (n > 0)
         {
           VIX_INPUT_ADD(fileHashBytes, static_cast<std::uint64_t>(n));
+          total += static_cast<std::uintmax_t>(n);
           h = fnv_mix(
               h,
               buffer,
@@ -648,7 +656,8 @@ namespace vix::engine
 #endif
     }
 
-    std::optional<InputFileFingerprint> read(const fs::path &path)
+    std::optional<InputFileFingerprint> read(const fs::path &path,
+        std::uintmax_t maxBytes = std::numeric_limits<std::uintmax_t>::max())
     {
       if (failed)
         return std::nullopt;
@@ -672,6 +681,8 @@ namespace vix::engine
         retained.erase(key);
         return InputFileFingerprint{};
       }
+      if (before->target.st_size < 0 || static_cast<std::uintmax_t>(before->target.st_size) > maxBytes)
+        return std::nullopt;
       const auto retainedFile = retained.find(key);
       if (retainedFile != retained.end() &&
           same_input_observation(retainedFile->second.observation, *before))
@@ -679,7 +690,7 @@ namespace vix::engine
         VIX_INPUT_COUNT(fingerprintReuses);
         return retainedFile->second.fingerprint;
       }
-      const auto contentHash = hash_file_content(absolute);
+      const auto contentHash = hash_file_content(absolute, maxBytes);
       const auto after = observe_input_file(absolute);
       if (!contentHash || !after ||
           !same_input_observation(*before, *after))
@@ -696,7 +707,8 @@ namespace vix::engine
 #else
       if (!file_exists(path))
         return InputFileFingerprint{};
-      const auto contentHash = hash_file_content(path);
+      if (file_size_or_zero(path) > maxBytes) return std::nullopt;
+      const auto contentHash = hash_file_content(path, maxBytes);
       if (!contentHash)
       {
         failed = true;
@@ -732,10 +744,14 @@ namespace vix::engine
 
   std::optional<std::string> InputFingerprintSession::file_content_identity(
       const fs::path &path)
+  { return file_content_identity_bounded(path, std::numeric_limits<std::uintmax_t>::max()); }
+
+  std::optional<std::string> InputFingerprintSession::file_content_identity_bounded(
+      const fs::path &path, std::uintmax_t maxBytes)
   {
     if (!impl_ || impl_->failed)
       return std::nullopt;
-    const auto fingerprint = impl_->read(path);
+    const auto fingerprint = impl_->read(path, maxBytes);
     if (!fingerprint || !fingerprint->present)
       return std::nullopt;
     return std::to_string(fingerprint->size) + ":" +

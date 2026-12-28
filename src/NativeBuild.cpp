@@ -362,7 +362,7 @@ namespace vix::engine
       if (result.project.format >= 2 || std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
           [](const auto &entry) { return entry.projectFormat >= 2; }))
         languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets,
-            request.controls.emit && !native::requests_native_artifact(request.controls, native::NativeArtifactKind::artifact));
+            request.controls.emit && !native::native_emission_requires_final_artifact(request.controls));
       if (!languages.valid())
       { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;

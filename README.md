@@ -1126,11 +1126,11 @@ native generators and host tools instead of discarding their contracts.
 `NativeBuildRequest::controls.emit` selects compiler results independently of a
 frontend. An absent selection retains an ordinary native build. The supported
 GCC/Clang backend produces `preprocessed`, `assembly`, `object`, `artifact` and
-`dependencies`. `parse_native_artifact_selection("all")` selects exactly the
+`dependencies`, and `link-map`. `parse_native_artifact_selection("all")` selects exactly the
 first four categories. Comma-separated repetitions are deduplicated in canonical
 order. Empty, malformed and unknown categories fail explicitly. `disassembly`
-and `link-map` have semantic category identities but are currently rejected as
-unsupported operations; accepting their names does not execute an inspection.
+has a semantic category identity but is currently rejected as an unsupported
+operation; accepting its name does not execute an inspection.
 
 ```cpp
 #include <vix/engine/Engine.hpp>
@@ -1179,6 +1179,18 @@ payloads are rejected before replacing a valid destination. Legacy receipts
 without output identities require a new successful compilation; cache keys and
 input-fingerprint formats are unchanged. This local derived-artifact check does
 not replace cryptographic package verification.
+
+`link-map` invokes the selected executable/shared-library link and exposes the
+map from that same operation. Archives, interface libraries and imports have no
+map-producing link. A map-only request does not expose the unrequested final
+binary and never runs it. The existing success receipt binds the ordered link
+inputs, final binary and all associated output bytes. Missing/corrupt maps force
+a link from valid objects, not recompilation. Failed/incomplete production never
+certifies the set. Before replacing a linked output, publication invalidates the
+old receipt; an interrupted or obstructed publication therefore requires a new
+successful link on retry. Ordinary links retain their existing receipt format.
+Associated output observations are bounded to 64 MiB per file and 64 files;
+these admission limits do not sandbox the linker or limit its disk writes.
 
 Temporary compiler/linker arguments require one unambiguous selected target and
 never modify its manifest or its dependencies' compilation policies. Arguments

@@ -150,7 +150,7 @@ uses={private=["core"]}
   require(!archiveFlags.success() && archiveFlags.diagnostic.find("not an archive") != std::string::npos,
       "executable linker flags were passed to an archiver");
   request.controls.linkerArguments.clear();
-  for (const auto unsupported : {"disassembly", "link-map"})
+  for (const auto unsupported : {"disassembly"})
   {
     selection(request, unsupported); const auto invalid = engine.build(request);
     require(!invalid.success() && invalid.execution.tasksRun == 0 && invalid.diagnostic.find("not supported") != std::string::npos,
