@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeArtifactNaming.hpp"
+#include "NativeImportedRuntime.hpp"
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
 #include "NativeCompilerArguments.hpp"
@@ -820,7 +821,9 @@ namespace vix::engine::native
       else
       {
         const auto &contentPath = input.resolvedPathAtLoad ? *input.resolvedPathAtLoad : input.path;
-        const auto digest = fingerprints ? fingerprints->sha256_file_identity(contentPath) : sha256_file(contentPath);
+        const auto digest = input.maximumBytes ?
+            (fingerprints ? fingerprints->sha256_file_identity_bounded(contentPath, *input.maximumBytes) : sha256_file_bounded(contentPath, *input.maximumBytes)) :
+            (fingerprints ? fingerprints->sha256_file_identity(contentPath) : sha256_file(contentPath));
         matches = digest && *digest == input.sha256;
         if (matches && input.resolvedPathAtLoad)
         {
@@ -841,6 +844,7 @@ namespace vix::engine::native
   static bool input_snapshot_matches(const NativeBuildInputSnapshot &snapshot,
       std::string &diagnostic, InputFingerprintSession &observations)
   {
+    if (!native_inputs_match(snapshot.configurationInputs, diagnostic, &observations)) return false;
     for (const auto &[file, expected] : snapshot.files)
     {
       const auto actual = observations.compute_input_hash(file, {});
@@ -1281,6 +1285,8 @@ namespace vix::engine::native
       return plan;
     }
     vix::engine::InputFingerprintSession inputFingerprints;
+    const auto importedRuntimes = detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints);
+    if (!plan.issues.empty()) return plan;
     const auto compilationPolicy =
         vix::engine::resolve_gnu_compilation_policy(profile, diagnostics);
     std::optional<vix::engine::InputFingerprintSession> ltoFingerprints;
@@ -1447,17 +1453,20 @@ namespace vix::engine::native
         const auto before = file_content_identity(input, {}, &inputFingerprints);
         if (!before)
         { plan.issues.push_back("cannot read imported native library"); return false; }
-        char magic[8]{};
-        std::ifstream archive(input, std::ios::binary);
-        archive.read(magic, static_cast<std::streamsize>(sizeof(magic)));
+        if (target.kind == TargetKind::static_library)
+        {
+          char magic[8]{};
+          std::ifstream archive(input, std::ios::binary);
+          archive.read(magic, static_cast<std::streamsize>(sizeof(magic)));
+          const std::string_view header{magic, sizeof(magic)};
+          if (header == "!<thin>\n")
+          { plan.issues.push_back("thin archive imports require an explicit member input closure and are not supported"); return false; }
+          if (archive.gcount() != static_cast<std::streamsize>(sizeof(magic)) || header != "!<arch>\n")
+          { plan.issues.push_back("imported static library must be a self-contained archive"); return false; }
+        }
         const auto after = file_content_identity(input, {}, &inputFingerprints);
         if (!after || before != after)
         { plan.issues.push_back("imported native library changed while being inspected"); return false; }
-        const std::string_view header{magic, sizeof(magic)};
-        if (header == "!<thin>\n")
-        { plan.issues.push_back("thin archive imports require an explicit member input closure and are not supported"); return false; }
-        if (archive.gcount() != static_cast<std::streamsize>(sizeof(magic)) || header != "!<arch>\n")
-        { plan.issues.push_back("imported static library must be a self-contained archive"); return false; }
         const auto [observed, inserted] = importedContentIdentities.emplace(input, *after);
         if (!inserted && observed->second != *after)
         { plan.issues.push_back("imported native library changed during native planning"); return false; }
@@ -1471,8 +1480,8 @@ namespace vix::engine::native
         executionArtifacts[name] = input;
         dirtyTargets[name] = false;
         cxxObjects[name] = target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx;
-        plan.artifacts.push_back({name, target.kind, input, true});
-        emit(NativeArtifactKind::artifact, input, {}, {}, "imported native archive");
+        plan.artifacts.push_back({name, target.kind, input, true, role});
+        emit(NativeArtifactKind::artifact, input, {}, {}, target.runtime ? "verified imported shared library" : "imported native archive");
         return true;
       }
 
@@ -1889,6 +1898,9 @@ namespace vix::engine::native
         artifacts[name] = fs::path{}; executionArtifacts[name] = fs::path{}; dirtyTargets[name] = false;
         return true;
       }
+      const auto importedRuntimeDirectory = target.kind == TargetKind::static_library ? fs::path{} :
+          detail::prepare_imported_runtime(plan, name, importedRuntimes, targets, retainInputSnapshot);
+      if (!plan.issues.empty()) return false;
       std::vector<std::string> linkLibraries;
       std::vector<std::string> sdkLinkOptions;
       bool cxxLinkRequired = cxxObjects[name];
@@ -1999,6 +2011,12 @@ namespace vix::engine::native
       }
       if (!plan.issues.empty())
         return false;
+      if (!importedRuntimeDirectory.empty())
+      {
+        const auto relative = importedRuntimeDirectory.lexically_relative(plan.buildRoot);
+        linkLibraries.insert(linkLibraries.end(), {"-Xlinker", "-rpath", "-Xlinker", "$ORIGIN/" + relative.generic_string(),
+            "-Xlinker", "-rpath-link", "-Xlinker", importedRuntimeDirectory.string()});
+      }
       if (managedRuntimeNeeded && target.kind != TargetKind::static_library)
       {
 #if defined(__linux__)
@@ -2690,6 +2708,20 @@ namespace vix::engine::native
                                                publication.linkInputs, identities));
     }
 #if defined(__linux__)
+    for (const auto &requirement : plan.runtimeRequirements)
+    {
+      auto candidate = requirement.artifact;
+      for (const auto &publication : plan.publications)
+        if (publication.finalPath == candidate) { candidate = publication.temporaryPath; break; }
+      const auto dynamic = inspect_elf_dynamic(candidate, diagnostic);
+      if (!dynamic || (std::any_of(requirement.names.begin(), requirement.names.end(),
+              [&](const auto &name) { return dynamic->needs_library(name); }) &&
+          !dynamic->has_search_path(requirement.searchPath)))
+      {
+        diagnostic = "native artifact does not preserve its declared imported runtime closure: " + requirement.artifact.string() + ": " + diagnostic;
+        discard_unpublished(); return false;
+      }
+    }
     if (plan.sdkUsage && !plan.sdkUsage->managedLibraries.empty())
     {
       bool needsManagedRuntime = false;

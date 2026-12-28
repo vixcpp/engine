@@ -36,6 +36,8 @@ namespace vix::engine::native
     std::optional<std::filesystem::path> resolvedPathAtLoad{};
     // Optional literal symlink identity in addition to its resolved contents.
     std::optional<std::filesystem::path> symbolicTargetAtLoad{};
+    // Admission and later verification use the same bounded streaming read.
+    std::optional<std::uintmax_t> maximumBytes{};
   };
 
   struct NativeBuildInputSnapshot
@@ -54,6 +56,7 @@ namespace vix::engine::native
     std::map<std::filesystem::path, std::string> artifactContents{};
     std::map<std::filesystem::path, std::string> publicationRecords{};
     std::map<std::filesystem::path, std::filesystem::path> artifactAliases{};
+    std::vector<NativeConfigurationInput> configurationInputs{};
   };
 
   struct NativeGeneratedTargetInputs
@@ -184,6 +187,15 @@ namespace vix::engine::native
     // Explicit data-producing tasks on successfully published native artifacts.
     // They use Engine's existing generated-file scheduler and cache contracts.
     std::vector<Inspection> inspections;
+    struct RuntimeRequirement
+    {
+      std::filesystem::path artifact;
+      std::string searchPath;
+      std::vector<std::string> names;
+      std::filesystem::path directory;
+    };
+    // The produced ELF must retain its declared, relative runtime closure.
+    std::vector<RuntimeRequirement> runtimeRequirements{};
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 

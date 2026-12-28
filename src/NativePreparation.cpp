@@ -210,6 +210,7 @@ namespace vix::engine
     }
     std::map<std::string, std::shared_ptr<const GeneratedFileSet>> outputs;
     std::map<std::string, native::NativePlannedArtifact> hostArtifacts;
+    std::map<std::string, std::set<fs::path>> hostRuntimeInputs;
     std::map<fs::path, native::NativeConfigurationInput> observations;
     const auto record = [&](const fs::path &file, const fs::path &resolved, const std::string &sha,
         const std::optional<fs::path> &symbolic = std::nullopt) {
@@ -321,6 +322,10 @@ namespace vix::engine
         InputFingerprintSession runtimeInputs;
         for (const auto &artifact : verified.artifacts)
         {
+          for (const auto &runtime : verified.runtimeRequirements)
+            if (runtime.artifact == artifact.path)
+              for (const auto &name : runtime.names)
+                hostRuntimeInputs[artifact.target].insert(runtime.directory / name);
           if (!artifact.aliases.empty())
           {
             std::error_code error;
@@ -396,6 +401,14 @@ namespace vix::engine
         {
           const auto closure = native::resolve_target_closure(targetGraph, {resolved.hostTarget});
           if (!closure.valid()) { fail(result, closure.issues.front()); return result; }
+          // The generator cache must bind the actual loader inputs, not only
+          // their original import sources. A later outer snapshot check cannot
+          // revoke a generated result already admitted under an incorrect key.
+          std::set<fs::path> runtimeInputs;
+          for (const auto &dependency : closure.selected)
+            if (const auto found = hostRuntimeInputs.find(dependency); found != hostRuntimeInputs.end())
+              runtimeInputs.insert(found->second.begin(), found->second.end());
+          for (const auto &file : runtimeInputs) recipe->inputs.push_back({file, {}, {}});
           for (const auto &dependency : closure.selected)
             if (dependency != resolved.hostTarget)
               if (const auto artifact = hostArtifacts.find(dependency); artifact != hostArtifacts.end())

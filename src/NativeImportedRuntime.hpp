@@ -1,0 +1,29 @@
+#ifndef VIX_ENGINE_NATIVE_IMPORTED_RUNTIME_HPP
+#define VIX_ENGINE_NATIVE_IMPORTED_RUNTIME_HPP
+#include <vix/engine/NativeBuildPlanner.hpp>
+#include <vix/engine/ObjectCache.hpp>
+#include <vix/engine/ElfDynamicInfo.hpp>
+namespace vix::engine::native::detail
+{
+  struct ImportedRuntimeLibrary
+  {
+    std::filesystem::path source;
+    std::string sha256;
+    NativeImportedRuntime declaration;
+    ElfDynamicInfo dynamic;
+  };
+  using ImportedRuntimeLibraries = std::map<std::string, ImportedRuntimeLibrary>;
+  // No discovery, downloads or process execution. Only selected, declared
+  // inputs are inspected. The caller has already validated their ownership.
+  ImportedRuntimeLibraries inspect_imported_runtimes(NativeBuildPlan &plan,
+      const std::map<std::string, const NativeTarget *> &targets,
+      const std::set<std::string> &selected, NativeBuildRole role,
+      InputFingerprintSession &observations);
+  // Materialize the selected consumer's declared closure through the existing
+  // runtime publisher, retaining inputs through process execution/publication.
+  std::filesystem::path prepare_imported_runtime(NativeBuildPlan &plan,
+      const std::string &consumer, const ImportedRuntimeLibraries &libraries,
+      const std::map<std::string, const NativeTarget *> &targets,
+      bool retainSnapshot);
+}
+#endif

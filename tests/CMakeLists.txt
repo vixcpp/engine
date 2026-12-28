@@ -147,6 +147,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
   target_link_libraries(vix_engine_native_imported_archive_policy_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_imported_archive_policy_tests COMMAND vix_engine_native_imported_archive_policy_tests)
+  add_executable(vix_engine_native_imported_shared_library_tests NativeImportedSharedLibraryTests.cpp)
+  target_compile_definitions(vix_engine_native_imported_shared_library_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_link_libraries(vix_engine_native_imported_shared_library_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_imported_shared_library_tests COMMAND vix_engine_native_imported_shared_library_tests)
+  set_tests_properties(vix_engine_native_imported_shared_library_tests PROPERTIES TIMEOUT 120)
   add_executable(vix_engine_native_imported_library_build_tests NativeImportedLibraryBuildTests.cpp)
   target_compile_definitions(vix_engine_native_imported_library_build_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
@@ -378,6 +383,12 @@ target_link_libraries(vix_engine_native_platform_requirements_tests PRIVATE vix:
 target_compile_definitions(vix_engine_native_platform_requirements_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
 add_test(NAME vix_engine_native_platform_requirements_tests COMMAND vix_engine_native_platform_requirements_tests)
 set_tests_properties(vix_engine_native_platform_requirements_tests PROPERTIES TIMEOUT 120)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(vix_engine_elf_dynamic_info_tests ElfDynamicInfoTests.cpp)
+  target_link_libraries(vix_engine_elf_dynamic_info_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_elf_dynamic_info_tests COMMAND vix_engine_elf_dynamic_info_tests)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_executable(vix_engine_native_artifact_naming_tests NativeArtifactNamingTests.cpp)

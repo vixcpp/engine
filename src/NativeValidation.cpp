@@ -422,9 +422,21 @@ namespace vix::engine::native
             !target.sources.empty() || !target.sourceGroups.empty() || !target.configuredSources.empty() || !target.generatedSources.empty() || target.cStandard || target.cxxStandard)
           add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
               "imported artifacts require format 2, a static/shared library kind, no sources and no compilation standard");
-        if (target.kind == TargetKind::shared_library)
-          add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
-              "imported shared libraries require a qualified runtime-closure policy");
+        if (target.kind == TargetKind::shared_library && !target.runtime)
+          add(result, ProjectValidationCode::invalid_imported_target, target.name + ".runtime",
+              "imported shared libraries require an explicit runtime name and platform dependency contract");
+      }
+      if (target.runtime)
+      {
+        if (project.format != 2 || !target.artifact || target.kind != TargetKind::shared_library ||
+            !validStem(target.runtime->name) || target.runtime->system.size() > 32)
+          add(result, ProjectValidationCode::invalid_imported_target, target.name + ".runtime",
+              "runtime requires a format-2 imported shared library, a portable loader name and at most 32 system names");
+        std::set<std::string> systems;
+        for (const auto &name : target.runtime->system)
+          if (!validStem(name) || !systems.insert(name).second)
+            add(result, ProjectValidationCode::invalid_imported_target, target.name + ".runtime.system",
+                "runtime system dependencies must be unique portable library names");
       }
       if (target.kind == TargetKind::interface_library && (!target.sources.empty() || !target.sourceGroups.empty()))
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "interface targets cannot declare compiled sources");

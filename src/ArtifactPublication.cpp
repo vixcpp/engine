@@ -46,6 +46,7 @@ namespace vix::engine
     struct TemporaryFiles
     {
       std::vector<fs::path> paths;
+      std::vector<fs::path> directories;
       ~TemporaryFiles()
       {
         for (const auto &path : paths)
@@ -53,6 +54,8 @@ namespace vix::engine
           std::error_code ignored;
           fs::remove(path, ignored);
         }
+        for (const auto &path : directories)
+        { std::error_code ignored; fs::remove(path, ignored); }
       }
     };
 
@@ -127,18 +130,28 @@ namespace vix::engine
       return true;
     }
 
+    std::optional<nlohmann::json> read_publication_json(const fs::path &path)
+    {
+      std::error_code error;
+      if (!fs::is_regular_file(status_without_following(path, error)) || error) return std::nullopt;
+      std::ifstream input(path, std::ios::binary);
+      char bytes[8193]{};
+      input.read(bytes, static_cast<std::streamsize>(sizeof(bytes)));
+      if (input.bad() || input.gcount() > 8192 || !input.eof()) return std::nullopt;
+      auto value = nlohmann::json::parse(bytes, bytes + input.gcount(), nullptr, false);
+      if (value.is_discarded()) return std::nullopt;
+      return value;
+    }
+
     bool read_receipt(const fs::path &path, const fs::path &source,
                       const fs::path &destination,
                       std::set<std::string> &digests)
     {
       try
       {
-        std::error_code sizeError;
-        if (fs::file_size(path, sizeError) > 8192 || sizeError)
-          return false;
-        std::ifstream input(path, std::ios::binary);
-        if (!input) return false;
-        const auto document = nlohmann::json::parse(input);
+        const auto loaded = read_publication_json(path);
+        if (!loaded) return false;
+        const auto &document = *loaded;
         if (document.at("format").get<int>() != 1 ||
             document.at("source").get<std::string>() != source.string() ||
             document.at("destination").get<std::string>() != destination.string())
@@ -196,10 +209,35 @@ namespace vix::engine
       return true;
     }
 
+    bool copy_runtime_bounded(const fs::path &source, const fs::path &pending, std::uintmax_t limit)
+    {
+      std::ifstream input(source, std::ios::binary);
+      std::ofstream output(pending, std::ios::binary);
+      if (!input || !output) return false;
+      char bytes[64 * 1024];
+      while (true)
+      {
+        const auto wanted = static_cast<std::streamsize>(std::min<std::uintmax_t>(limit, sizeof(bytes) - 1) + 1);
+        input.read(bytes, wanted);
+        const auto count = input.gcount();
+        if (count < 0 || static_cast<std::uintmax_t>(count) > limit || input.bad()) return false;
+        output.write(bytes, count);
+        if (!output) return false;
+        limit -= static_cast<std::uintmax_t>(count);
+        if (input.eof()) break;
+        if (!input) return false;
+      }
+      output.flush(); return output.good();
+    }
+
     bool publish_runtime_bundle(const fs::path &parent,
                                 const SdkRuntimeBundle &bundle,
-                                std::string &diagnostic)
+                                std::string &diagnostic,
+                                std::optional<std::uintmax_t> byteLimit = std::nullopt)
     {
+      const auto digestFile = [&](const fs::path &file) {
+        return byteLimit ? sha256_file_bounded(file, *byteLimit) : sha256_file(file);
+      };
       if (bundle.sdkFingerprint.size() != 64 ||
           !std::all_of(bundle.sdkFingerprint.begin(), bundle.sdkFingerprint.end(),
                        [](char ch) { return (ch >= '0' && ch <= '9') ||
@@ -219,7 +257,7 @@ namespace vix::engine
           diagnostic = "standalone runtime library name is invalid";
           return false;
         }
-        const auto digest = sha256_file(source);
+        const auto digest = digestFile(source);
         if (!digest)
         {
           diagnostic = "SDK-managed runtime library is unavailable: " + source.string();
@@ -235,6 +273,14 @@ namespace vix::engine
         digests.emplace(name, *digest);
       }
       if (digests.empty()) return true;
+      const nlohmann::json expected{{"format", 1},
+                                    {"sdk_fingerprint", bundle.sdkFingerprint},
+                                    {"libraries", digests}};
+      if (expected.dump().size() + 1 > 8192)
+      {
+        diagnostic = "runtime bundle ownership metadata exceeds 8192 bytes";
+        return false;
+      }
       bool createdTop = false;
       const fs::path top = parent / ".vix-runtime";
       if (!ensure_runtime_directory(top, createdTop, diagnostic)) return false;
@@ -250,17 +296,12 @@ namespace vix::engine
         return false;
       }
       const bool receiptExists = fs::exists(receiptStatus);
-      const nlohmann::json expected{{"format", 1},
-                                    {"sdk_fingerprint", bundle.sdkFingerprint},
-                                    {"libraries", digests}};
       if (receiptExists)
       {
         try
         {
-          if (fs::file_size(receipt) > 8192)
-            throw std::runtime_error("oversized receipt");
-          std::ifstream input(receipt, std::ios::binary);
-          if (!input || nlohmann::json::parse(input) != expected)
+          const auto loaded = read_publication_json(receipt);
+          if (!loaded || *loaded != expected)
             throw std::runtime_error("receipt mismatch");
         }
         catch (const std::exception &)
@@ -310,7 +351,7 @@ namespace vix::engine
         }
         if (fs::exists(status))
         {
-          if (sha256_file(target) != std::optional<std::string>{digests.at(name)})
+          if (digestFile(target) != std::optional<std::string>{digests.at(name)})
           {
             diagnostic = "standalone runtime library changed outside Vix: " +
                          target.string();
@@ -319,10 +360,19 @@ namespace vix::engine
           continue;
         }
         TemporaryFiles temporary;
-        const fs::path pending = temporary_path(directory);
+        fs::path pending = temporary_path(directory);
+        if (byteLimit)
+        {
+          if (!fs::create_directory(pending, ec) || ec)
+          { diagnostic = "cannot claim bounded runtime staging directory"; return false; }
+          temporary.directories.push_back(pending);
+          fs::permissions(pending, fs::perms::owner_all, fs::perm_options::replace, ec);
+          if (ec) { diagnostic = "cannot protect bounded runtime staging directory"; return false; }
+          pending /= "library";
+        }
         temporary.paths.push_back(pending);
-        const bool copied = fs::copy_file(source, pending,
-                                          fs::copy_options::none, ec);
+        const bool copied = byteLimit ? copy_runtime_bounded(source, pending, *byteLimit) :
+            fs::copy_file(source, pending, fs::copy_options::none, ec);
         if (!ec && copied)
         {
           const auto permissions = fs::status(source, ec).permissions();
@@ -330,7 +380,7 @@ namespace vix::engine
             fs::permissions(pending, permissions, fs::perm_options::replace, ec);
         }
         if (ec || !copied ||
-            sha256_file(pending) != std::optional<std::string>{digests.at(name)})
+            digestFile(pending) != std::optional<std::string>{digests.at(name)})
         {
           diagnostic = "cannot stage SDK-managed runtime library: " + name;
           return false;
@@ -343,6 +393,19 @@ namespace vix::engine
       }
       (void)createdTop;
       return true;
+    }
+
+    bool publish_runtime_with_lock(const fs::path &artifactDirectory, const SdkRuntimeBundle &runtime,
+        std::string &diagnostic, std::optional<std::uintmax_t> byteLimit = std::nullopt)
+    {
+      std::error_code ec;
+      const fs::path directory = fs::canonical(artifactDirectory, ec);
+      if (ec || !fs::is_directory(directory, ec) || ec)
+      { diagnostic = "native artifact directory is unavailable for SDK runtime publication"; return false; }
+      DirectoryLock lock(directory);
+      if (!lock.valid())
+      { diagnostic = "cannot lock native artifact directory for SDK runtime publication"; return false; }
+      return publish_runtime_bundle(directory, runtime, diagnostic, byteLimit);
     }
 
     bool exchange_existing(const fs::path &pending, const fs::path &destination,
@@ -575,20 +638,12 @@ namespace vix::engine
   bool publish_sdk_runtime_bundle(const fs::path &artifactDirectory,
                                   const SdkRuntimeBundle &runtime,
                                   std::string &diagnostic)
+  { return publish_runtime_with_lock(artifactDirectory, runtime, diagnostic); }
+
+  bool publish_runtime_bundle(const fs::path &artifactDirectory,
+                              const RuntimeBundle &runtime, std::string &diagnostic)
   {
-    std::error_code ec;
-    const fs::path directory = fs::canonical(artifactDirectory, ec);
-    if (ec || !fs::is_directory(directory, ec) || ec)
-    {
-      diagnostic = "native artifact directory is unavailable for SDK runtime publication";
-      return false;
-    }
-    DirectoryLock lock(directory);
-    if (!lock.valid())
-    {
-      diagnostic = "cannot lock native artifact directory for SDK runtime publication";
-      return false;
-    }
-    return publish_runtime_bundle(directory, runtime, diagnostic);
+    const SdkRuntimeBundle adapted{runtime.fingerprint, runtime.libraries, runtime.expectedDigests};
+    return publish_runtime_with_lock(artifactDirectory, adapted, diagnostic, 64 * 1024 * 1024);
   }
 }

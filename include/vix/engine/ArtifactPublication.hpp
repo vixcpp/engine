@@ -21,6 +21,18 @@ namespace vix::engine
     std::map<std::string, std::filesystem::path> libraries;
     std::map<std::string, std::string> expectedDigests;
   };
+  struct RuntimeBundle
+  {
+    std::string fingerprint;
+    std::map<std::string, std::filesystem::path> libraries;
+    std::map<std::string, std::string> expectedDigests;
+  };
+  // Content-verified local runtime closure. This uses the same storage,
+  // ownership receipt and publication lock as SDK runtime bundles. Reads and
+  // staged copies are bounded to 64 MiB per library.
+  bool publish_runtime_bundle(const std::filesystem::path &artifactDirectory,
+                              const RuntimeBundle &runtime,
+                              std::string &diagnostic);
   enum class StandaloneArtifactMode { executable, data };
 
   // A receipt next to the output binds its source path and permitted content

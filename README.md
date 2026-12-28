@@ -948,6 +948,60 @@ input count, declaration bytes and generated outputs remain effective.
 The CMake compatibility projection preserves `OUTPUT_NAME`, `PREFIX`, `VERSION`
 and `SOVERSION`; external CMake projects retain their own configuration.
 
+## Imported Shared Runtime Closures
+
+Format 2 shared imports declare the runtime loader identity independently of the
+source filename. The provider must supply verified local inputs; Engine performs
+no package acquisition or system-library discovery:
+
+```toml
+[[targets]]
+name = "crypto-provider"
+kind = "shared"
+artifact = "vendor/payload.data"
+runtime = { name = "libprovider.so.1", system = ["libc.so.6"] }
+```
+
+ELF metadata is bounded to 256 dynamic dependency names and 16 runtime search
+paths. Unterminated tables, multiple dynamic segments and inconsistent loader
+mappings are rejected before classification or runtime publication.
+The current Linux ELF64 backend checks the actual host architecture, shared
+object type, SONAME and `DT_NEEDED` entries. Every non-platform dependency must
+belong to this target's declared `uses` closure as an imported shared provider.
+Platform dependencies require explicit `runtime.system` declarations from the
+backend's finite C/C++ platform-runtime policy. Arbitrary third-party names do
+not become system providers. A provider cannot replace a platform runtime or
+conflict with another selected provider, SDK runtime or compiled shared target.
+Imported search paths must be absent or exactly `$ORIGIN`; absolute paths,
+implicit working-directory lookup and undeclared runtime dependencies fail.
+Imports depending on pending, locally compiled shared targets are not supported.
+
+Each consumer's imported closure is materialized through the existing runtime
+publisher under `.vix-runtime/<content-fingerprint>`, with its existing ownership
+receipt and directory lock. The source bytes, loader names and complete closure
+bind the fingerprint. Sources remain unchanged; copied bytes are checked before
+use and retained through execution and final publication. A produced ELF that
+needs these libraries must retain the declared relative runtime search path.
+Missing owned copies can be materialized again; externally corrupted copies are
+reported, not silently trusted or repaired. This is not a loader sandbox: caller
+runtime environment overrides and dynamic `dlopen` behavior remain outside this
+static dependency contract. Host generator cache keys also bind the actual
+materialized loader inputs, including those required by transitive host
+libraries. Mutation during execution cannot admit a generated result under an
+unchanged import-source identity. The platform runtime ABI must be compatible with the
+consumer's selected toolchain; no universal binary ABI is promised.
+
+Admission is bounded to 256 selected shared imports, 64 MiB per library and
+256 MiB of total imported bytes. Each consumer's ownership document must fit
+within the existing runtime publisher's 8192-byte limit. These limits also apply
+to verification after execution; an input growing beyond its bound is rejected.
+Shared imports require an explicit
+`artifact-role="host"` in host-tool closures; target imports never become host
+executables implicitly. Other object formats and platform-runtime policies are
+reserved for their respective native toolchain backends. External CMake projects
+retain their authority; the native-to-CMake compatibility bridge continues to
+reject imports it cannot preserve.
+
 ## Platform Usage Requirements
 
 Format 2 can select target-wide usage declarations with the same finite `when`

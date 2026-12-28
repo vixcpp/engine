@@ -287,6 +287,12 @@ namespace vix::engine::native
     std::string abi;
   };
 
+  struct NativeImportedRuntime
+  {
+    std::string name; // Runtime loader identity, verified against the binary.
+    std::vector<std::string> system; // Explicit platform-runtime dependencies.
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -337,6 +343,7 @@ namespace vix::engine::native
     std::optional<std::string> outputName{};
     std::optional<std::string> libraryPrefix{};
     std::optional<NativeSharedVersion> sharedVersion{};
+    std::optional<NativeImportedRuntime> runtime{};
   };
 
   [[nodiscard]] inline std::optional<bool> native_interprocedural_optimization(

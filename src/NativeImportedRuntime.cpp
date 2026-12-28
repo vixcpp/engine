@@ -1,0 +1,173 @@
+#include "NativeImportedRuntime.hpp"
+#include "NativeArtifactNaming.hpp"
+#include <vix/engine/ArtifactPublication.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <algorithm>
+#include <array>
+namespace vix::engine::native::detail
+{
+  namespace fs = std::filesystem;
+  namespace
+  {
+    constexpr std::uintmax_t libraryLimit = 64 * 1024 * 1024;
+    // These are platform/compiler runtimes, not a fallback package provider.
+    // Other backends must define their own explicit platform policy.
+    bool linux_platform_runtime(std::string_view name)
+    {
+      constexpr std::array names{"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
+          "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"};
+      return std::find(names.begin(), names.end(), name) != names.end();
+    }
+    std::set<std::string> closure(const std::string &root,
+        const std::map<std::string, const NativeTarget *> &targets)
+    {
+      std::set<std::string> result;
+      std::vector<std::string> pending{root};
+      while (!pending.empty())
+      {
+        auto name = std::move(pending.back()); pending.pop_back();
+        if (!result.insert(name).second) continue;
+        for (const auto &use : targets.at(name)->uses) pending.push_back(use.target);
+      }
+      return result;
+    }
+    bool retain(NativeBuildPlan &plan, const fs::path &file, const std::string &sha,
+        bool snapshot)
+    {
+      std::error_code error;
+      const auto resolved = fs::canonical(file, error);
+      if (error) return false;
+      const auto previous = std::find_if(plan.configurationInputs.begin(), plan.configurationInputs.end(),
+          [&](const auto &input) { return input.path == file; });
+      if (previous != plan.configurationInputs.end())
+      {
+        if (previous->sha256 != sha || previous->resolvedPathAtLoad != resolved) return false;
+      }
+      else plan.configurationInputs.push_back({file, sha, false, {}, resolved, {}, libraryLimit});
+      if (snapshot)
+      {
+        const auto found = std::find_if(plan.inputSnapshot.configurationInputs.begin(), plan.inputSnapshot.configurationInputs.end(),
+            [&](const auto &input) { return input.path == file; });
+        if (found == plan.inputSnapshot.configurationInputs.end())
+          plan.inputSnapshot.configurationInputs.push_back({file, sha, false, {}, resolved, {}, libraryLimit});
+        else if (found->sha256 != sha || found->resolvedPathAtLoad != resolved) return false;
+      }
+      return true;
+    }
+  }
+  ImportedRuntimeLibraries inspect_imported_runtimes(NativeBuildPlan &plan,
+      const std::map<std::string, const NativeTarget *> &targets,
+      const std::set<std::string> &selected, NativeBuildRole role,
+      InputFingerprintSession &observations)
+  {
+    ImportedRuntimeLibraries libraries;
+    std::map<std::string, std::string> names;
+    std::uintmax_t total = 0;
+    const auto fail = [&](const std::string &name, const std::string &message) {
+      plan.issues.push_back(name + ".runtime: " + message);
+    };
+    for (const auto &name : selected)
+    {
+      const auto &target = *targets.at(name);
+      if (!target.artifact || target.kind != TargetKind::shared_library) continue;
+      if (!target.runtime || target.artifactRole != role)
+      { fail(name, "shared import lacks a compatible explicit runtime contract"); return {}; }
+      if (libraries.size() >= 256)
+      { fail(name, "selected imported runtime closure exceeds 256 libraries"); return {}; }
+      const auto &declaration = *target.runtime;
+      if (linux_platform_runtime(declaration.name))
+      { fail(name, "an imported provider cannot replace a platform runtime"); return {}; }
+      for (const auto &system : declaration.system)
+        if (!linux_platform_runtime(system))
+        { fail(name, "unsupported platform runtime dependency: " + system); return {}; }
+      const auto [owner, unique] = names.emplace(declaration.name, name);
+      if (!unique)
+      { fail(name, "runtime loader name conflicts with provider " + owner->second); return {}; }
+      if (plan.sdkUsage)
+        for (const auto &[component, runtime] : plan.sdkUsage->managedRuntimeNames)
+          if (runtime == declaration.name)
+          { fail(name, "runtime loader name conflicts with resolved SDK provider " + component); return {}; }
+      for (const auto &other : selected)
+      {
+        const auto &local = *targets.at(other);
+        if (!local.artifact && local.kind == TargetKind::shared_library &&
+            linux_native_artifact_names(local).runtime == declaration.name)
+        { fail(name, "runtime loader name conflicts with compiled target " + other); return {}; }
+      }
+      const auto file = (plan.projectRoot / *target.artifact).lexically_normal();
+      std::error_code error;
+      const auto size = fs::file_size(file, error);
+      if (error || size > libraryLimit || size > 256 * 1024 * 1024 - total)
+      { fail(name, "imported runtime exceeds the readable 64 MiB/file or 256 MiB/closure limit"); return {}; }
+      total += size;
+      const auto before = observations.sha256_file_identity_bounded(file, libraryLimit);
+      std::string diagnostic;
+      const auto dynamic = before ? inspect_elf_dynamic(file, diagnostic) : std::nullopt;
+      // A fresh observation must not reuse evidence preceding binary inspection.
+      const auto after = sha256_file_bounded(file, libraryLimit);
+      if (!before || !after || before != after || !dynamic)
+      { fail(name, "cannot verify shared import ELF metadata and content: " + diagnostic); return {}; }
+      if (!dynamic->sharedLibrary || dynamic->soname != declaration.name)
+      { fail(name, "shared ELF SONAME does not match its declared runtime name"); return {}; }
+      for (const auto &search : dynamic->searchPaths)
+        if (search != "$ORIGIN")
+        { fail(name, "shared imports permit only an absent search path or exactly $ORIGIN"); return {}; }
+      if (!retain(plan, file, *after, true))
+      { fail(name, "cannot retain the verified shared import contents and locator"); return {}; }
+      libraries.emplace(name, ImportedRuntimeLibrary{file, *after, declaration, *dynamic});
+    }
+    for (const auto &[name, library] : libraries)
+    {
+      std::set<std::string> provided;
+      for (const auto &dependency : closure(name, targets))
+        if (dependency != name)
+        {
+          const auto &target = *targets.at(dependency);
+          if (target.kind == TargetKind::shared_library && !target.artifact)
+          { fail(name, "shared import dependencies must be imported providers, not pending compiled targets"); return {}; }
+          if (const auto imported = libraries.find(dependency); imported != libraries.end())
+            provided.insert(imported->second.declaration.name);
+        }
+      for (const auto &needed : library.dynamic.needed)
+        if (!provided.contains(needed) &&
+            std::find(library.declaration.system.begin(), library.declaration.system.end(), needed) == library.declaration.system.end())
+        { fail(name, "ELF dependency is absent from the declared runtime closure: " + needed); return {}; }
+    }
+    return libraries;
+  }
+  fs::path prepare_imported_runtime(NativeBuildPlan &plan, const std::string &consumer,
+      const ImportedRuntimeLibraries &libraries, const std::map<std::string, const NativeTarget *> &targets,
+      bool retainSnapshot)
+  {
+    if (libraries.empty()) return {};
+    RuntimeBundle bundle;
+    std::string material{"native-imported-runtime-v1\n"};
+    for (const auto &name : closure(consumer, targets))
+      if (const auto found = libraries.find(name); found != libraries.end())
+      {
+        const auto &library = found->second;
+        bundle.libraries.emplace(library.declaration.name, library.source);
+        bundle.expectedDigests.emplace(library.declaration.name, library.sha256);
+      }
+    if (bundle.libraries.empty()) return {};
+    for (const auto &[name, sha] : bundle.expectedDigests)
+      material += std::to_string(name.size()) + ":" + name + ":" + sha + "\n";
+    bundle.fingerprint = sha256_hex(material);
+    std::string diagnostic;
+    if (!publish_runtime_bundle(plan.buildRoot, bundle, diagnostic))
+    { plan.issues.push_back("imported runtime publication failed: " + diagnostic); return {}; }
+    const auto directory = plan.buildRoot / ".vix-runtime" / bundle.fingerprint;
+    NativeBuildPlan::RuntimeRequirement requirement;
+    requirement.artifact = plan.buildRoot / linux_native_artifact_names(*targets.at(consumer)).primary;
+    requirement.searchPath = "$ORIGIN/" + directory.lexically_relative(plan.buildRoot).generic_string();
+    requirement.directory = directory;
+    for (const auto &[name, source] : bundle.libraries)
+    { (void)source; requirement.names.push_back(name); }
+    plan.runtimeRequirements.push_back(std::move(requirement));
+    for (const auto &[name, source] : bundle.libraries)
+      if (!retain(plan, source, bundle.expectedDigests.at(name), retainSnapshot) ||
+          !retain(plan, directory / name, bundle.expectedDigests.at(name), retainSnapshot))
+      { plan.issues.push_back("imported runtime observations changed during planning"); return {}; }
+    return directory;
+  }
+}
