@@ -15,6 +15,7 @@
  */
 
 #include <vix/engine/ObjectCache.hpp>
+#include <vix/engine/ContentHash.hpp>
 
 #include <algorithm>
 #include <array>
@@ -598,7 +599,51 @@ namespace vix::engine
       InputFileFingerprint fingerprint;
     };
     std::map<std::string, RetainedFingerprint> retained;
+    struct RetainedSha256
+    {
+      PosixFileObservation observation;
+      std::string digest;
+    };
+    std::map<std::string, RetainedSha256> retainedSha256;
 #endif
+
+    std::optional<std::string> sha256(const fs::path &path)
+    {
+      if (failed) return std::nullopt;
+#if defined(__linux__) || defined(__APPLE__)
+      std::error_code error;
+      const auto absolute = fs::absolute(path, error);
+      if (error) { failed = true; return std::nullopt; }
+      const auto key = absolute.generic_string();
+      const auto before = observe_input_file(absolute);
+      if (!before) { failed = true; return std::nullopt; }
+      if (!before->present) { retainedSha256.erase(key); return std::nullopt; }
+      const auto previous = retainedSha256.find(key);
+      if (previous != retainedSha256.end() && same_input_observation(previous->second.observation, *before))
+        return previous->second.digest;
+      const auto digest = sha256_file(absolute);
+      const auto after = observe_input_file(absolute);
+      if (!digest || !after || !same_input_observation(*before, *after))
+      { failed = true; return std::nullopt; }
+      if (previous != retainedSha256.end() || retained.size() + retainedSha256.size() < maxRetainedPaths)
+        retainedSha256.insert_or_assign(key, RetainedSha256{*after, *digest});
+      return digest;
+#else
+      // A size/time observation cannot authorize reuse. Other platforms read
+      // all bytes on every request until a stronger file observation exists.
+      std::error_code error;
+      const auto size = fs::file_size(path, error);
+      if (error) return std::nullopt;
+      const auto modified = fs::last_write_time(path, error);
+      if (error) return std::nullopt;
+      const auto digest = sha256_file(path);
+      const auto currentSize = fs::file_size(path, error);
+      if (!digest || error || size != currentSize) { failed = true; return std::nullopt; }
+      const auto currentModified = fs::last_write_time(path, error);
+      if (error || modified != currentModified) { failed = true; return std::nullopt; }
+      return digest;
+#endif
+    }
 
     std::optional<InputFileFingerprint> read(const fs::path &path)
     {
@@ -642,7 +687,7 @@ namespace vix::engine
       const InputFileFingerprint fingerprint{
           true, *contentHash,
           static_cast<std::uint64_t>(after->target.st_size)};
-      if (retainedFile != retained.end() || retained.size() < maxRetainedPaths)
+      if (retainedFile != retained.end() || retained.size() + retainedSha256.size() < maxRetainedPaths)
         retained.insert_or_assign(key, RetainedFingerprint{*after, fingerprint});
       return fingerprint;
 #else
@@ -675,6 +720,9 @@ namespace vix::engine
     return compute_input_hash_with(source, dependencies,
         [this](const fs::path &path) { return impl_->read(path); });
   }
+
+  std::optional<std::string> InputFingerprintSession::sha256_file_identity(const fs::path &path)
+  { return impl_ ? impl_->sha256(path) : std::nullopt; }
 
   std::optional<std::string> InputFingerprintSession::file_content_identity(
       const fs::path &path)

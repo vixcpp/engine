@@ -15,6 +15,7 @@
  */
 
 #include <vix/engine/ObjectCache.hpp>
+#include <vix/engine/ContentHash.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -201,6 +202,41 @@ namespace
             "session invalidates a same-size replacement with restored mtime");
     require(!session.file_content_identity(temp.path / "missing.o"),
             "session rejects a missing link input");
+  }
+
+  static void test_sha256_observation_session()
+  {
+    TempDir temp;
+    const auto file = temp.path / "tool";
+    write_file(file, "tool-A");
+    const auto modified = fs::last_write_time(file);
+    InputFingerprintSession planning;
+    const auto first = planning.sha256_file_identity(file);
+    require(first == sha256_hex("tool-A"), "SHA observation does not identify exact bytes");
+    require(planning.sha256_file_identity(file) == first, "unchanged SHA observation changed its value");
+    const auto inputKey = planning.compute_input_hash(file, {});
+    require(inputKey == ObjectCache::compute_input_hash(file, {}), "SHA observations changed existing FNV cache keys");
+    write_file(file, "tool-B"); fs::last_write_time(file, modified);
+    require(planning.sha256_file_identity(file) == sha256_hex("tool-B"), "SHA observation ignored same-size, restored-time mutation");
+    require(planning.compute_input_hash(file, {}) == ObjectCache::compute_input_hash(file, {}), "SHA and FNV observations interfered");
+    write_file(temp.path / "replacement", "tool-C");
+    fs::last_write_time(temp.path / "replacement", modified);
+    fs::remove(file); fs::rename(temp.path / "replacement", file);
+    require(planning.sha256_file_identity(file) == sha256_hex("tool-C"), "SHA observation ignored replacement of the observed file");
+    InputFingerprintSession publication;
+    require(publication.sha256_file_identity(file) == sha256_hex("tool-C"), "fresh publication observation reused an earlier phase's bytes");
+    require(!publication.sha256_file_identity(temp.path / "missing"), "missing SHA input has a content identity");
+    require(!publication.sha256_file_identity(temp.path), "directory has a SHA file identity");
+#if defined(__linux__) || defined(__APPLE__)
+    write_file(temp.path / "other", "tool-D");
+    fs::create_symlink(file, temp.path / "selected");
+    require(planning.sha256_file_identity(temp.path / "selected") == sha256_hex("tool-C"), "SHA symlink observation failed");
+    fs::remove(temp.path / "selected"); fs::create_symlink(temp.path / "other", temp.path / "selected");
+    require(planning.sha256_file_identity(temp.path / "selected") == sha256_hex("tool-D"), "SHA observation ignored a changed symlink target");
+#endif
+    InputFingerprintSession moved = std::move(planning);
+    require(!planning.sha256_file_identity(file) && moved.sha256_file_identity(file) == sha256_hex("tool-C"),
+        "moved SHA session lost ownership or retained a second active state");
   }
 
   static void test_input_fingerprint_session_invalidation()
@@ -601,6 +637,7 @@ int main()
     test_hashing_regression_and_determinism();
     test_file_content_identity();
     test_input_fingerprint_session_invalidation();
+    test_sha256_observation_session();
     test_store_read_and_manifest();
     test_store_without_dependency_file();
     test_current_format_compatibility_fixture();

@@ -94,6 +94,9 @@ namespace vix::engine
         const std::vector<fs::path> &dependencies);
     /** Return size and content identity, rechecking the file observation. */
     std::optional<std::string> file_content_identity(const fs::path &path);
+    // SHA-256 over exact file bytes, with the same operation-scoped observation
+    // policy and retention budget. No reuse across compilation/publication.
+    std::optional<std::string> sha256_file_identity(const fs::path &path);
     bool valid() const noexcept;
 
   private:
