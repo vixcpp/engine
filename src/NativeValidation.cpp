@@ -323,8 +323,32 @@ namespace vix::engine::native
     for (const auto &[name, _] : targets)
       if (state[name] == 0) visit_target(name, targets, state, stack, result);
 
+    std::unordered_set<std::string> testNames;
     for (const auto &test : project.tests)
     {
+      if (!testNames.insert(test.name).second)
+        add(result, ProjectValidationCode::invalid_test, test.name, "test registration names must be unique");
+      if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
+        add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");
+      if (project.format != 2 && (!test.arguments.empty() || !test.environment.empty()))
+        add(result, ProjectValidationCode::invalid_test, test.name, "test arguments and environment require format 2");
+      for (const auto &argument : test.arguments)
+        if (argument.find('\0') != std::string::npos)
+          add(result, ProjectValidationCode::invalid_test, test.name + ".arguments", "test arguments cannot contain NUL");
+      std::unordered_set<std::string> environmentNames;
+      for (const auto &[name, value] : test.environment)
+      {
+        const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
+        if (name.empty() || !letter(name.front()) || !std::all_of(name.begin(), name.end(),
+            [&](char c) { return letter(c) || (c >= '0' && c <= '9'); }) || value.find('\0') != std::string::npos)
+          add(result, ProjectValidationCode::invalid_test, test.name + ".environment",
+              "test environment requires portable variable names and values without NUL");
+        auto folded = name;
+        for (auto &c : folded) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (!environmentNames.insert(folded).second)
+          add(result, ProjectValidationCode::invalid_test, test.name + ".environment",
+              "test environment variable names must be unique ignoring ASCII case for portability");
+      }
       const auto found = targets.find(test.target);
       if (test.name.empty() || test.target.empty() || found == targets.end())
         add(result, ProjectValidationCode::invalid_test, test.name, "test requires a name and a declared executable target");

@@ -229,6 +229,33 @@ ordinary non-workspace package projects retain their provider path. Nested
 workspaces are not yet supported. Workspace target and test names cannot
 contain `::`. These interfaces do not establish source authenticity.
 
+## Native Test Registration
+
+Format 2 test registrations can provide literal arguments and child-only
+environment overrides:
+
+```toml
+[[tests]]
+name = "consumer"
+target = "consumer-tests"
+arguments = ["--mode", "with spaces", ""]
+environment = { TEST_DATA = "fixtures", EMPTY_VALUE = "" }
+```
+
+Arguments are passed individually without shell expansion. Environment values
+replace inherited child values without modifying the parent process; a present
+empty variable remains present. Names use ASCII letters, digits and underscores,
+start with a letter or underscore, and must be unique ignoring ASCII case.
+Arguments, names and values cannot contain NUL. Registration names are unique
+within each project. Workspace qualification preserves all registration data.
+Format 1 retains its existing `name` and `target` contract.
+
+The common model owns this data; frontends execute it through Engine's existing
+structured tasks and child-process environment. Explicit sanitizer environment
+values, including empty values, take precedence over frontend defaults. These
+fields do not change compilation or linkage identities. This does not define
+expected failures or per-test deadlines.
+
 ## Prebuilt Native Libraries
 
 In format 2, a static library target can name a project-relative `artifact`

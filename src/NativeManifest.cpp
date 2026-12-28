@@ -164,10 +164,18 @@ namespace vix::engine::native
       project.targets = table_array<NativeTarget>(root, "targets", "", project.members.empty(),
         [&](const Table &table, const std::string &path) { return target_value(table, path, project.format); });
       project.tests = table_array<TestRegistration>(root, "tests", "", false,
-                                                    [](const Table &table, const std::string &path)
+                                                    [&](const Table &table, const std::string &path)
                                                     {
-                                                      strict_keys(table, {"name", "target"}, path);
-                                                      return TestRegistration{required_string(table, "name", path), required_string(table, "target", path)};
+                                                      if (project.format == 1) strict_keys(table, {"name", "target"}, path);
+                                                      else strict_keys(table, {"name", "target", "arguments", "environment"}, path);
+                                                      TestRegistration test{required_string(table, "name", path), required_string(table, "target", path)};
+                                                      if (const auto *arguments = table.get("arguments"))
+                                                        test.arguments = string_array(*arguments, path + ".arguments");
+                                                      if (const auto *environment = table.get("environment"))
+                                                        for (const auto &[key, value] : as_table(*environment, path + ".environment"))
+                                                          test.environment.emplace_back(std::string{key.str()},
+                                                              string_value(value, path + ".environment." + std::string{key.str()}));
+                                                      return test;
                                                     });
       return project;
     }

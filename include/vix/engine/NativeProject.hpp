@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include <variant>
+#include <utility>
 
 namespace vix::engine::native
 {
@@ -144,6 +145,10 @@ namespace vix::engine::native
   {
     std::string name;
     std::string target;
+    // Format 2: literal argv entries and child-only environment overrides.
+    // No shell expansion; an empty value is distinct from an absent variable.
+    std::vector<std::string> arguments{};
+    std::vector<std::pair<std::string, std::string>> environment{};
   };
 
   struct NativeProject
