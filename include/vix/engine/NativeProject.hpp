@@ -149,6 +149,14 @@ namespace vix::engine::native
     std::string path;
   };
 
+  struct NativeConfiguredHeader
+  {
+    UsageVisibility visibility{UsageVisibility::private_};
+    std::string input;
+    std::string output;
+    std::vector<std::pair<std::string, std::string>> values{};
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -174,6 +182,7 @@ namespace vix::engine::native
     std::vector<SystemRequirement> systemRequirements{};
     std::vector<NativeCompileRequirement> compileRequirements{};
     bool defaultBuild{true}; // Format 2: explicit selection/dependencies still build it.
+    std::vector<NativeConfiguredHeader> configuredHeaders{};
   };
 
   struct TestRegistration

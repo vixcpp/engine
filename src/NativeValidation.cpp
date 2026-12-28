@@ -1,5 +1,7 @@
 #include <vix/engine/NativeValidation.hpp>
 #include "NativeCompileRequirements.hpp"
+#include "ConfiguredHeaderTemplate.hpp"
+#include <set>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -176,6 +178,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_imported_target: return "invalid_imported_target";
     case ProjectValidationCode::invalid_system_requirement: return "invalid_system_requirement";
     case ProjectValidationCode::invalid_compile_requirement: return "invalid_compile_requirement";
+    case ProjectValidationCode::invalid_configured_header: return "invalid_configured_header";
     }
     return "unknown_constraint";
   }
@@ -264,6 +267,23 @@ namespace vix::engine::native
         if (!valid_visibility(requirement.visibility) || !visibility_allowed(target.kind, requirement.visibility))
           add(result, ProjectValidationCode::invalid_visibility, target.name + ".system",
               "system requirement visibility is invalid for this target kind");
+      }
+      if (target.configuredHeaders.size() > 256)
+        add(result, ProjectValidationCode::invalid_configured_header, target.name + ".configured-headers", "a target supports at most 256 configured headers");
+      std::set<std::string> configuredNames;
+      for (const auto &header : target.configuredHeaders)
+      {
+        const auto field = target.name + ".configured-headers";
+        auto name = header.output;
+        for (auto &ch : name) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        if (!configuredNames.insert(name).second)
+          add(result, ProjectValidationCode::invalid_configured_header, field, "configured output names must be unique ignoring ASCII case within a target");
+        if (project.format != 2 || !valid_visibility(header.visibility) || !visibility_allowed(target.kind, header.visibility))
+          add(result, ProjectValidationCode::invalid_configured_header, field, "configured headers require format 2 and a visibility permitted by the target kind");
+        if (target.artifact && header.visibility == UsageVisibility::private_)
+          add(result, ProjectValidationCode::invalid_configured_header, field, "imported targets have no private compilation");
+        if (const auto issue = detail::configured_header_issue(header))
+          add(result, ProjectValidationCode::invalid_configured_header, field, *issue);
       }
       std::array<NativeCompileOptions, 3> compileScopes;
       for (const auto &requirement : target.compileRequirements)
@@ -450,6 +470,16 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_path, subject, "path resolves outside project root");
         return;
       }
+      if (role == "template")
+      {
+        auto first = rel.begin()->string();
+        for (auto &ch : first) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+        if (first == ".vix")
+        {
+          add(result, ProjectValidationCode::invalid_path, subject, "configured header template resolves into Vix build state");
+          return;
+        }
+      }
       if (file && requireExistingSources && !std::filesystem::is_regular_file(full, ec))
       {
         ec.clear();
@@ -461,6 +491,7 @@ namespace vix::engine::native
     };
     for (const auto &target : project.targets)
     {
+      for (const auto &header : target.configuredHeaders) check(header.input, true, target.name + ".configured-headers.input", "template");
       for (const auto &source : target.sources) check(source, true, target.name);
       if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact");
       for (const auto &group : target.includes)

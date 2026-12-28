@@ -119,7 +119,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build"}, path);
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "configured-headers"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       if (const auto *selected = table.get("default-build"))
@@ -127,6 +127,22 @@ namespace vix::engine::native
         if (!selected->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".default-build", "expected a boolean", selected);
         target.defaultBuild = *selected->value<bool>();
       }
+      target.configuredHeaders = table_array<NativeConfiguredHeader>(table, "configured-headers", path, false,
+          [&](const Table &item, const std::string &field) {
+            strict_keys(item, {"input", "output", "visibility", "values"}, field);
+            NativeConfiguredHeader header;
+            header.input = required_string(item, "input", field);
+            header.output = required_string(item, "output", field);
+            const auto visibility = required_string(item, "visibility", field);
+            if (visibility == "private") header.visibility = UsageVisibility::private_;
+            else if (visibility == "public") header.visibility = UsageVisibility::public_;
+            else if (visibility == "interface") header.visibility = UsageVisibility::interface_;
+            else fail(ParseErrorCode::invalid_value, field + ".visibility", "expected private, public or interface", item.get("visibility"));
+            if (const auto *values = item.get("values"))
+              for (const auto &[key, value] : as_table(*values, field + ".values"))
+                header.values.emplace_back(std::string{key.str()}, string_value(value, field + ".values." + std::string{key.str()}));
+            return header;
+          });
       target.artifact = optional_string(table, "artifact", path);
       if (const auto standard = optional_string(table, "c-standard", path))
         target.cStandard = c_standard_value(*standard, path + ".c-standard", table.get("c-standard"));

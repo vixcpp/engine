@@ -8,6 +8,8 @@
 #include <vix/engine/NativeLinkOptions.hpp>
 #include "NativeCompileRequirements.hpp"
 #include "GnuNativeCompileCommand.hpp"
+#include "ConfiguredHeaderTemplate.hpp"
+#include "FileReplacement.hpp"
 #include <vix/engine/NativeUsage.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
@@ -20,6 +22,7 @@
 #include <vix/env/GetOr.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -246,7 +249,8 @@ namespace vix::engine::native
                              std::vector<std::string> &includes,
                              std::vector<std::string> &definitions, bool &threads,
                              CxxStandard projectStandard, CxxStandard &standard,
-                             NativeCompileOptions &compile, bool cxx, std::string &conflict)
+                             NativeCompileOptions &compile, bool cxx, std::string &conflict,
+                             const std::map<std::string, std::vector<IncludeRequirement>> &configuredIncludes)
     {
       std::vector<const NativeTarget *> pending{targets.at(name)};
       while (!pending.empty())
@@ -267,6 +271,10 @@ namespace vix::engine::native
         for (const auto &group : target->includes)
           if (group.visibility != UsageVisibility::private_)
             includes.insert(includes.end(), group.paths.begin(), group.paths.end());
+        if (const auto generated = configuredIncludes.find(target->name); generated != configuredIncludes.end())
+          for (const auto &group : generated->second)
+            if (group.visibility != UsageVisibility::private_)
+              includes.insert(includes.end(), group.paths.begin(), group.paths.end());
         for (const auto &group : target->definitions)
           if (group.visibility != UsageVisibility::private_)
             definitions.insert(definitions.end(), group.values.begin(), group.values.end());
@@ -309,11 +317,11 @@ namespace vix::engine::native
       return std::nullopt;
     }
 
-    bool write_text(const fs::path &path, std::string_view content)
+    bool write_text(const fs::path &path, std::string_view content, const fs::path &stagingRoot = {})
     {
       // Receipts and link outputs share no flat temporary namespace with
       // user-selected artifact names. Creation claims this directory exclusively.
-      const auto directory = create_native_temporary_directory(path.parent_path(), "receipt");
+      const auto directory = create_native_temporary_directory(stagingRoot.empty() ? path.parent_path() : stagingRoot, "receipt");
       if (!directory) return false;
       struct RetireReceipt
       {
@@ -334,8 +342,118 @@ namespace vix::engine::native
         if (!output.good()) return false;
       }
       std::error_code error;
-      fs::rename(temporary, path, error);
-      return !error;
+      return vix::engine::detail::replace_file(temporary, path, error);
+    }
+
+    bool prepare_configured_headers(NativeBuildPlan &plan,
+        const std::map<std::string, const NativeTarget *> &targets,
+        const std::set<std::string> &selected,
+        std::map<std::string, std::vector<IncludeRequirement>> &configuredIncludes,
+        const process::ObservationOptions *observation)
+    {
+      std::error_code ec;
+      std::map<fs::path, std::string> templateBytes;
+      std::size_t templateBudget = 16 * 1024 * 1024;
+      std::size_t outputBudget = 64 * 1024 * 1024;
+      const auto generatedDirectory = [&](const fs::path &relative) {
+        fs::path current = plan.buildRoot;
+        const auto rootStatus = fs::symlink_status(current, ec);
+        if (ec || fs::is_symlink(rootStatus) || !fs::is_directory(rootStatus)) return false;
+        for (const auto &part : relative)
+        {
+          current /= part;
+          auto status = fs::symlink_status(current, ec);
+          if (ec == std::errc::no_such_file_or_directory || status.type() == fs::file_type::not_found)
+          {
+            ec.clear(); fs::create_directory(current, ec);
+            if (ec && ec != std::errc::file_exists) return false;
+            ec.clear(); status = fs::symlink_status(current, ec);
+          }
+          if (ec || !fs::is_directory(status) || fs::is_symlink(status)) return false;
+        }
+        return true;
+      };
+      const auto generatedRoot = fs::weakly_canonical(plan.buildRoot / ".vix-generated", ec);
+      if (ec) { plan.issues.push_back("cannot resolve configured header build root"); return false; }
+      for (const auto &name : selected)
+        if (const auto &input = targets.at(name)->artifact; input)
+        {
+          const auto path = fs::weakly_canonical(plan.projectRoot / *input, ec);
+          const auto relative = path.lexically_relative(generatedRoot);
+          if (ec || (!relative.empty() && !relative.is_absolute() && *relative.begin() != ".."))
+          { plan.issues.push_back("imported libraries must not alias the configured header output tree"); return false; }
+        }
+      for (const auto &name : selected)
+      {
+        const auto &target = *targets.at(name);
+        for (std::size_t index = 0; index < target.configuredHeaders.size(); ++index)
+        {
+          if (plan.configuredHeaders.size() >= 4096)
+          { plan.issues.push_back("a native plan supports at most 4096 configured headers"); return false; }
+          if (observation && ((observation->stopRequested && observation->stopRequested->load()) ||
+              (observation->pollStop && observation->pollStop(observation->stopContext))))
+          { plan.issues.push_back("configured header preparation cancelled"); return false; }
+          const auto &header = target.configuredHeaders[index];
+          const auto input = (plan.projectRoot / header.input).lexically_normal();
+          auto found = templateBytes.find(input);
+          if (found == templateBytes.end())
+          {
+            if (!fs::is_regular_file(input, ec) || ec)
+            { plan.issues.push_back("configured header template is not a readable regular file"); return false; }
+            std::ifstream source(input, std::ios::binary);
+            if (!source) { plan.issues.push_back("cannot read configured header template: " + input.string()); return false; }
+            std::array<char, 8192> buffer{};
+            std::string bytes;
+            while (source)
+            {
+              source.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+              const auto count = static_cast<std::size_t>(source.gcount());
+              if (count > detail::configuredTemplateLimit - bytes.size())
+              { plan.issues.push_back("configured header template exceeds its 1 MiB input limit"); return false; }
+              bytes.append(buffer.data(), count);
+            }
+            if (source.bad() || (!source.eof() && source.fail()))
+            { plan.issues.push_back("cannot completely read configured header template"); return false; }
+            if (bytes.capacity() > templateBudget)
+            { plan.issues.push_back("configured header template storage exceeds its 16 MiB budget"); return false; }
+            // Account retained storage, including spare capacity, rather than
+            // reserving one full input budget for every tiny source template.
+            templateBudget -= bytes.capacity();
+            plan.configurationInputs.push_back({input, sha256_hex(bytes)});
+            found = templateBytes.emplace(input, std::move(bytes)).first;
+          }
+          std::string issue;
+          const auto content = detail::render_configured_header(found->second, header.values, issue);
+          if (!content)
+          { plan.issues.push_back("configured header template " + input.string() + ": " + issue); return false; }
+          if (content->size() > outputBudget)
+          { plan.issues.push_back("configured headers exceed their 64 MiB output byte budget"); return false; }
+          outputBudget -= content->size();
+          const auto relative = fs::path{".vix-generated"} / sha256_hex(name) / std::to_string(index);
+          const auto directory = plan.buildRoot / relative;
+          const auto output = directory / header.output;
+          if (!generatedDirectory(relative / fs::path{header.output}.parent_path()))
+          { plan.issues.push_back("configured header directory is unavailable or contains a symlink"); return false; }
+          const auto status = fs::symlink_status(output, ec);
+          const bool missing = ec == std::errc::no_such_file_or_directory || status.type() == fs::file_type::not_found;
+          if ((!missing && ec) || (!missing && (!fs::is_regular_file(status) || fs::is_symlink(status))))
+          { plan.issues.push_back("configured header output is not a regular owned build file"); return false; }
+          ec.clear();
+          const auto digest = sha256_hex(*content);
+          bool written = true;
+          if (!missing && fs::file_size(output, ec) == content->size() && !ec)
+          {
+            const auto previous = sha256_file(output);
+            written = !previous || *previous != digest;
+          }
+          if (written && (!generatedDirectory(".vix-staging") || !write_text(output, *content, plan.buildRoot)))
+          { plan.issues.push_back("cannot atomically publish configured header"); return false; }
+          plan.configuredHeaders.push_back({name, header.output, output, written, header.visibility});
+          plan.configurationInputs.push_back({output, digest});
+          configuredIncludes[name].push_back({header.visibility, {directory.string()}});
+        }
+      }
+      return true;
     }
 
     std::optional<std::string> file_content_identity(
@@ -435,6 +553,12 @@ namespace vix::engine::native
           outputs.insert(*output);
           outputs.insert(output->string() + ".vix-signature");
         }
+      for (const auto &header : plan.configuredHeaders)
+      {
+        const auto output = location(header.path);
+        if (!output) { diagnostic = "cannot resolve configured header output location"; return false; }
+        outputs.insert(*output);
+      }
       if (outputs.empty()) return true;
       for (const auto &artifact : plan.artifacts)
         if (artifact.imported)
@@ -458,8 +582,7 @@ namespace vix::engine::native
       fs::create_directories(destination.parent_path(), ec);
       if (ec)
         return false;
-      fs::rename(temporary, destination, ec);
-      return !ec;
+      return vix::engine::detail::replace_file(temporary, destination, ec);
     }
   } // namespace
 
@@ -605,9 +728,12 @@ namespace vix::engine::native
     // when another target is already cached. Names are not output identities:
     // a static "core" and executable "libcore.a" otherwise share both their
     // final file and operation-local output, invalidating publication evidence.
+    const bool hasConfiguredHeaders = std::any_of(selected.begin(), selected.end(),
+        [&](const auto &name) { return !targets.at(name)->configuredHeaders.empty(); });
     std::set<fs::path> artifactDestinations{
         plan.buildRoot / "objects", plan.buildRoot / ".vix-runtime",
         plan.buildRoot / ".vix-staging"};
+    if (hasConfiguredHeaders) artifactDestinations.insert(plan.buildRoot / ".vix-generated");
     for (const auto &name : selected)
     {
       const auto &target = *targets.at(name);
@@ -723,6 +849,9 @@ namespace vix::engine::native
                                ec.message());
       return plan;
     }
+    std::map<std::string, std::vector<IncludeRequirement>> configuredIncludes;
+    if (hasConfiguredHeaders && !prepare_configured_headers(plan, targets, selected, configuredIncludes, observation))
+      return plan;
     const std::string buildFingerprint = sha256_hex(
         plan.compilerIdentity + "\n" + std::string{profile} + "\n" +
         std::to_string(static_cast<int>(diagnostics)) + "\n" +
@@ -899,6 +1028,10 @@ namespace vix::engine::native
       for (const auto &group : target.includes)
         if (group.visibility != UsageVisibility::interface_)
           includes.insert(includes.end(), group.paths.begin(), group.paths.end());
+      if (const auto generated = configuredIncludes.find(name); generated != configuredIncludes.end())
+        for (const auto &group : generated->second)
+          if (group.visibility != UsageVisibility::interface_)
+            includes.insert(includes.end(), group.paths.begin(), group.paths.end());
       for (const auto &group : target.definitions)
         if (group.visibility != UsageVisibility::interface_)
           definitions.insert(definitions.end(), group.values.begin(), group.values.end());
@@ -910,7 +1043,7 @@ namespace vix::engine::native
         {
           std::string conflict;
           if (!append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads,
-              projectStandard, cxxStandard, compile, hasCxx, conflict))
+              projectStandard, cxxStandard, compile, hasCxx, conflict, configuredIncludes))
           { plan.issues.push_back("target " + name + ": " + conflict); return false; }
         }
       for (const auto &requirement : target.sdkRequirements)
@@ -1621,6 +1754,8 @@ namespace vix::engine::native
       for (auto &group : target.includes)
         for (auto &include : group.paths)
           include = (entry.sourceRoot / include).lexically_normal().string();
+      for (auto &header : target.configuredHeaders)
+        header.input = (entry.sourceRoot / header.input).lexically_normal().string();
       if (target.artifact) *target.artifact = (entry.sourceRoot / *target.artifact).lexically_normal().string();
       target.uses = entry.resolvedUses;
       target.packageUses.clear();

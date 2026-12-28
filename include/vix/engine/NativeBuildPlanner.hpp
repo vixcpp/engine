@@ -90,6 +90,15 @@ namespace vix::engine::native
     // Present for targets with C++ sources, also on a cache-only plan.
     std::map<std::string, CxxStandard> minimumCxxStandards;
     std::map<std::string, NativeCompileOptions> compileRequirements;
+    struct ConfiguredHeaderOutput
+    {
+      std::string target;
+      std::string relativePath;
+      std::filesystem::path path;
+      bool written{false};
+      UsageVisibility visibility{UsageVisibility::private_};
+    };
+    std::vector<ConfiguredHeaderOutput> configuredHeaders;
     std::map<std::string, std::string> expectedCompilerDiagnostics; // task id -> source error substring
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
