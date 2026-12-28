@@ -56,7 +56,9 @@ sources=["core.cpp"]
   check(engine.build(request));
   request.clean = false;
   assert(sha256_file(archive) == identity);
-  assert(engine.build(request).plan.tasks.empty());
+  const auto warm = engine.build(request);
+  check(warm);
+  assert(warm.plan.tasks.empty() && warm.execution.tasksRun == 0);
   write(source, "int answer(){return 42;}\n"); fs::last_write_time(source, timestamp);
   check(engine.build(request));
   assert(sha256_file(archive) != identity);
