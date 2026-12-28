@@ -1,5 +1,6 @@
 #include <vix/env/Env.hpp>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -8,6 +9,10 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #if defined(__linux__) || defined(__APPLE__)
 #include <unistd.h>
 #include <fcntl.h>
@@ -25,6 +30,37 @@ namespace
 }
 int main(int argc, char **argv)
 {
+  if (argc == 5 && std::string_view{argv[1]} == "--stdout")
+  {
+#ifdef _WIN32
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 19;
+#endif
+    const std::string_view mode{argv[3]};
+    if (mode == "large" || mode == "exact")
+    {
+      const std::string block(4096, 'x');
+      const std::size_t blocks = mode == "exact" ? 2048 : 4096;
+      for (std::size_t index = 0; index < blocks; ++index)
+      { std::cout.write(block.data(), static_cast<std::streamsize>(block.size())); std::cout.flush(); }
+    }
+    else
+    {
+      const auto content = read(argv[2]);
+      std::cout.write(content.data(), static_cast<std::streamsize>(content.size())); std::cout.flush();
+    }
+    if (mode == "tamper")
+    {
+      const auto output = fs::path{argv[4]} / "nested/data.bin";
+      write(output, std::string(4096, 'Z'));
+    }
+    std::cerr << "generator stderr remains evidence\n";
+    return mode == "failure" ? 17 : 0;
+  }
+  if (argc == 3 && std::string_view{argv[1]} == "--stdout-header")
+  {
+    std::cout << "#pragma once\ninline constexpr int stdout_value=" << read(argv[2]) << ";\n";
+    return 0;
+  }
   if (argc > 1 && std::string_view{argv[1]} == "--produce")
   {
     if (argc != 7 || std::string_view{argv[5]} != "literal argument with spaces" || vix::env::get_or("EXPECTED") != "literal value") return 18;

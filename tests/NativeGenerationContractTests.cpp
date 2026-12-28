@@ -131,6 +131,8 @@ int main()
   for (const auto &[from, to, field] : {
       std::tuple{"tool={executable=\"nonexistent-program-never-run-by-parser\"}", "tool={executable=\"x\",host-target=\"y\"}", "generators[0].tool"},
       std::tuple{"timeout-ms=1000", "timeout-ms=-1", "generators[0].timeout-ms"},
+      std::tuple{"timeout-ms=1000", "stdout-output=17", "generators[0].stdout-output"},
+      std::tuple{"timeout-ms=1000", "stdout-output=\"\"", "generators[0].stdout-output"},
       std::tuple{"timeout-ms=1000", "when={}", "generators[0].when"},
       std::tuple{"working-directory=\"private work\"", "working-directory=17", "generators[0].working-directory"},
       std::tuple{"outputs=[\"api/generated.hpp\", \"generated.cpp\"]", "output=[\"generated.cpp\"]", "generators[0].output"}})
@@ -140,4 +142,12 @@ int main()
     require(!result.valid() && result.issues.front().fieldPath == field && result.issues.front().location &&
         result.issues.front().location->source == "invalid-generator.toml", "invalid declaration lost its field/source diagnostic");
   }
+  auto stdoutProject = *parsed.value;
+  auto &stdoutGenerator = stdoutProject.generators.front();
+  stdoutGenerator.arguments = {"{input:0}"};
+  stdoutGenerator.stdoutOutput = stdoutGenerator.outputs.front();
+  require(n::validate_native_project(stdoutProject).valid(), "declared generator stdout output was rejected");
+  stdoutGenerator.stdoutOutput = "undeclared.txt";
+  require(!n::validate_native_project(stdoutProject).valid(), "undeclared stdout output bypassed semantic validation");
+
 }

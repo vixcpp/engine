@@ -179,7 +179,7 @@ namespace vix::engine::native
     NativeGenerator generator_value(const Table &table, const std::string &field)
     {
       strict_keys(table, {"name", "tool", "arguments", "inputs", "outputs", "depends-on", "environment",
-          "inherit-environment", "working-directory", "timeout-ms", "requires-features", "when"}, field);
+          "inherit-environment", "working-directory", "timeout-ms", "requires-features", "when", "stdout-output"}, field);
       NativeGenerator result;
       result.name = required_string(table, "name", field);
       const auto &tool = as_table(required(table, "tool", field), field + ".tool");
@@ -192,6 +192,11 @@ namespace vix::engine::native
             "expected exactly one nonempty executable or host-target; member qualifies a host-target", &required(table, "tool", field));
       result.arguments = generator_strings(table, "arguments", field);
       result.outputs = generator_strings(table, "outputs", field, true);
+      if (const auto value = optional_string(table, "stdout-output", field))
+      {
+        if (value->empty()) fail(ParseErrorCode::invalid_value, field + ".stdout-output", "expected a declared output name", table.get("stdout-output"));
+        result.stdoutOutput = *value;
+      }
       result.dependencies = generator_strings(table, "depends-on", field);
       result.inheritedEnvironment = generator_strings(table, "inherit-environment", field);
       result.requiresFeatures = feature_names(table, "requires-features", field);

@@ -1055,6 +1055,27 @@ relative to private operation work data, never a source write directory.
 `requires-features` and `when = { os = ["linux"], architecture = ["x86_64"] }`
 condition declarations. A selected consumer cannot silently lose its producer.
 
+A tool that writes its result to stdout can bind that stream to one declared
+file instead of receiving an output filename:
+
+```toml
+arguments = ["--print-header", "{input:0}"]
+inputs = ["schema.txt"]
+outputs = ["include/generated.hpp"]
+stdout-output = "include/generated.hpp"
+```
+
+This is an explicit file output, not shell redirection. Exact binary stdout
+bytes are written into the operation's owned staging area and are not presented
+as diagnostic text. Stderr retains its normal evidence semantics. The file must
+match the captured stream before it can be published, even when a tool writes
+through `output-root`. The selected file cannot also be passed through an
+`{output:N}` argument. Stdout data is bounded to 8 MiB; overflow retires the owned
+process and fails the task with a resource diagnostic, rather than becoming a
+successful partial output or a user cancellation. The ordinary complete-set,
+input revalidation, cache and publication rules still apply. Omitting the field
+preserves stdout's existing diagnostic behavior and existing cache keys.
+
 To build a generator from C++ instead, replace its `tool` with:
 
 ```toml

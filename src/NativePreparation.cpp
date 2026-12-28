@@ -333,7 +333,7 @@ namespace vix::engine
         task.command = {path_text(tool)}; task.command.insert(task.command.end(), declaration.arguments.begin(), declaration.arguments.end());
         auto recipe = std::make_shared<GeneratedFilesTask>();
         recipe->stateRoot = (resolved.role == native::NativeBuildRole::host ? result.hostContext->backendDir / ".vix-generators" : request.stateRoot) / sha256_hex(node);
-        recipe->outputs = declaration.outputs; recipe->isolatedWorkingDirectory = true; recipe->workingSubdirectory = declaration.workingDirectory;
+        recipe->outputs = declaration.outputs; recipe->stdoutOutput = declaration.stdoutOutput; recipe->isolatedWorkingDirectory = true; recipe->workingSubdirectory = declaration.workingDirectory;
         for (const auto &dependency : resolved.dependencies)
           if (generatorBatch.contains(dependency)) task.deps.push_back(dependency);
           else recipe->priorOutputs.emplace(dependency, outputs.at(dependency));

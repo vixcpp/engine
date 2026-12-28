@@ -62,6 +62,57 @@ namespace
     recipe->inputs = {{root / "input with spaces"}}; recipe->outputs = {"nested/data.bin", "header.hpp"};
     task.generation = std::move(recipe); return task;
   }
+  void stdout_output(const fs::path &root, const fs::path &self)
+  {
+    const std::string content{"source\0\xff\r\n", 10};
+    write(root / "input", content);
+    BuildTask task; task.id = "stdout-output"; task.kind = BuildTaskKind::Generate;
+    task.workingDirectory = root; task.inheritEnvironment = false;
+    task.command = {self.string(), "--stdout", "{input:0}", "normal", "{output-root}"};
+    auto recipe = std::make_shared<GeneratedFilesTask>(); recipe->stateRoot = root / "state";
+    recipe->inputs = {{root / "input"}}; recipe->outputs = {"nested/data.bin"}; recipe->stdoutOutput = recipe->outputs.front();
+    task.generation = recipe;
+    Options options; options.projectDir = root; options.tasks = {task};
+    const auto first = Engine{}.execute(options);
+    require(first.success() && first.tasksRun == 1, "declared stdout output was not generated");
+    const auto files = outputs(first, task.id);
+    require(files && read(files->directory / "nested/data.bin") == content, "stdout binary bytes were changed or not published");
+    require(first.taskResults.front().stdoutEvidence.empty() && first.taskResults.front().stderrEvidence.find("remains evidence") != std::string::npos,
+        "stdout data leaked into diagnostic evidence or stderr was lost");
+    const auto warm = Engine{}.execute(options);
+    require(warm.success() && warm.tasksRun == 0 && warm.tasksSkipped == 1, "unchanged stdout generator repeated work");
+    for (const auto mode : {"failure", "tamper", "large"})
+    {
+      options.tasks.front().command[3] = mode;
+      options.tasks.front().timeout = std::chrono::seconds{3};
+      const auto invalid = Engine{}.execute(options);
+      require(!invalid.success() && invalid.status != ExecutionStatus::Cancelled && !outputs(invalid, task.id),
+          "failed, replaced or oversized stdout data was certified or misclassified as cancellation");
+      require(invalid.taskResults.size() == 1 && invalid.taskResults.front().started,
+          "stdout rejection did not exercise the actual producer process");
+      const auto &result = invalid.taskResults.front();
+      if (std::string_view{mode} == "failure") require(result.exitCode == 17, "failed producer lost its actual exit status");
+      if (std::string_view{mode} == "tamper") require(result.output.find("differs from its observed stream") != std::string::npos, "replacement did not exercise stdout corroboration");
+      if (std::string_view{mode} == "large") require(!result.timedOut && result.output.find("exceeds 8 MiB") != std::string::npos, "output overflow was hidden by a timeout or lacked its cause");
+      require(read(files->directory / "nested/data.bin") == content, "failed stdout generation changed verified cached content");
+      require(fs::is_empty(recipe->stateRoot / "staging"), "stdout failure left incomplete owned staging files");
+    }
+    options.tasks.front().command[3] = "exact";
+    const auto exact = Engine{}.execute(options);
+    const auto exactFiles = outputs(exact, task.id);
+    require(exact.success() && exactFiles && exactFiles->files.front().size == 8 * 1024 * 1024, "exact stdout limit was rejected");
+    options.tasks.front().command[3] = "normal";
+    const auto recovered = Engine{}.execute(options);
+    require(recovered.success() && recovered.tasksRun == 0 && outputs(recovered, task.id)->identity == files->identity, "valid stdout output could not be recovered after failures");
+    auto invalidRecipe = std::make_shared<GeneratedFilesTask>(*recipe); invalidRecipe->stdoutOutput = "undeclared";
+    options.tasks.front().generation = invalidRecipe;
+    const auto invalidName = Engine{}.execute(options);
+    require(!invalidName.success() && invalidName.tasksRun == 0, "undeclared stdout destination executed a producer");
+    options.tasks.front().generation = recipe;
+    options.tasks.front().command.push_back("{output:0}");
+    const auto duplicateWriter = Engine{}.execute(options);
+    require(!duplicateWriter.success() && duplicateWriter.tasksRun == 0, "reserved stdout file was exposed to a second explicit writer");
+  }
   void check(const ExecutionResult &result)
   {
     if (!result.success())
@@ -413,6 +464,7 @@ int main()
   for (const auto *argument : {"{input:}", "{output:-1}", "{input:0", "{output:999999999999999999999999999999999999999999}"})
     require(!parse_generated_argument(argument), "malformed or overflowing argument binding was accepted");
   Root root; const fs::path self{VIX_ENGINE_TEST_GENERATOR};
+  stdout_output(root.path / "stdout", self);
   explicit_tool_search(root.path / "search", self);
   descendant_lifetime(root.path / "descendants", self);
   incremental(root.path / "incremental", self);

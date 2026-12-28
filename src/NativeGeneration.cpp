@@ -50,7 +50,7 @@ namespace vix::engine::native
       task.workingDirectory = "/vix-declaration";
 #endif
       auto recipe = std::make_shared<GeneratedFilesTask>(); recipe->stateRoot = task.workingDirectory / "state";
-      recipe->outputs = generator.outputs; recipe->workingSubdirectory = generator.workingDirectory;
+      recipe->outputs = generator.outputs; recipe->stdoutOutput = generator.stdoutOutput; recipe->workingSubdirectory = generator.workingDirectory;
       task.environment = generator.environment; task.command = {generator.executable.empty() ? "host-tool" : generator.executable};
       task.command.insert(task.command.end(), generator.arguments.begin(), generator.arguments.end());
       std::set<std::string> dependencies;
@@ -97,7 +97,9 @@ namespace vix::engine::native
       for (const auto &name : dependencies)
       { node.uses.push_back({UsageVisibility::private_, "generator:" + name}); task.deps.push_back(name); }
       task.generation = recipe;
-      if (const auto reason = vix::engine::detail::generated_files_task_issue(task); !reason.empty()) issue(field, reason);
+      if (!generator.stdoutOutput.empty() && std::find(generator.outputs.begin(), generator.outputs.end(), generator.stdoutOutput) == generator.outputs.end())
+        issue(field + ".stdout-output", "stdout-output must name one declared generator output");
+      else if (const auto reason = vix::engine::detail::generated_files_task_issue(task); !reason.empty()) issue(field, reason);
       if (generator.timeout.count() < 0) issue(field + ".timeout-ms", "generator time limit must not be negative");
       if (!generator.operatingSystems.empty() || !generator.architectures.empty())
       {

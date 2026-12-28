@@ -11,6 +11,7 @@
 #include <thread>
 namespace fs = std::filesystem;
 using namespace vix::engine;
+namespace n = vix::engine::native;
 namespace
 {
   void require(bool value, const char *message)
@@ -56,6 +57,24 @@ namespace
 }
 int main()
 {
+  Root stdoutRoot;
+  write(stdoutRoot.path / "value", "41");
+  write(stdoutRoot.path / "main.cpp", "#include <iostream>\n#include <value.hpp>\nint main(){std::cout<<stdout_value;}\n");
+  NativeBuildRequest stdoutRequest; stdoutRequest.projectRoot = stdoutRoot.path; stdoutRequest.compiler = VIX_ENGINE_TEST_COMPILER;
+  n::NativeProject stdoutProject; stdoutProject.format = 2; stdoutProject.name = "stdout-generator";
+  n::NativeGenerator stdoutGenerator; stdoutGenerator.name = "header"; stdoutGenerator.executable = VIX_ENGINE_TEST_GENERATOR;
+  stdoutGenerator.arguments = {"--stdout-header", "{input:0}"}; stdoutGenerator.inputs = {{"value", {}, {}}};
+  stdoutGenerator.outputs = {"include/value.hpp"}; stdoutGenerator.stdoutOutput = stdoutGenerator.outputs.front();
+  stdoutProject.generators.push_back(stdoutGenerator);
+  n::NativeTarget stdoutTarget; stdoutTarget.name = "app"; stdoutTarget.sources = {"main.cpp"};
+  stdoutTarget.generatedIncludes = {{n::UsageVisibility::private_, "header", "include"}};
+  stdoutProject.targets.push_back(stdoutTarget); stdoutRequest.sourceProject = stdoutProject;
+  const auto stdoutFirst = Engine{}.build(stdoutRequest); check(stdoutFirst); run(stdoutFirst, "41");
+  const auto stdoutWarm = Engine{}.build(stdoutRequest); check(stdoutWarm);
+  require(stdoutWarm.execution.tasksRun == 0 && stdoutWarm.preparation.execution.tasksRun == 0, "unchanged stdout header repeated generation or compilation");
+  write(stdoutRoot.path / "value", "42");
+  const auto stdoutChanged = Engine{}.build(stdoutRequest); check(stdoutChanged); run(stdoutChanged, "42");
+
   Root root;
   NativePreparationRequest invalid;
   invalid.projectRoot = root.path / "missing project"; invalid.stateRoot = root.path / "state";

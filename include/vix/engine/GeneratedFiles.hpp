@@ -41,6 +41,9 @@ namespace vix::engine
     // Output evidence produced by an earlier explicit scheduling stage. Every
     // use verifies the complete set again; this is never persistent trust.
     std::map<std::string, std::shared_ptr<const GeneratedFileSet>> priorOutputs;
+    // Optional declared file receiving exact stdout bytes (at most 8 MiB).
+    // Stderr remains diagnostic evidence; this is not shell redirection.
+    std::string stdoutOutput;
 
   };
   struct GeneratedFileIdentity

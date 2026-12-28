@@ -98,6 +98,19 @@ namespace vix::engine
       return (stop.external && stop.external->load()) || stop.signals->signal() != 0;
     }
 
+    struct GeneratedStopContext
+    {
+      StopContext *outer;
+      detail::GeneratedFilesOperation *operation;
+      static bool stopped(void *context) noexcept
+      {
+        const auto &value = *static_cast<GeneratedStopContext *>(context);
+        return poll_stop(value.outer) || value.operation->capture_failed();
+      }
+      static bool output(void *context, process::OutputStream stream, std::string_view bytes) noexcept
+      { return static_cast<detail::GeneratedFilesOperation *>(context)->capture_stdout(stream, bytes); }
+    };
+
     ExecutionResult invalid_plan(const std::string &message)
     {
       ExecutionResult result;
@@ -377,9 +390,24 @@ namespace vix::engine
             observationOptions.standardInput = std::string_view{};
             observationOptions.retireDescendantsOnExit = true;
           }
+          GeneratedStopContext generatedStop{&stop, generation.get()};
+          const bool stdoutArtifact = generation && generation->captures_stdout();
+          if (stdoutArtifact)
+          {
+            command.mergeStdErr = false;
+            observationOptions.sink = {generation.get(), GeneratedStopContext::output};
+            observationOptions.stopContext = &generatedStop;
+            observationOptions.pollStop = GeneratedStopContext::stopped;
+          }
           const auto observed = process::observe(command, observationOptions);
           out.stdoutEvidence = observed.stdoutEvidence;
           out.stderrEvidence = observed.stderrEvidence;
+          std::string artifactStdout;
+          if (stdoutArtifact)
+          {
+            artifactStdout = std::move(out.stdoutEvidence);
+            out.stdoutEvidence.clear();
+          }
           out.started = observed.started;
           out.processId = observed.processId;
           out.terminatingSignal = observed.terminatingSignal;
@@ -388,7 +416,8 @@ namespace vix::engine
           out.errorMessage = observed.errorMessage;
           out.output = out.stdoutEvidence + out.stderrEvidence;
           out.timedOut = observed.timedOut;
-          out.interrupted = (observed.interrupted && !observed.timedOut) || poll_stop(&stop);
+          const bool captureFailure = stdoutArtifact && generation->capture_failed();
+          out.interrupted = (observed.interrupted && !observed.timedOut && !captureFailure) || poll_stop(&stop);
           out.exitCode = out.interrupted ? 130 : observed.exitCode;
           out.state = observed.started && requested.accepts_exit_code(observed.exitCode) &&
                               observed.terminatingSignal == 0 && observed.evidenceComplete &&
@@ -402,12 +431,17 @@ namespace vix::engine
             out.output += observed.descendantPipeRetained
                 ? "process descendants retained output pipes"
                 : "process output evidence was incomplete";
+          if (captureFailure)
+          {
+            out.errorMessage = std::string{generation->capture_issue()};
+            out.output += out.errorMessage;
+          }
           if (generation && out.state == BuildTaskState::Done)
           {
             if (poll_stop(&stop)) { out.state = BuildTaskState::Failed; out.exitCode = 130; out.interrupted = true; }
             else
             {
-              try { out.generatedFiles = generation->publish(); }
+              try { out.generatedFiles = generation->publish(artifactStdout); }
               catch (const std::exception &error) { out.errorMessage = error.what(); }
               if (!out.generatedFiles)
               {

@@ -5,6 +5,7 @@
 #include <map>
 #include <mutex>
 #include <vix/engine/ObjectCache.hpp>
+#include <vix/engine/Process.hpp>
 #include <memory>
 namespace vix::engine::detail
 {
@@ -29,7 +30,13 @@ namespace vix::engine::detail
     [[nodiscard]] const std::string &issue() const noexcept;
     [[nodiscard]] const BuildTask &prepared_task() const noexcept;
     [[nodiscard]] std::shared_ptr<const GeneratedFileSet> cached() const noexcept;
-    [[nodiscard]] std::shared_ptr<const GeneratedFileSet> publish();
+    [[nodiscard]] bool captures_stdout() const noexcept;
+    [[nodiscard]] bool capture_failed() const noexcept;
+    [[nodiscard]] std::string_view capture_issue() const noexcept;
+    // Called serially for stdout by process observation. Resource failure is
+    // atomic because Windows drains pipes on worker threads.
+    bool capture_stdout(process::OutputStream stream, std::string_view bytes) noexcept;
+    [[nodiscard]] std::shared_ptr<const GeneratedFileSet> publish(std::string_view capturedStdout = {});
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

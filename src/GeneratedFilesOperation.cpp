@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <set>
@@ -194,6 +195,9 @@ namespace vix::engine::detail
     }
     for (const auto &a : names) for (const auto &b : names)
       if (a != b && b.starts_with(a + '/')) return "generated outputs cannot overlap a parent file";
+    if (!recipe.stdoutOutput.empty() && std::find(recipe.outputs.begin(), recipe.outputs.end(), recipe.stdoutOutput) == recipe.outputs.end())
+      return "generator stdout-output must name one declared output";
+    bytes += recipe.stdoutOutput.size();
     std::set<fs::path> parents;
     for (const auto &name : names)
       for (auto parent = path(name).parent_path(); !parent.empty(); parent = parent.parent_path())
@@ -213,7 +217,8 @@ namespace vix::engine::detail
     {
       const auto binding = parse_generated_argument(task.command[index]);
       if (!binding || (binding->kind == GeneratedArgumentKind::input && binding->index >= recipe.inputs.size()) ||
-          (binding->kind == GeneratedArgumentKind::output && binding->index >= recipe.outputs.size()))
+          (binding->kind == GeneratedArgumentKind::output && (binding->index >= recipe.outputs.size() ||
+              (!recipe.stdoutOutput.empty() && recipe.outputs[binding->index] == recipe.stdoutOutput))))
         return "invalid generator input/output argument placeholder";
     }
     if (bytes > 1024 * 1024) return "generated-file declarations exceed 1 MiB";
@@ -233,10 +238,15 @@ namespace vix::engine::detail
     std::vector<Input> inputs;
     std::map<std::string, std::shared_ptr<const GeneratedFileSet>> dependencies;
     std::uintmax_t inputBytes{0};
+    std::ofstream stdoutFile;
+    std::size_t stdoutBytes{0};
+    std::atomic<int> stdoutFailure{0}; // 1: resource limit; 2: file write.
+
     std::shared_ptr<const GeneratedFileSet> reused;
     explicit Impl(const BuildTask &source) : task(source), originalWorkingDirectory(source.workingDirectory) {}
     ~Impl()
     {
+      if (stdoutFile.is_open()) stdoutFile.close();
       if (temporary.empty()) return;
       std::error_code error;
       const auto status = fs::symlink_status(temporary.parent_path(), error);
@@ -328,6 +338,7 @@ namespace vix::engine::detail
     auto keyData = nlohmann::json{{"schema", "generated-files-v1"}, {"argv", task.command}, {"environment", task.environment},
         {"working-directory", text(state.workingDirectory)}, {"isolated-working-directory", recipe.isolatedWorkingDirectory},
         {"working-subdirectory", recipe.workingSubdirectory}, {"outputs", recipe.outputs}, {"configuration", task.commandHash}};
+    if (!recipe.stdoutOutput.empty()) keyData["stdout-output"] = recipe.stdoutOutput;
     if (error) { state.fail("generator working directory is unavailable"); return; }
     InputFingerprintSession observations;
     ExecutableSearchEnvironment searchEnvironment;
@@ -443,6 +454,11 @@ namespace vix::engine::detail
       fs::create_directories(parent, error);
       if (error) { state.fail("cannot prepare declared generation output parents"); return; }
     }
+    if (!recipe.stdoutOutput.empty())
+    {
+      state.stdoutFile.open(state.temporary / "outputs" / path(recipe.stdoutOutput), std::ios::binary | std::ios::trunc);
+      if (!state.stdoutFile) { state.fail("cannot open declared generator stdout output"); return; }
+    }
     const auto expand = [&](const std::string &argument) -> std::optional<std::string> {
       const auto binding = parse_generated_argument(argument);
       if (!binding) return std::nullopt;
@@ -469,14 +485,59 @@ namespace vix::engine::detail
   const BuildTask &GeneratedFilesOperation::prepared_task() const noexcept { return impl_->task; }
   std::shared_ptr<const GeneratedFileSet> GeneratedFilesOperation::cached() const noexcept { return impl_->reused; }
 
-  std::shared_ptr<const GeneratedFileSet> GeneratedFilesOperation::publish()
+  bool GeneratedFilesOperation::captures_stdout() const noexcept
+  { return !impl_->task.generation->stdoutOutput.empty(); }
+  bool GeneratedFilesOperation::capture_failed() const noexcept
+  { return impl_->stdoutFailure.load(std::memory_order_relaxed) != 0; }
+  std::string_view GeneratedFilesOperation::capture_issue() const noexcept
+  {
+    switch (impl_->stdoutFailure.load(std::memory_order_relaxed))
+    {
+    case 1: return "generator stdout output exceeds 8 MiB";
+    case 2: return "cannot write declared generator stdout output";
+    default: return {};
+    }
+  }
+  bool GeneratedFilesOperation::capture_stdout(process::OutputStream stream, std::string_view bytes) noexcept
+  {
+    if (stream != process::OutputStream::stdout_stream) return true;
+    if (capture_failed()) return false;
+    auto &state = *impl_;
+    constexpr std::size_t limit = 8 * 1024 * 1024;
+    if (bytes.size() > limit - state.stdoutBytes)
+    { state.stdoutFailure.store(1, std::memory_order_relaxed); return false; }
+    try
+    {
+      state.stdoutFile.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+      if (!state.stdoutFile) { state.stdoutFailure.store(2, std::memory_order_relaxed); return false; }
+      state.stdoutBytes += bytes.size();
+      return true;
+    }
+    catch (...) { state.stdoutFailure.store(2, std::memory_order_relaxed); return false; }
+  }
+
+  std::shared_ptr<const GeneratedFileSet> GeneratedFilesOperation::publish(std::string_view capturedStdout)
   {
     auto &state = *impl_;
     if (!state.problem.empty()) return {};
+    if (captures_stdout())
+    {
+      state.stdoutFile.flush(); state.stdoutFile.close();
+      if (!state.stdoutFile || capture_failed() || capturedStdout.size() != state.stdoutBytes)
+      { state.fail("declared generator stdout output is incomplete"); return {}; }
+    }
     if (!state.inputs_match() || !state.owned_directories_match())
     { state.fail("generator inputs, tool or owned state directories changed during execution"); return {}; }
     const auto outputs = observe_outputs(state.temporary / "outputs", state.task.generation->outputs);
     if (!outputs) { state.fail("generator did not produce a complete regular declared output set within 64 MiB"); return {}; }
+    if (captures_stdout())
+    {
+      const auto selected = std::find_if(outputs->files.begin(), outputs->files.end(), [&](const auto &file) {
+        return file.name == state.task.generation->stdoutOutput;
+      });
+      if (selected == outputs->files.end() || selected->sha256 != sha256_hex(capturedStdout))
+      { state.fail("declared generator stdout file differs from its observed stream"); return {}; }
+    }
     const auto destination = state.root / "objects" / outputs->identity;
     std::error_code error;
     if (!fs::exists(destination, error))

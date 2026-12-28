@@ -255,6 +255,7 @@ namespace vix::engine::native
     std::vector<std::string> requiresFeatures;
     std::vector<NativeOperatingSystem> operatingSystems;
     std::vector<NativeArchitecture> architectures;
+    std::string stdoutOutput;
   };
 
   // Explicit finite profile selection; absence retains the toolchain default.
