@@ -434,13 +434,28 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration names must be unique");
       if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
         add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");
-      if (project.format != 2 && (!test.arguments.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
+      if (project.format != 2 && (!test.arguments.empty() || !test.runner.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
           test.kind != NativeTestKind::run || !test.expectedDiagnostic.empty()))
         add(result, ProjectValidationCode::invalid_test, test.name, "test invocation properties require format 2");
       if (test.expectedExitCode < 0 || test.expectedExitCode > 255)
         add(result, ProjectValidationCode::invalid_test, test.name + ".expected-exit-code", "expected exit code must be between 0 and 255");
       if (test.kind != NativeTestKind::run && test.kind != NativeTestKind::compile_fail)
         add(result, ProjectValidationCode::invalid_test, test.name + ".kind", "test kind must be run or compile-fail");
+      if (!test.runner.empty() && (test.kind != NativeTestKind::run || test.runner.front().empty()))
+        add(result, ProjectValidationCode::invalid_test, test.name + ".runner", "test runners require a run registration and a nonempty executable name");
+      if (test.runner.size() > 256)
+        add(result, ProjectValidationCode::invalid_test, test.name + ".runner", "a test runner supports at most 256 argv entries");
+      std::size_t runnerBytes = 0;
+      for (std::size_t index = 0; index < test.runner.size() && index < 256; ++index)
+      {
+        const auto &argument = test.runner[index];
+        if (argument.size() > 65536 || argument.size() > 1024 * 1024 - runnerBytes || argument.find('\0') != std::string::npos)
+        {
+          add(result, ProjectValidationCode::invalid_test, test.name + ".runner", "test runner entries must be NUL-free, at most 64 KiB each and at most 1 MiB in total");
+          break;
+        }
+        runnerBytes += argument.size();
+      }
       if (test.kind == NativeTestKind::compile_fail)
       {
         if (test.expectedDiagnostic.empty() || test.expectedDiagnostic.size() > 1024 ||

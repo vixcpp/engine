@@ -286,6 +286,25 @@ structured tasks and child-process environment. Explicit sanitizer environment
 values, including empty values, take precedence over frontend defaults. These
 fields do not change compilation or linkage identities.
 
+Run registrations can specify a literal host-side prefix, for example
+`runner = ["python3", "tests/harness.py"]`. The invocation is the prefix,
+the actual built target path, then `arguments`. An absent or empty prefix
+runs the executable directly. Runner lookup and argument passing use the
+existing process provider and the registration's working directory and child
+environment; parsing does not run or discover a tool. `NativeTestInvocation.hpp`
+provides `make_native_test_arguments` for independent frontends using the same
+model. Runner lists are limited to 256 entries, 64 KiB per entry and 1 MiB total.
+The first entry must name a program, and entries cannot contain NUL.
+
+Exit expectations and time limits apply to the runner process. A harness owns
+its policy for invoking and reporting its child target; a runner's status alone
+does not prove that child executed. Compile-fail registrations cannot use a
+runner. The CLI currently rejects runners with sanitizer modes because runner
+instrumentation and report provenance have not been established; it does not
+silently drop the requested instrumentation or classify arbitrary runner output
+as corroborated sanitizer evidence. Declaring an emulator here does not qualify
+a cross toolchain or target platform.
+
 `expected-exit-code` defaults to zero and accepts an exact portable status from
 0 to 255. A reported signal or expired time limit never satisfies a numeric
 expectation. Task and test observations retain the actual process status; the

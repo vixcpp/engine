@@ -332,7 +332,7 @@ namespace vix::engine::native
                                                     [&](const Table &table, const std::string &path)
                                                     {
                                                       if (project.format == 1) strict_keys(table, {"name", "target"}, path);
-                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic"}, path);
+                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic", "runner"}, path);
                                                       TestRegistration test{required_string(table, "name", path), required_string(table, "target", path)};
                                                       if (const auto kind = optional_string(table, "kind", path))
                                                       {
@@ -343,6 +343,12 @@ namespace vix::engine::native
                                                       if (const auto expected = optional_string(table, "expected-diagnostic", path)) test.expectedDiagnostic = *expected;
                                                       if (const auto *arguments = table.get("arguments"))
                                                         test.arguments = string_array(*arguments, path + ".arguments");
+                                                      if (const auto *runner = table.get("runner"))
+                                                      {
+                                                        if (as_array(*runner, path + ".runner").size() > 256)
+                                                          fail(ParseErrorCode::invalid_value, path + ".runner", "a test runner supports at most 256 argv entries", runner);
+                                                        test.runner = string_array(*runner, path + ".runner");
+                                                      }
                                                       if (const auto *environment = table.get("environment"))
                                                         for (const auto &[key, value] : as_table(*environment, path + ".environment"))
                                                           test.environment.emplace_back(std::string{key.str()},

@@ -259,6 +259,8 @@ namespace vix::engine::native
     int expectedExitCode{0}; // Portable normal process status, in [0, 255].
     NativeTestKind kind{NativeTestKind::run};
     std::string expectedDiagnostic{}; // Compile-fail: source diagnostic substring.
+    // Run tests only: literal host-side prefix before the target executable.
+    std::vector<std::string> runner{};
   };
 
   struct NativeProject

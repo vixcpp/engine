@@ -1,11 +1,15 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/NativeTestInvocation.hpp>
+#include <vix/engine/Process.hpp>
 #include <vix/env/Get.hpp>
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 #include <string>
 #include <tuple>
+#include <iostream>
 
 namespace n = vix::engine::native;
 constexpr auto manifest = R"(format=2
@@ -23,6 +27,15 @@ environment={VIX_NATIVE_TEST_VALUE="; $<CONFIG> with space", VIX_NATIVE_TEST_EMP
 )";
 int main(int argc, char **argv)
 {
+  if (argc > 1 && std::string_view{argv[1]} == "--fixture-runner")
+  {
+    if (argc < 4 || std::string_view{argv[2]} != "runner; $<CONFIG> with space") return 222;
+    vix::engine::process::Command child;
+    child.argv.assign(argv + 3, argv + argc);
+    const auto observed = vix::engine::process::execute(child);
+    std::cout << "owned runner reached child\n" << observed.output;
+    return observed.started ? observed.exitCode : 223;
+  }
   if (argc > 1)
   {
     const std::vector<std::string> expected{"child", "", "with space", "semi;colon", "$<CONFIG>", "\nleading"};
@@ -38,6 +51,14 @@ int main(int argc, char **argv)
   assert(parsed.valid() && n::validate_native_project(*parsed.value).valid());
   const auto registration = parsed.value->tests.front();
   assert(registration.arguments.size() == 6 && registration.environment.size() == 2);
+  const auto runner = n::parse_native_manifest_text(std::string{manifest} + "runner=[\"harness\",\"literal argument\"]\n");
+  assert(runner.valid() && n::validate_native_project(*runner.value).valid());
+  assert(runner.value->tests.front().runner == std::vector<std::string>({"harness", "literal argument"}));
+  const auto emptyRunner = n::parse_native_manifest_text(std::string{manifest} + "runner=[]\n");
+  assert(emptyRunner.valid() && emptyRunner.value->tests.front().runner.empty());
+  const auto invalidRunnerEntry = n::parse_native_manifest_text(std::string{manifest} + "runner=[\"harness\",17]\n", "runner.toml");
+  assert(!invalidRunnerEntry.valid() && invalidRunnerEntry.issues.front().code == n::ParseErrorCode::wrong_type &&
+      invalidRunnerEntry.issues.front().fieldPath == "tests[0].runner[1]" && invalidRunnerEntry.issues.front().location);
   const auto timed = n::parse_native_manifest_text(std::string{manifest} + "timeout-ms=2500\nexpected-exit-code=17\n");
   assert(timed.valid() && n::validate_native_project(*timed.value).valid());
   assert(timed.value->tests.front().timeout == std::chrono::milliseconds{2500});
@@ -48,6 +69,7 @@ int main(int argc, char **argv)
       std::tuple{"timeout-ms", "-1", n::ParseErrorCode::invalid_value},
       std::tuple{"timeout-ms", "1.5", n::ParseErrorCode::wrong_type},
       std::tuple{"timeout-ms", "\"500\"", n::ParseErrorCode::wrong_type},
+      std::tuple{"runner", "17", n::ParseErrorCode::wrong_type},
       std::tuple{"expected-exit-code", "-1", n::ParseErrorCode::invalid_value},
       std::tuple{"expected-exit-code", "256", n::ParseErrorCode::invalid_value},
       std::tuple{"expected-exit-code", "true", n::ParseErrorCode::wrong_type}})
@@ -63,8 +85,7 @@ int main(int argc, char **argv)
   {
     vix::engine::BuildTask task;
     task.id = name;
-    task.command = {std::filesystem::absolute(argv[0]).string()};
-    task.command.insert(task.command.end(), registration.arguments.begin(), registration.arguments.end());
+    task.command = n::make_native_test_arguments(registration, std::filesystem::absolute(argv[0]));
     task.environment = registration.environment;
     task.inheritEnvironment = false;
     options.tasks.push_back(std::move(task));
@@ -73,6 +94,24 @@ int main(int argc, char **argv)
   const auto executed = vix::engine::Engine{}.execute(options);
   assert(executed.success() && executed.tasksRun == 2);
   for (const auto &result : executed.taskResults) assert(result.exitCode == 0);
+  auto wrapped = registration;
+  wrapped.runner = {std::filesystem::absolute(argv[0]).string(), "--fixture-runner", "runner; $<CONFIG> with space"};
+  options.tasks.resize(1);
+  options.tasks.front().command = n::make_native_test_arguments(wrapped, std::filesystem::absolute(argv[0]));
+  wrapped.runner.clear(); wrapped.arguments.clear();
+  const auto throughRunner = vix::engine::Engine{}.execute(options);
+  assert(throughRunner.success() && throughRunner.tasksRun == 1 &&
+      throughRunner.taskResults.front().output.find("owned runner reached child") != std::string::npos);
+  wrapped.runner = {"/vix-test-runner-that-does-not-exist"};
+  options.tasks.front().command = n::make_native_test_arguments(wrapped, std::filesystem::absolute(argv[0]));
+  options.tasks.front().expectedExitCode = 127;
+  const auto missingRunner = vix::engine::Engine{}.execute(options);
+  assert(!missingRunner.success()); // A launch failure is not an expected normal exit.
+  const auto virtualPath = std::filesystem::path{u8"virtual sources/\u00e9 \u03bb.exe"};
+  const auto virtualArguments = n::make_native_test_arguments(registration, virtualPath);
+  const auto virtualBytes = virtualPath.u8string();
+  assert(virtualArguments.front() == std::string(reinterpret_cast<const char *>(virtualBytes.data()), virtualBytes.size()) &&
+      virtualArguments.size() == registration.arguments.size() + 1);
   for (const auto &[from, to, field, code] : {
       std::tuple{"format=2", "format=1", "tests[0].arguments", n::ParseErrorCode::unknown_field},
       std::tuple{"arguments=[", "arguments=42\nunused=[", "tests[0].arguments", n::ParseErrorCode::wrong_type},
@@ -106,6 +145,21 @@ int main(int argc, char **argv)
   project.tests.front().timeout = std::chrono::milliseconds{-1}; assert(invalid());
   project.tests.front() = registration;
   project.tests.front().expectedExitCode = 256; assert(invalid());
+  project.tests.front() = registration;
+  project.tests.front().runner = {""}; assert(invalid());
+  project.tests.front().runner = {std::string{"a\0b", 3}}; assert(invalid());
+  project.tests.front().runner = {std::string(65537, 'a')}; assert(invalid());
+  project.tests.front().runner = std::vector<std::string>(257, "argument"); assert(invalid());
+  project.tests.front().runner = std::vector<std::string>(17, std::string(65536, 'a')); assert(invalid());
+  project.tests.front() = registration;
+  project.tests.front().runner = {"harness"}; project.format = 1; assert(invalid()); project.format = 2;
+  project.tests.front().kind = n::NativeTestKind::compile_fail;
+  project.tests.front().arguments.clear(); project.tests.front().expectedDiagnostic = "required source error";
+  project.targets.front().defaultBuild = false;
+  const auto invalidNegativeRunner = n::validate_native_project(project);
+  assert(!invalidNegativeRunner.valid() && std::any_of(invalidNegativeRunner.issues.begin(), invalidNegativeRunner.issues.end(), [](const auto &issue) {
+    return issue.subject == "literal.runner";
+  }));
   assert(n::validate_native_project(*parsed.value).valid());
   auto legacy = *parsed.value;
   legacy.format = 1;
