@@ -141,6 +141,13 @@ namespace vix::engine
     int exitCode{0};                 ///< Process exit code
     int expectedExitCode{0};         ///< Accepted normal exit code, in [0, 255]
     std::chrono::milliseconds timeout{0}; ///< Zero means no process time limit
+    // Explicit negative-process checks accept ordinary nonzero exits, never
+    // signals, timeouts or cache skips. Mutually exclusive with an exact
+    // nonzero expectedExitCode; zero retains its existing default meaning.
+    bool expectNonzeroExit{false};
+
+    [[nodiscard]] bool accepts_exit_code(int value) const noexcept
+    { return expectNonzeroExit ? value > 0 && value <= 255 : value == expectedExitCode; }
 
     /**
      * @brief Check whether this task has a valid id.

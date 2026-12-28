@@ -52,7 +52,7 @@ namespace vix::engine
         if (task == kinds.end() || (task->second != BuildTaskKind::Compile &&
             task->second != BuildTaskKind::Link && task->second != BuildTaskKind::Archive)) continue;
         auto findings = vix::diagnostics::analyze_build_output(completed.output,
-            completed.state == BuildTaskState::Failed && !completed.timedOut);
+            completed.state == BuildTaskState::Failed && completed.exitCode != 0 && !completed.timedOut);
         batch.complete = batch.complete && findings.complete && completed.evidenceComplete && completed.captureComplete;
         for (auto &finding : findings.findings)
         {
@@ -120,6 +120,8 @@ namespace vix::engine
         return invalid_plan("each task requires an id and executable argv");
       if (task.expectedExitCode < 0 || task.expectedExitCode > 255)
         return invalid_plan("expected task exit code must be between 0 and 255");
+      if (task.expectNonzeroExit && task.expectedExitCode != 0)
+        return invalid_plan("ordinary nonzero exit expectation cannot be combined with an exact exit code");
       if (task.timeout.count() < 0)
         return invalid_plan("task time limit cannot be negative");
       if (task.timeout.count() > 0 && options.taskExecutor)
@@ -253,14 +255,12 @@ namespace vix::engine
               out.exitCode = 1;
               out.output += "task executor returned a nonterminal state";
             }
-            if ((out.state == BuildTaskState::Done && out.exitCode != requested.expectedExitCode) ||
+            if ((out.state == BuildTaskState::Done && !requested.accepts_exit_code(out.exitCode)) ||
                 (out.state == BuildTaskState::Skipped &&
-                 (out.exitCode != 0 || requested.expectedExitCode != 0)) ||
+                 (out.exitCode != 0 || !requested.accepts_exit_code(0))) ||
                 ((out.state == BuildTaskState::Done || out.state == BuildTaskState::Skipped) &&
                  (out.terminatingSignal != 0 || out.timedOut || out.interrupted)))
               out.state = BuildTaskState::Failed;
-            if (out.state == BuildTaskState::Failed && out.exitCode == 0)
-              out.exitCode = 1;
             if (poll_stop(&stop))
             {
               out.state = BuildTaskState::Failed;
@@ -294,7 +294,7 @@ namespace vix::engine
           out.timedOut = observed.timedOut;
           out.interrupted = (observed.interrupted && !observed.timedOut) || poll_stop(&stop);
           out.exitCode = out.interrupted ? 130 : observed.exitCode;
-          out.state = observed.started && observed.exitCode == requested.expectedExitCode &&
+          out.state = observed.started && requested.accepts_exit_code(observed.exitCode) &&
                               observed.terminatingSignal == 0 && observed.evidenceComplete &&
                               out.captureComplete && observed.errorMessage.empty() &&
                               !out.interrupted && !out.timedOut

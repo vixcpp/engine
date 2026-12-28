@@ -138,4 +138,37 @@ int main(int argc, char **argv)
     result.timedOut = true; return result;
   };
   require(!Engine{}.execute(options).success(), "a reported expiration was accepted as a successful cache skip");
+  options.taskExecutor = {};
+  options.tasks = {expected}; options.tasks.front().expectedExitCode = 0;
+  options.tasks.front().expectNonzeroExit = true;
+  for (const auto code : {1, 2, 17, 255})
+  {
+    options.tasks.front().command = {self, "exit", std::to_string(code)};
+    const auto nonzero = Engine{}.execute(options);
+    require(nonzero.success() && nonzero.taskResults.front().exitCode == code,
+        "ordinary nonzero expectation lost a portable process status");
+  }
+  options.tasks.front().command = {self, "exit", "0"};
+  const auto zero = Engine{}.execute(options);
+  require(!zero.success() && zero.taskResults.front().exitCode == 0, "zero satisfied a negative-process check");
+#ifndef _WIN32
+  options.tasks.front().command = {self, "signal"};
+  const auto nonzeroSignal = Engine{}.execute(options);
+  require(!nonzeroSignal.success() && nonzeroSignal.taskResults.front().terminatingSignal == SIGTERM,
+      "a signal satisfied an ordinary nonzero expectation");
+#endif
+  options.taskExecutor = [](BuildTask &task) {
+    task.expectNonzeroExit = false;
+    BuildTaskResult result; result.taskId = task.id; result.state = BuildTaskState::Done; return result;
+  };
+  const auto changedNonzero = Engine{}.execute(options);
+  require(!changedNonzero.success() && changedNonzero.taskResults.front().exitCode == 0,
+      "executor replaced the nonzero policy or erased its reported status");
+  options.taskExecutor = [](BuildTask &task) {
+    BuildTaskResult result; result.taskId = task.id; result.state = BuildTaskState::Skipped; return result;
+  };
+  require(!Engine{}.execute(options).success(), "a skipped process satisfied an ordinary nonzero expectation");
+  options.taskExecutor = {};
+  options.tasks.front().expectedExitCode = 1;
+  require(Engine{}.execute(options).status == ExecutionStatus::Unsupported, "contradictory exit expectations were accepted");
 }
