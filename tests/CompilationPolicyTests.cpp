@@ -1,4 +1,5 @@
 #include <vix/engine/CompilationPolicy.hpp>
+#include <vix/engine/NativeLinkOptions.hpp>
 
 #include <algorithm>
 #include <cassert>
@@ -46,4 +47,28 @@ int main()
   assert(validate_gnu_sanitizer_options(SanitizerMode::None, {"-fsanitize="}) == SanitizerOptionIssue::empty);
   assert(validate_gnu_sanitizer_options(SanitizerMode::None, {"-fsanitize=leak"}) == SanitizerOptionIssue::unsupported);
   assert(validate_gnu_sanitizer_options(static_cast<SanitizerMode>(999), {}) == SanitizerOptionIssue::invalid_mode);
+  for (const auto &options : std::vector<std::vector<std::string>>{
+      {}, {"-Wl,--as-needed"}, {"-Wl,-O1,--as-needed,-z,relro,-z,now"},
+      {"-fuse-ld=bfd", "-B", "tools with spaces"}, {"-Btools"}, {"-pthread", "-static-libstdc++"},
+      {"-flto", "-flto=thin", "-flto=2"}, {"-g", "-O3"},
+      {"-Xlinker", "--undefined", "-Xlinker", "symbol"},
+      {"-Wl,--hash-style=gnu,--build-id=sha1"},
+      {"-Wl,--start-group,--end-group,--whole-archive,--no-whole-archive"},
+      {"-u", "symbol", "-Wl,--defsym=answer=42"}, {"-fsanitize=address,undefined"}})
+    assert(!validate_gnu_native_link_options(options));
+  for (const auto &options : std::vector<std::vector<std::string>>{
+      {"archive.a"}, {"file.o"}, {"@response"}, {"-L", "vendor"}, {"-Lvendor", "-lfoo"},
+      {"-Wl,-lfoo"}, {"-Wl,@response"}, {"-Xlinker", "object.o"},
+      {"-u", "@response"}, {"-B", "@response"}, {"-Wl,-rpath,@response"},
+      {"-Xlinker", "-rpath", "-Xlinker", "@response"},
+      {"-Wl,-rpath,$ORIGIN/lib"}, {"-Wl,--rpath-link=vendor"},
+      {"-Xlinker", "-rpath", "-Xlinker", "vendor"},
+      {"-Wl,--version-script=exports.map"}, {"-T", "script"}, {"-Wl,-T,script"},
+      {"-Wl,--plugin=plugin.so"}, {"-Wl,-Map=map.txt"}, {"-o", "other"},
+      {"-r"}, {"-shared"}, {"-Wl,-soname,other.so"}, {"-Xlinker"}, {"-B"}, {"-Wl,"},
+      {"-Wl,-z"}, {"-Wl,--as-needed,"}, {"-flto=@response"}, {""}, {std::string{"-s\0extra", 8}}})
+  {
+    const auto issue = validate_gnu_native_link_options(options);
+    assert(issue && issue->argument < options.size() && issue->message.find("declare file and library inputs") != std::string::npos);
+  }
 }

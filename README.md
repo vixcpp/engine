@@ -278,6 +278,19 @@ directly; environment setup occurs outside that observation so a signal cannot
 be mistaken for an expected numeric failure. This does not define compile-fail
 test registrations.
 
+## Native Link Options
+
+Native link receipts cover declared target and SDK inputs. `LDFLAGS` may supply
+recognized GNU driver/linker tuning options, such as `-fuse-ld=bfd`, `-pthread`,
+`-Wl,--as-needed` or `-Wl,-z,relro,-z,now`. File operands, `-L`/`-l` searches,
+raw `rpath`/`rpath-link` searches,
+response files, linker scripts, plugins and output-mode overrides are rejected
+before a cached artifact can be reused. Declare prebuilt static libraries with
+`artifact` and `uses` instead. Opaque link extensions require an input-closure
+contract and are not supported by this backend. This validation also applies
+to consumed SDK link-option lists; library paths belong in resolved SDK inputs.
+External CMake projects retain their own option policies.
+
 ## System Requirements
 
 Format 2 targets can declare toolchain-owned capabilities with the same

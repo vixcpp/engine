@@ -107,6 +107,26 @@ uses={private=["dep"]}
   assert(program.valid() && process::execute(program).success());
   auto warm = Engine{}.build(request);
   check(warm); assert(warm.plan.tasks.empty());
+  usage.components.at("SdkConsumer").linkOptions = {"unobserved-library.a"};
+  request.usage = usage;
+  const auto unsafeSdk = Engine{}.build(request);
+  assert(!unsafeSdk.success() && unsafeSdk.diagnostic.find("resolved SDK component SdkConsumer: unsupported or untracked") != std::string::npos);
+  assert(unsafeSdk.execution.taskResults.empty());
+  usage.components.at("SdkConsumer").linkOptions.clear();
+  for (const bool compile : {false, true})
+  {
+    auto &options = compile ? usage.components.at("SdkConsumer").compileOptions :
+        usage.components.at("SdkConsumer").linkOptions;
+    options = {"-fsanitize=thread"};
+    request.usage = usage;
+    const auto conflict = Engine{}.build(request);
+    assert(!conflict.success() && conflict.diagnostic.find("conflicts with the effective diagnostic mode") != std::string::npos);
+    assert(conflict.execution.taskResults.empty());
+    options.clear();
+  }
+  request.usage = usage;
+  const auto restoredSdk = Engine{}.build(request);
+  check(restoredSdk); assert(restoredSdk.plan.tasks.empty());
 
   // The complete planner, not only target resolution, must handle deep graphs.
   const auto deep = base / "deep";

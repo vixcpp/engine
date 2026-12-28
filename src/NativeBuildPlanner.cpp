@@ -5,6 +5,7 @@
 #include <vix/engine/ToolIdentity.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/NativeUsage.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
@@ -519,6 +520,8 @@ namespace vix::engine::native
 #endif
 
     const auto linkEnvironment = vix::env::get_or("LDFLAGS");
+    if (const auto issue = validate_gnu_native_link_options(split_compile_command(linkEnvironment)))
+    { plan.issues.push_back("LDFLAGS: " + issue->message); return plan; }
     if (const auto issue = validate_gnu_sanitizer_options(diagnostics,
         split_compile_command(linkEnvironment)))
     {
@@ -738,6 +741,12 @@ namespace vix::engine::native
         auto name = std::move(pending.back()); pending.pop_back();
         if (!seen.insert(name).second) continue;
         const auto &component = sdkUsage->components.at(name);
+        if (const auto issue = validate_gnu_sanitizer_options(diagnostics, component.compileOptions))
+        {
+          plan.issues.push_back("resolved SDK component " + name + ": " +
+              std::string{sanitizer_option_issue_message(*issue)});
+          return;
+        }
         for (const auto &include : component.includes) includes.push_back(include.string());
         definitions.insert(definitions.end(), component.definitions.begin(), component.definitions.end());
         options.insert(options.end(), component.compileOptions.begin(), component.compileOptions.end());
@@ -848,6 +857,7 @@ namespace vix::engine::native
         if (use.visibility != UsageVisibility::interface_)
           appendPublicSdkCompile(use.target, visitedSdkTargets, visitedSdkComponents,
               includes, definitions, sdkCompileOptions);
+      if (!plan.issues.empty()) return false;
 
       if (sdkUsage &&
           std::any_of(visitedSdkComponents.begin(), visitedSdkComponents.end(),
@@ -1145,6 +1155,17 @@ namespace vix::engine::native
               linkInputs.push_back(library);
               managedRuntimeNeeded = true;
               managedRuntimeDirectories.insert(library.parent_path().string());
+            }
+            if (const auto issue = validate_gnu_sanitizer_options(diagnostics, component.linkOptions))
+            {
+              plan.issues.push_back("resolved SDK component " + component.name + ": " +
+                  std::string{sanitizer_option_issue_message(*issue)});
+              return;
+            }
+            if (const auto issue = validate_gnu_native_link_options(component.linkOptions))
+            {
+              plan.issues.push_back("resolved SDK component " + component.name + ": " + issue->message);
+              return;
             }
             linkLibraries.insert(linkLibraries.end(), component.linkOptions.begin(), component.linkOptions.end());
             for (const auto &system : component.systemRequirements)

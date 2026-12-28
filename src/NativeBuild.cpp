@@ -6,6 +6,8 @@
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeWorkspace.hpp>
+#include <vix/engine/NativeLinkOptions.hpp>
+#include <vix/engine/CompileCommands.hpp>
 #include <vix/env/GetOr.hpp>
 #include <algorithm>
 #include <iterator>
@@ -154,6 +156,8 @@ namespace vix::engine
         if (!vix::env::get_or(name).empty())
         { fail(result, std::string{name} + " is not supported by the native Engine planner because its effects cannot be validated",
             ExecutionStatus::Unsupported, 2); return result; }
+      if (const auto issue = validate_gnu_native_link_options(split_compile_command(vix::env::get_or("LDFLAGS"))))
+      { fail(result, "LDFLAGS: " + issue->message, ExecutionStatus::Unsupported, 2); return result; }
       if (request.profile != "debug" && request.profile != "release")
       { fail(result, "native profile must be debug or release", ExecutionStatus::Unsupported, 2); return result; }
       std::error_code error;
