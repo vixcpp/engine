@@ -269,39 +269,53 @@ namespace vix::engine::native
                                                    dependencies);
     }
 
+    std::optional<fs::path> create_native_temporary_directory(const fs::path &buildRoot,
+                                                             std::string_view role)
+    {
+      const auto parent = buildRoot / ".vix-staging";
+      std::error_code error;
+      fs::create_directories(parent, error);
+      if (error) return std::nullopt;
+      for (unsigned attempt = 0; attempt < 16; ++attempt)
+      {
+        const auto name = ".vix-tmp-" + std::string{role} + "-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+            "-" + std::to_string(operationCounter.fetch_add(1));
+        const auto directory = parent / name;
+        if (fs::create_directory(directory, error)) return directory;
+        if (error && error != std::errc::file_exists) return std::nullopt;
+        error.clear();
+      }
+      return std::nullopt;
+    }
+
     bool write_text(const fs::path &path, std::string_view content)
     {
-      std::error_code ec;
-      fs::create_directories(path.parent_path(), ec);
-      if (ec)
-        return false;
-      const fs::path temp =
-          path.string() + ".tmp-" +
-          std::to_string(
-              std::chrono::steady_clock::now().time_since_epoch().count()) +
-          "-" + std::to_string(operationCounter.fetch_add(1));
-      bool written = false;
+      // Receipts and link outputs share no flat temporary namespace with
+      // user-selected artifact names. Creation claims this directory exclusively.
+      const auto directory = create_native_temporary_directory(path.parent_path(), "receipt");
+      if (!directory) return false;
+      struct RetireReceipt
       {
-        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-        if (!out)
-          return false;
-        out.write(content.data(), static_cast<std::streamsize>(content.size()));
-        out.flush();
-        out.close();
-        written = out.good();
-      }
-      if (!written)
+        fs::path directory;
+        ~RetireReceipt()
+        {
+          std::error_code ignored;
+          fs::remove(directory / "content", ignored);
+          fs::remove(directory, ignored);
+        }
+      } retire{*directory};
+      const auto temporary = *directory / "content";
       {
-        fs::remove(temp, ec);
-        return false;
+        std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+        output.write(content.data(), static_cast<std::streamsize>(content.size()));
+        output.flush();
+        output.close();
+        if (!output.good()) return false;
       }
-      fs::rename(temp, path, ec);
-      if (ec)
-      {
-        fs::remove(temp, ec);
-        return false;
-      }
-      return true;
+      std::error_code error;
+      fs::rename(temporary, path, error);
+      return !error;
     }
 
     std::optional<std::string> file_content_identity(
@@ -343,7 +357,7 @@ namespace vix::engine::native
                                         std::string_view inputEvidence,
                                         std::string_view outputIdentity)
     {
-      return "native-link-publication-v2\n" + std::string{commandSignature} +
+      return "native-link-publication-v3\n" + std::string{commandSignature} +
              "\n" + std::string{inputEvidence} + "\n" +
              std::string{outputIdentity} + "\n";
     }
@@ -351,12 +365,15 @@ namespace vix::engine::native
     void retire_temporary_directory(const NativeBuildPlan::Publication &publication)
     {
       std::error_code ignored;
-      // Remove only an empty operation-owned object directory. Never traverse
-      // or recursively delete an unrelated path, even after a failed build.
+      // Remove only an empty operation-owned directory. Never traverse or
+      // recursively delete another operation's files after a failed build.
       const auto directory = publication.temporaryPath.parent_path();
-      if (publication.compileObject && directory.parent_path() == publication.finalPath.parent_path() &&
-          publication.temporaryPath.filename() == publication.finalPath.filename() &&
-          directory.filename().string().starts_with(".vix-tmp-"))
+      const bool compiled = publication.compileObject &&
+          directory.parent_path() == publication.finalPath.parent_path();
+      const bool linked = !publication.compileObject &&
+          directory.parent_path() == publication.finalPath.parent_path() / ".vix-staging";
+      if ((compiled || linked) && directory.filename().string().starts_with(".vix-tmp-") &&
+          publication.temporaryPath.filename() == publication.finalPath.filename())
         fs::remove(directory, ignored);
     }
 
@@ -507,12 +524,16 @@ namespace vix::engine::native
     // when another target is already cached. Names are not output identities:
     // a static "core" and executable "libcore.a" otherwise share both their
     // final file and operation-local output, invalidating publication evidence.
-    std::set<fs::path> artifactDestinations;
+    std::set<fs::path> artifactDestinations{
+        plan.buildRoot / "objects", plan.buildRoot / ".vix-runtime",
+        plan.buildRoot / ".vix-staging"};
     for (const auto &name : selected)
     {
       const auto &target = *targets.at(name);
-      if (target.kind != TargetKind::interface_library &&
-          !artifactDestinations.insert(plan.buildRoot / target_artifact_name(target.kind, name)).second)
+      if (target.kind == TargetKind::interface_library) continue;
+      const auto output = plan.buildRoot / target_artifact_name(target.kind, name);
+      if (!artifactDestinations.insert(output).second ||
+          !artifactDestinations.insert(output.string() + ".vix-signature").second)
       { plan.issues.push_back("native targets have conflicting artifact output paths"); return plan; }
     }
 
@@ -647,6 +668,7 @@ namespace vix::engine::native
     std::map<std::string, fs::path> artifacts;
     std::map<std::string, fs::path> executionArtifacts;
     std::map<std::string, std::string> stablePublicationPaths;
+    std::optional<fs::path> linkTemporaryDirectory;
     std::map<std::string, bool> dirtyTargets;
     std::map<std::string, bool> cxxObjects;
     std::map<std::string, std::vector<std::string>> compileTaskIds;
@@ -1200,8 +1222,11 @@ namespace vix::engine::native
       dirtyTargets[name] = linkDirty;
       if (linkDirty)
       {
-        const fs::path temporaryOutput =
-            targetOutput.string() + ".vix-tmp-" + operation;
+        if (!linkTemporaryDirectory)
+          linkTemporaryDirectory = create_native_temporary_directory(plan.buildRoot, "link");
+        if (!linkTemporaryDirectory)
+        { plan.issues.push_back("cannot claim native link staging directory"); return false; }
+        const fs::path temporaryOutput = *linkTemporaryDirectory / targetOutput.filename();
         for (std::size_t arg = 0; arg + 1 < linkArgv.size(); ++arg)
           if (linkArgv[arg] == "-o")
             linkArgv[arg + 1] = temporaryOutput.string();
