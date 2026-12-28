@@ -647,6 +647,21 @@ artifact = "vendor/libvendor.a"
 includes = { public = ["vendor/include"] }
 ```
 
+Import declarations always retain path normalization, source-root containment,
+and symlink containment checks. Native build preparation defers an import's
+availability until it enters the selected target closure. An unavailable unused
+archive does not prevent building an independent target or a bootstrap closure;
+a selected missing import fails before compilation/linkage can reuse a previous
+executable. Merely finding a historical final artifact does not satisfy the import.
+
+`validate_native_project_paths` retains its strict validation contract, including
+all declared imports. `validate_native_build_paths` shares that implementation
+but defers import availability to native planning. Complete path validation
+and locked native package inspection retain the strict contract. The CLI provider
+opts into deferred root imports only for the native planning path; its existing
+four-argument graph-resolution API remains strict. No content trust is attached
+to a deferred import, and its bytes/type/identity are checked before actual use.
+
 The imported archive is an input: Engine never rebuilds or publishes over it.
 `NativePlannedArtifact::imported` distinguishes available imports from produced
 outputs. Public/interface includes and definitions propagate through the common

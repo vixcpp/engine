@@ -180,7 +180,7 @@ namespace vix::engine::native
         { fail(result, configured.validation.issues.front().subject, configured.validation.issues.front().message, project.root / "vix.toml"); return result; }
         project.project = std::move(*configured.project);
       }
-      const auto paths = validate_native_project_paths(project.project, project.root);
+      const auto paths = validate_native_build_paths(project.project, project.root);
       if (!paths.valid())
       { fail(result, paths.issues.front().subject, paths.issues.front().message, project.root / "vix.toml"); return result; }
       if (!project.project.packages.empty())

@@ -1001,7 +1001,7 @@ namespace vix::engine::native
         const auto input = (plan.projectRoot / *target.artifact).lexically_normal();
         std::error_code inputError;
         if (!fs::is_regular_file(input, inputError) || inputError)
-        { plan.issues.push_back("imported native library is unavailable: " + input.string()); return false; }
+        { plan.issues.push_back("imported artifact file does not exist: " + input.string()); return false; }
         const auto before = file_content_identity(input, {}, &inputFingerprints);
         if (!before)
         { plan.issues.push_back("cannot read imported native library"); return false; }
@@ -1770,7 +1770,7 @@ namespace vix::engine::native
       {
         for (const auto &issue : validate_native_project(local).issues)
           invalid.issues.push_back(issue.message);
-        for (const auto &issue : validate_native_project_paths(local, key.second).issues)
+        for (const auto &issue : validate_native_build_paths(local, key.second).issues)
           invalid.issues.push_back(issue.message);
       }
     }

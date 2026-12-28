@@ -12,11 +12,30 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <stdexcept>
+#include <string>
 namespace fs = std::filesystem;
 using namespace vix::engine;
 namespace n = vix::engine::native;
 namespace
 {
+  struct TempRoot
+  {
+    fs::path path;
+    TempRoot()
+    {
+      for (unsigned attempt = 0; attempt < 100; ++attempt)
+      {
+        auto candidate = fs::temp_directory_path() / ("vix-native-import-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate)) { path = std::move(candidate); return; }
+      }
+      throw std::runtime_error("cannot create an isolated imported-library fixture");
+    }
+    TempRoot(const TempRoot &) = delete;
+    TempRoot &operator=(const TempRoot &) = delete;
+    ~TempRoot() { std::error_code error; fs::remove_all(path, error); }
+  };
   void write(const fs::path &path, std::string_view text)
   { fs::create_directories(path.parent_path()); std::ofstream out(path, std::ios::binary); out << text; assert(out.good()); }
   std::string read(const fs::path &path)
@@ -33,13 +52,72 @@ namespace
     const auto ran = process::execute(command);
     assert(ran.success() && ran.output == expected);
   }
+  void optional_imports(const fs::path &root, std::string_view archive)
+  {
+    const std::string importedTarget = "[[targets]]\nname=\"vendor\"\nkind=\"static\"\nartifact=\"library.data\"\n";
+    const std::string appTarget = "[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n";
+    write(root / "vix.toml", "format=2\n[project]\nname=\"unused-import\"\n" + importedTarget + appTarget);
+    write(root / "main.cpp", "#include <cstdio>\n#ifdef HAS_IMPORTED\nextern \"C\" int provided();int main(){std::printf(\"%d\\n\",provided());}\n"
+        "#else\nint main(){std::puts(\"0\");}\n#endif\n");
+    const auto parsed = n::parse_native_manifest_file(root / "vix.toml");
+    assert(parsed.valid() && !n::validate_native_project_paths(*parsed.value, root).valid());
+    NativeBuildRequest request; request.projectRoot = root; request.profile = "release"; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    Engine engine; const auto initial = engine.build(request); check(initial);
+    assert(initial.plan.artifacts.size() == 1); output(initial.plan.artifacts.front().path, "0\n");
+    const auto program = initial.plan.artifacts.front().path;
+    const auto previous = sha256_file(program); assert(previous);
+    request.target = "vendor";
+    const auto unavailable = engine.build(request);
+    assert(!unavailable.success() && unavailable.diagnostic.find("imported artifact file does not exist") != std::string::npos);
+    assert(sha256_file(program) == previous);
+    request.target.reset();
+    const auto outside = root.parent_path() / "unused-outside.a";
+    write(outside, archive); fs::create_symlink(outside, root / "library.data");
+    const auto escaped = engine.build(request);
+    assert(!escaped.success() && escaped.diagnostic.find("resolves outside project root") != std::string::npos);
+    assert(sha256_file(program) == previous);
+    fs::remove(root / "library.data"); fs::remove(outside);
+    write(root / "member/vix.toml", "format=2\n[project]\nname=\"optional-vendor\"\n" + importedTarget +
+        "definitions={public=[\"HAS_IMPORTED\"]}\n");
+    const auto workspaceManifest = [&](bool enabled) {
+      return std::string{"format=2\n[project]\nname=\"optional-import-workspace\"\nfeatures="} +
+        (enabled ? "[\"vendor\"]\n" : "[]\n") + "[[features]]\nname=\"vendor\"\n"
+        "[[workspace.members]]\nname=\"member\"\npath=\"member\"\n" + appTarget +
+        "[[targets.local-uses]]\nmember=\"member\"\ntarget=\"vendor\"\nvisibility=\"private\"\nrequires-features=[\"vendor\"]\n";
+    };
+    write(root / "vix.toml", workspaceManifest(false));
+    const auto off = engine.build(request); check(off);
+    assert(off.plan.artifacts.size() == 1); output(off.plan.artifacts.front().path, "0\n");
+    write(root / "vix.toml", workspaceManifest(true));
+    const auto requiredMissing = engine.build(request);
+    assert(!requiredMissing.success() && requiredMissing.diagnostic.find("imported artifact file does not exist") != std::string::npos);
+    write(root / "member/library.data", archive);
+    const auto on = engine.build(request); check(on);
+    const auto executable = std::find_if(on.plan.artifacts.begin(), on.plan.artifacts.end(), [](const auto &artifact) { return artifact.target == "app"; });
+    assert(executable != on.plan.artifacts.end()); output(executable->path, "41\n");
+    const auto warm = engine.build(request); check(warm); assert(warm.plan.tasks.empty());
+    const auto published = sha256_file(executable->path);
+    fs::remove(root / "member/library.data");
+    assert(!engine.build(request).success() && sha256_file(executable->path) == published);
+    write(root / "vix.toml", workspaceManifest(false));
+    const auto disabled = engine.build(request); check(disabled);
+    output(disabled.plan.artifacts.front().path, "0\n");
+    const auto disabledWarm = engine.build(request); check(disabledWarm); assert(disabledWarm.plan.tasks.empty());
+    const auto cRoot = root / "c-only";
+    write(cRoot / "vix.toml", "format=2\n[project]\nname=\"c-with-unused-cxx-import\"\n" + importedTarget +
+        "[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.c\"]\n");
+    write(cRoot / "main.c", "#include <stdio.h>\nint main(void){puts(\"C_ONLY\");}\n");
+    request.projectRoot = cRoot; request.compiler = "/missing-unused-cxx"; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
+    const auto c = engine.build(request); check(c);
+    assert(c.plan.minimumCxxStandards.empty()); output(c.plan.artifacts.front().path, "C_ONLY\n");
+  }
   void only_link(const NativeBuildResult &built)
   { check(built); assert(built.plan.tasks.size() == 1 && built.plan.tasks.front().kind == BuildTaskKind::Link); }
 }
 int main()
 {
-  const auto root = fs::temp_directory_path() / ("vix-native-import-" +
-      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  TempRoot fixture;
+  const auto &root = fixture.path;
   const auto producer = root / "vendor/producer";
   write(producer / "vix.toml", R"(format=2
 [project]
@@ -193,5 +271,5 @@ sources=["provided.c"]
   const auto escape = engine.build(request);
   assert(!escape.success() && escape.diagnostic.find("resolves outside project root") != std::string::npos);
   fs::remove(outside);
-  fs::remove_all(root);
+  optional_imports(root / "optional-imports", raw);
 }

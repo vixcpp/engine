@@ -63,5 +63,11 @@ namespace vix::engine::native
       const NativeProject &project, const std::filesystem::path &root,
       bool requireExistingSources = true,
       const NativeSourcePlatform *platform = nullptr);
+  // Checks declared paths and source availability before build selection.
+  // Import availability/content belongs to the selected native planning closure.
+  // Publication/package validation retains validate_native_project_paths.
+  [[nodiscard]] ProjectValidationResult validate_native_build_paths(
+      const NativeProject &project, const std::filesystem::path &root,
+      const NativeSourcePlatform *platform = nullptr);
 }
 #endif

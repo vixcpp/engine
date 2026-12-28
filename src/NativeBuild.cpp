@@ -239,7 +239,7 @@ namespace vix::engine
       }
       if (!featuresInWorkspace)
       {
-        const auto paths = native::validate_native_project_paths(result.project, root);
+        const auto paths = native::validate_native_build_paths(result.project, root);
         if (!paths.valid())
         { constraint_failure(result, paths); return result; }
       }

@@ -473,10 +473,11 @@ namespace vix::engine::native
     return result;
   }
 
-  ProjectValidationResult validate_native_project_paths(const NativeProject &project,
+  static ProjectValidationResult validate_native_paths_impl(const NativeProject &project,
                                                  const std::filesystem::path &projectRoot,
                                                  bool requireExistingSources,
-                                                 const NativeSourcePlatform *platform)
+                                                 const NativeSourcePlatform *platform,
+                                                 bool requireImports)
   {
     ProjectValidationResult result;
     std::error_code ec;
@@ -542,11 +543,20 @@ namespace vix::engine::native
         for (const auto &source : group.sources)
           check(source, true, target.name + ".source-groups", "source", *selected);
       }
-      if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact");
+      if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact", requireImports);
       for (const auto &group : target.includes)
         for (const auto &include : group.paths) check(include, false, target.name);
     }
     return result;
   }
+
+  ProjectValidationResult validate_native_project_paths(const NativeProject &project,
+      const std::filesystem::path &root, bool requireExistingSources,
+      const NativeSourcePlatform *platform)
+  { return validate_native_paths_impl(project, root, requireExistingSources, platform, true); }
+
+  ProjectValidationResult validate_native_build_paths(const NativeProject &project,
+      const std::filesystem::path &root, const NativeSourcePlatform *platform)
+  { return validate_native_paths_impl(project, root, true, platform, false); }
 
 }

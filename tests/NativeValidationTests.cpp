@@ -60,6 +60,15 @@ int main()
   assert(!validate_native_project_paths(project, root).valid());
   std::ofstream(root / "src/main.cpp") << "int main() {}\n";
   assert(validate_native_project_paths(project, root).valid());
+  auto preparation = project; preparation.format = 2;
+  NativeTarget unusedImport; unusedImport.name = "unused"; unusedImport.kind = TargetKind::static_library;
+  unusedImport.artifact = "unavailable.a";
+  preparation.targets.push_back(unusedImport);
+  assert(!validate_native_project_paths(preparation, root).valid());
+  assert(validate_native_build_paths(preparation, root).valid());
+  preparation.targets.front().sources = {"unavailable.cpp"};
+  const auto missingSource = validate_native_build_paths(preparation, root);
+  assert(!missingSource.valid() && missingSource.issues.front().message == "source file does not exist");
   fs::remove_all(root);
 
   {
