@@ -176,6 +176,10 @@ add_executable(vix_engine_task_outcome_tests EngineTaskOutcomeTests.cpp)
 target_link_libraries(vix_engine_task_outcome_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_task_outcome_tests COMMAND vix_engine_task_outcome_tests)
 set_tests_properties(vix_engine_task_outcome_tests PROPERTIES TIMEOUT 30)
+add_executable(vix_engine_task_graph_tests EngineTaskGraphTests.cpp)
+target_link_libraries(vix_engine_task_graph_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_task_graph_tests COMMAND vix_engine_task_graph_tests)
+set_tests_properties(vix_engine_task_graph_tests PROPERTIES TIMEOUT 30)
 
 add_executable(vix_engine_object_cache_tests
   ObjectCacheTests.cpp

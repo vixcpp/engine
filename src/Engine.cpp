@@ -5,11 +5,12 @@
 #include <vix/diagnostics/BuildAnalysis.hpp>
 #include <iterator>
 
-#include <functional>
+#include <cstddef>
 #include <exception>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 namespace vix::engine
 {
@@ -107,7 +108,12 @@ namespace vix::engine
     if (options.tasks.empty())
       return invalid_plan("a resolved task plan is required");
 
-    std::unordered_map<std::string, const BuildTask *> byId;
+    struct IndexedTask
+    {
+      const BuildTask *task;
+      unsigned char mark{0};
+    };
+    std::unordered_map<std::string, IndexedTask> byId;
     for (const auto &task : options.tasks)
     {
       if (!task.valid() || task.command.empty() || task.command.front().empty())
@@ -118,32 +124,41 @@ namespace vix::engine
         return invalid_plan("task time limit cannot be negative");
       if (task.timeout.count() > 0 && options.taskExecutor)
         return invalid_plan("task time limits require Engine-owned process execution");
-      if (!byId.emplace(task.id, &task).second)
+      if (!byId.emplace(task.id, IndexedTask{&task}).second)
         return invalid_plan("duplicate task id: " + task.id);
     }
 
-    std::unordered_map<std::string, unsigned char> marks;
-    std::function<bool(const std::string &)> visit = [&](const std::string &id)
     {
-      auto &mark = marks[id];
-      if (mark == 1)
-        return false;
-      if (mark == 2)
-        return true;
-      mark = 1;
-      for (const auto &dep : byId.at(id)->deps)
+      // The index is complete before traversal, so node addresses stay stable.
+      // An explicit work stack bounds call-stack use even for deep cycles.
+      // Colors share the existing index instead of copying every id again.
+      struct Frame { IndexedTask *node; std::size_t next; };
+      std::vector<Frame> pending;
+      for (auto &[id, task] : byId)
       {
-        if (!byId.count(dep) || !visit(dep))
-          return false;
+        if (task.mark == 2) continue;
+        task.mark = 1;
+        pending.push_back({&task, 0});
+        while (!pending.empty())
+        {
+          auto &frame = pending.back();
+          const auto &dependencies = frame.node->task->deps;
+          if (frame.next == dependencies.size())
+          {
+            frame.node->mark = 2;
+            pending.pop_back();
+            continue;
+          }
+          const auto found = byId.find(dependencies[frame.next++]);
+          if (found == byId.end() || found->second.mark == 1)
+            return invalid_plan("task dependency is missing or cyclic: " + id);
+          if (found->second.mark == 0)
+          {
+            found->second.mark = 1;
+            pending.push_back({&found->second, 0});
+          }
+        }
       }
-      mark = 2;
-      return true;
-    };
-    for (const auto &[id, task] : byId)
-    {
-      (void)task;
-      if (!visit(id))
-        return invalid_plan("task dependency is missing or cyclic: " + id);
     }
 
     ExecutionResult result;
@@ -191,7 +206,7 @@ namespace vix::engine
         {
           // The executor receives a mutable working copy. Its changes cannot
           // replace the identity or completion policy requested by the caller.
-          const auto &requested = *byId.at(task.id);
+          const auto &requested = *byId.at(task.id).task;
           emit({EventKind::TaskStarted, {}, requested.id});
           BuildTaskResult out;
           out.taskId = requested.id;
