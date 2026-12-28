@@ -1,4 +1,5 @@
 #include <vix/engine/ArtifactPublication.hpp>
+#include "FileReplacement.hpp"
 
 #include <vix/engine/ContentHash.hpp>
 #include <sstream>
@@ -125,22 +126,6 @@ namespace vix::engine
       return status;
     }
 
-    bool atomic_replace(const fs::path &from, const fs::path &to,
-                        std::error_code &error)
-    {
-#ifdef _WIN32
-      if (MoveFileExW(from.c_str(), to.c_str(),
-                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        return true;
-      error = std::error_code(static_cast<int>(GetLastError()),
-                              std::system_category());
-      return false;
-#else
-      fs::rename(from, to, error);
-      return !error;
-#endif
-    }
-
     bool install_without_replace(const fs::path &from, const fs::path &to,
                                  std::error_code &error)
     {
@@ -181,7 +166,7 @@ namespace vix::engine
                      ec.message();
         return false;
       }
-      if (exists ? !atomic_replace(pending, path, ec)
+      if (exists ? !detail::replace_file(pending, path, ec)
                  : !install_without_replace(pending, path, ec))
       {
         diagnostic = "cannot publish standalone output ownership receipt: " +
@@ -443,7 +428,7 @@ namespace vix::engine
       return true;
 #else
       std::error_code ec;
-      if (!atomic_replace(pending, destination, ec))
+      if (!detail::replace_file(pending, destination, ec))
       {
         diagnostic = "cannot atomically replace standalone output: " + ec.message();
         return false;
