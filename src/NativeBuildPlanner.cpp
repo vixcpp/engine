@@ -60,6 +60,9 @@ namespace vix::engine::native
       {
       case SystemRequirementKind::threads: options.push_back("-pthread"); break;
       case SystemRequirementKind::math: options.push_back("-lm"); break;
+      case SystemRequirementKind::windows_sockets:
+      case SystemRequirementKind::windows_crypto:
+      case SystemRequirementKind::windows_advapi: break; // Rejected before Linux planning. Other backends own their mappings.
       }
     }
 
@@ -853,7 +856,7 @@ namespace vix::engine::native
   }
 
   static NativeBuildPlan
-  plan_native_project_impl(const NativeProject &project, const fs::path &projectRoot,
+  plan_native_project_impl(const NativeProject &declaredProject, const fs::path &projectRoot,
                       const fs::path &buildRoot, std::string compiler,
                       std::string compilerIdentity, std::string_view profile,
                       vix::engine::SanitizerMode diagnostics,
@@ -882,6 +885,20 @@ namespace vix::engine::native
     { plan.issues.push_back("registered compiler checks cannot override their emission or tool arguments"); return plan; }
     if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
+    std::optional<NativeProject> selectedProject;
+    if (std::any_of(declaredProject.targets.begin(), declaredProject.targets.end(), [](const auto &target) { return !target.platformRequirements.empty(); }))
+    {
+      selectedProject = declaredProject;
+      const auto platform = native_host_source_platform(); // Current host-only backend; cross backends supply target facts.
+      for (auto &target : selectedProject->targets)
+        if (!target.platformRequirements.empty())
+        {
+          auto selected = select_native_requirements(target, platform, selectedProject->format);
+          if (!selected.valid()) { plan.issues = std::move(selected.issues); return plan; }
+          target = std::move(*selected.target);
+        }
+    }
+    const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool produceFinal = native_emission_requires_final_artifact(controls);
     const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
@@ -985,6 +1002,10 @@ namespace vix::engine::native
             if (category != NativeArtifactKind::artifact || target.kind == TargetKind::interface_library)
             { plan.issues.push_back("selected target does not produce the requested artifact category: " + name + ": " + std::string{to_string(category)}); return plan; }
       }
+    for (const auto &name : selected)
+      for (const auto &requirement : targets.at(name)->systemRequirements)
+        if (requirement.kind != SystemRequirementKind::threads && requirement.kind != SystemRequirementKind::math)
+        { plan.issues.push_back("system requirement is unsupported by this Linux native backend: " + name + ".system: " + std::string{to_string(requirement.kind)}); return plan; }
     std::map<std::string, std::vector<std::string>> conditionalSources;
     std::optional<NativeSourcePlatform> sourcePlatform;
     for (const auto &name : selected)
@@ -2393,6 +2414,10 @@ namespace vix::engine::native
       for (auto &group : target.includes)
         for (auto &include : group.paths)
           include = (entry.sourceRoot / include).lexically_normal().string();
+      for (auto &requirements : target.platformRequirements)
+        for (auto &group : requirements.includes)
+          for (auto &include : group.paths)
+            include = (entry.sourceRoot / include).lexically_normal().string();
       for (auto &header : target.configuredHeaders)
         header.input = (entry.sourceRoot / header.input).lexically_normal().string();
       for (auto &source : target.configuredSources)

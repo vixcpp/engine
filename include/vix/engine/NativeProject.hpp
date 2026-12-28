@@ -50,7 +50,7 @@ namespace vix::engine::native
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
   enum class NativeTestKind { run, compile_fail, compile_pass };
-  enum class SystemRequirementKind { threads, math };
+  enum class SystemRequirementKind { threads, math, windows_sockets, windows_crypto, windows_advapi };
   enum class NativeWarningMode { default_, strict, omit };
   [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept
   {
@@ -58,6 +58,9 @@ namespace vix::engine::native
     {
     case SystemRequirementKind::threads: return "threads";
     case SystemRequirementKind::math: return "math";
+    case SystemRequirementKind::windows_sockets: return "ws2_32";
+    case SystemRequirementKind::windows_crypto: return "crypt32";
+    case SystemRequirementKind::windows_advapi: return "advapi32";
     }
     return "unknown";
   }
@@ -266,6 +269,18 @@ namespace vix::engine::native
     [[nodiscard]] bool empty() const noexcept { return !debug && !release; }
   };
 
+  // Target-wide usage requirements selected by explicit platform facts.
+  // These are not per-source compiler options or executable configuration code.
+  struct NativePlatformRequirements
+  {
+    std::vector<NativeOperatingSystem> operatingSystems;
+    std::vector<NativeArchitecture> architectures;
+    std::vector<IncludeRequirement> includes;
+    std::vector<CompileDefinitions> definitions;
+    std::vector<SystemRequirement> systemRequirements;
+    std::vector<NativeCompileRequirement> compileRequirements;
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -312,6 +327,7 @@ namespace vix::engine::native
     bool hostTool{false};
     NativeBuildRole artifactRole{NativeBuildRole::target}; // Imported binary role, never inferred from a filename.
     NativeProfileBoolean interproceduralOptimizationProfiles{};
+    std::vector<NativePlatformRequirements> platformRequirements{};
   };
 
   [[nodiscard]] inline std::optional<bool> native_interprocedural_optimization(

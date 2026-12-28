@@ -128,6 +128,35 @@ namespace vix::engine::native
       return result;
     }
 
+    std::vector<SystemRequirement> system_requirements(const Table &table, const std::string &path)
+    {
+      std::vector<SystemRequirement> result;
+      if (const auto *systemNode = table.get("system"))
+      {
+        const auto &system = as_table(*systemNode, path + ".system");
+        strict_keys(system, {"private", "public", "interface"}, path + ".system");
+        for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
+            std::pair{"public"sv, UsageVisibility::public_}, std::pair{"interface"sv, UsageVisibility::interface_}})
+          if (const auto *values = system.get(key))
+          {
+            const auto &requirements = as_array(*values, path + ".system." + std::string{key});
+            for (std::size_t index = 0; index < requirements.size(); ++index)
+            {
+              const auto field = path + ".system." + std::string{key} + "[" + std::to_string(index) + "]";
+              const auto &value = requirements[index];
+              const auto name = string_value(value, field);
+              const auto kind = name == "threads" ? SystemRequirementKind::threads : name == "math" ? SystemRequirementKind::math :
+                  name == "ws2_32" ? SystemRequirementKind::windows_sockets : name == "crypt32" ? SystemRequirementKind::windows_crypto :
+                  name == "advapi32" ? SystemRequirementKind::windows_advapi : static_cast<SystemRequirementKind>(-1);
+              if (to_string(kind) == "unknown")
+                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads, math, ws2_32, crypt32 or advapi32", &value);
+              result.push_back({visibility, kind});
+            }
+          }
+      }
+      return result;
+    }
+
     void parse_platform_condition(const Node &condition, const std::string &field,
         std::vector<NativeOperatingSystem> &systems, std::vector<NativeArchitecture> &architectures)
     {
@@ -240,7 +269,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       target.requiresFeatures = feature_names(table, "requires-features", path);
@@ -331,6 +360,22 @@ namespace vix::engine::native
                 source.values.emplace_back(std::string{key.str()}, string_value(value, field + ".values." + std::string{key.str()}));
             return source;
           });
+      if (const auto *groups = table.get("platform-requirements"))
+        if (as_array(*groups, path + ".platform-requirements").size() > 256)
+          fail(ParseErrorCode::invalid_value, path + ".platform-requirements", "a target supports at most 256 platform requirement groups", groups);
+      target.platformRequirements = table_array<NativePlatformRequirements>(table, "platform-requirements", path, false,
+          [&](const Table &group, const std::string &field) {
+            strict_keys(group, {"when", "includes", "definitions", "system", "compile"}, field);
+            NativePlatformRequirements requirements;
+            parse_platform_condition(required(group, "when", field), field, requirements.operatingSystems, requirements.architectures);
+            requirements.includes = include_requirements(group, field);
+            requirements.definitions = definitions(group, field);
+            requirements.systemRequirements = system_requirements(group, field);
+            requirements.compileRequirements = compile_requirements(group, field);
+            if (requirements.includes.empty() && requirements.definitions.empty() && requirements.systemRequirements.empty() && requirements.compileRequirements.empty())
+              fail(ParseErrorCode::invalid_value, field, "a platform requirement group must declare usage requirements", &group);
+            return requirements;
+          });
       target.artifact = optional_string(table, "artifact", path);
       if (const auto standard = optional_string(table, "c-standard", path))
         target.cStandard = c_standard_value(*standard, path + ".c-standard", table.get("c-standard"));
@@ -371,27 +416,7 @@ namespace vix::engine::native
       target.uses = internal_uses(table, path);
       target.definitions = definitions(table, path);
       target.compileRequirements = compile_requirements(table, path);
-      if (const auto *systemNode = table.get("system"))
-      {
-        const auto &system = as_table(*systemNode, path + ".system");
-        strict_keys(system, {"private", "public", "interface"}, path + ".system");
-        for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
-            std::pair{"public"sv, UsageVisibility::public_}, std::pair{"interface"sv, UsageVisibility::interface_}})
-          if (const auto *values = system.get(key))
-          {
-            const auto &requirements = as_array(*values, path + ".system." + std::string{key});
-            for (std::size_t index = 0; index < requirements.size(); ++index)
-            {
-              const auto field = path + ".system." + std::string{key} + "[" + std::to_string(index) + "]";
-              const auto &value = requirements[index];
-              const auto name = string_value(value, field);
-              if (name != "threads" && name != "math")
-                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads or math", &value);
-              target.systemRequirements.push_back({visibility,
-                  name == "threads" ? SystemRequirementKind::threads : SystemRequirementKind::math});
-            }
-          }
-      }
+      target.systemRequirements = system_requirements(table, path);
       target.localUses = table_array<LocalTargetUse>(table, "local-uses", path, false,
           [](const Table &use, const std::string &usePath)
           {

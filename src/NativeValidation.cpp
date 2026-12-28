@@ -58,6 +58,71 @@ namespace vix::engine::native
       return "unknown";
     }
 
+    template<class Requirements>
+    void validate_usage(ProjectValidationResult &result, std::int64_t format,
+        TargetKind kind, bool imported, const std::string &subject, const Requirements &usage)
+    {
+      for (const auto &requirement : usage.systemRequirements)
+      {
+        if (format != 2 || to_string(requirement.kind) == "unknown")
+          add(result, ProjectValidationCode::invalid_system_requirement, subject + ".system",
+              "system requirements need format 2 and a supported system capability");
+        if (!valid_visibility(requirement.visibility) || !visibility_allowed(kind, requirement.visibility))
+          add(result, ProjectValidationCode::invalid_visibility, subject + ".system",
+              "system requirement visibility is invalid for this target kind");
+      }
+      std::array<NativeCompileOptions, 3> compileScopes;
+      for (const auto &requirement : usage.compileRequirements)
+      {
+        const auto &options = requirement.options;
+        const auto field = subject + ".compile";
+        if (format != 2 || !valid_visibility(requirement.visibility) ||
+            !visibility_allowed(kind, requirement.visibility))
+          add(result, ProjectValidationCode::invalid_compile_requirement, field,
+              "compile requirements need format 2 and a visibility permitted by the target kind");
+        if (imported && requirement.visibility == UsageVisibility::private_)
+          add(result, ProjectValidationCode::invalid_compile_requirement, field,
+              "imported targets have no private compilation");
+        if (options.warnings && *options.warnings != NativeWarningMode::default_ &&
+            *options.warnings != NativeWarningMode::strict && *options.warnings != NativeWarningMode::omit)
+          add(result, ProjectValidationCode::invalid_compile_requirement, field,
+              "warning policy must be default, strict or omit");
+        if (valid_visibility(requirement.visibility))
+          if (const auto conflict = detail::merge_compile_options(options,
+              compileScopes[static_cast<std::size_t>(requirement.visibility)], true))
+            add(result, ProjectValidationCode::invalid_compile_requirement, field,
+                "contradictory declarations in one compile scope: " + std::string{*conflict});
+      }
+      for (const auto &group : usage.includes)
+      {
+        if (imported && group.visibility == UsageVisibility::private_)
+          add(result, ProjectValidationCode::invalid_imported_target, subject + ".includes",
+              "imported targets have no private compilation; expose headers as public/interface requirements");
+        if (!valid_visibility(group.visibility)) add(result, ProjectValidationCode::invalid_visibility, subject, "unknown include visibility");
+        if (!visibility_allowed(kind, group.visibility))
+          add(result, ProjectValidationCode::invalid_visibility, subject, "include visibility '" + visibility_name(group.visibility) + "' is invalid for this target kind");
+      }
+      for (const auto &group : usage.definitions)
+      {
+        if (imported && group.visibility == UsageVisibility::private_)
+          add(result, ProjectValidationCode::invalid_imported_target, subject + ".definitions",
+              "imported targets have no private compilation; expose definitions as public/interface requirements");
+        if (!valid_visibility(group.visibility)) add(result, ProjectValidationCode::invalid_visibility, subject, "unknown definition visibility");
+        if (!visibility_allowed(kind, group.visibility))
+          add(result, ProjectValidationCode::invalid_visibility, subject, "definition visibility '" + visibility_name(group.visibility) + "' is invalid for this target kind");
+        for (const auto &definition : group.values)
+        {
+          const auto equal = definition.find('=');
+          const std::string_view macro(definition.data(), equal == std::string::npos ? definition.size() : equal);
+          const bool identifier = !macro.empty() &&
+            ((macro.front() >= 'A' && macro.front() <= 'Z') || (macro.front() >= 'a' && macro.front() <= 'z') || macro.front() == '_') &&
+            std::all_of(macro.begin() + 1, macro.end(), [](char c) { return alnum(c) || c == '_'; });
+          if (!identifier || definition.starts_with("-D") || definition.starts_with("/D"))
+            add(result, ProjectValidationCode::invalid_compile_definition, subject, "compile definition must be a logical NAME or NAME=value, not a compiler option");
+        }
+      }
+    }
+
     void visit_target(const std::string &name,
                       const std::unordered_map<std::string, const NativeTarget *> &targets,
                       std::unordered_map<std::string, int> &state,
@@ -140,6 +205,13 @@ namespace vix::engine::native
           for (const auto &path : includes.paths)
             if (normalize_project_relative_path(path).empty())
               add(result, ProjectValidationCode::invalid_path, target.name, "include path must be project-relative and remain inside project root: " + path);
+        if (target.platformRequirements.size() <= 256)
+          for (const auto &requirements : target.platformRequirements)
+            for (const auto &includes : requirements.includes)
+              for (const auto &path : includes.paths)
+                if (normalize_project_relative_path(path).empty())
+                  add(result, ProjectValidationCode::invalid_path, target.name + ".platform-requirements.includes",
+                      "conditional include path must be project-relative and remain inside project root: " + path);
       }
     }
   }
@@ -244,6 +316,28 @@ namespace vix::engine::native
     return result;
   }
 
+  ProjectValidationResult validate_native_usage_requirements(const NativeTarget &target, std::int64_t format)
+  {
+    ProjectValidationResult result;
+    validate_usage(result, format, target.kind, target.artifact.has_value(), target.name, target);
+    if ((!target.platformRequirements.empty() && format != 2) || target.platformRequirements.size() > 256)
+      add(result, ProjectValidationCode::invalid_source_condition, target.name + ".platform-requirements",
+          "platform requirements need format 2 and at most 256 groups per target");
+    if (target.platformRequirements.size() <= 256)
+      for (std::size_t index = 0; index < target.platformRequirements.size(); ++index)
+      {
+        const auto &requirements = target.platformRequirements[index];
+        const auto field = target.name + ".platform-requirements[" + std::to_string(index) + "]";
+        if (!detail::valid_source_group_condition({{}, requirements.operatingSystems, requirements.architectures}))
+          add(result, ProjectValidationCode::invalid_source_condition, field + ".when",
+              "platform requirements need known, unique OS/architecture values and at least one condition");
+        if (requirements.includes.empty() && requirements.definitions.empty() && requirements.systemRequirements.empty() && requirements.compileRequirements.empty())
+          add(result, ProjectValidationCode::invalid_compile_requirement, field, "a platform requirement group must declare usage requirements");
+        validate_usage(result, format, target.kind, target.artifact.has_value(), field, requirements);
+      }
+    return result;
+  }
+
   ProjectValidationResult validate_native_project(const NativeProject &project)
   {
     auto result = validate_native_feature_declarations(project);
@@ -291,14 +385,6 @@ namespace vix::engine::native
         if (target.kind == TargetKind::shared_library)
           add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
               "imported shared libraries require a qualified runtime-closure policy");
-        for (const auto &group : target.includes)
-          if (group.visibility == UsageVisibility::private_)
-            add(result, ProjectValidationCode::invalid_imported_target, target.name + ".includes",
-                "imported targets have no private compilation; expose headers as public/interface requirements");
-        for (const auto &group : target.definitions)
-          if (group.visibility == UsageVisibility::private_)
-            add(result, ProjectValidationCode::invalid_imported_target, target.name + ".definitions",
-                "imported targets have no private compilation; expose definitions as public/interface requirements");
       }
       if (target.kind == TargetKind::interface_library && (!target.sources.empty() || !target.sourceGroups.empty()))
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "interface targets cannot declare compiled sources");
@@ -314,15 +400,8 @@ namespace vix::engine::native
             add(result, ProjectValidationCode::invalid_source_condition, target.name + ".source-groups.when", "source groups require known, unique OS/architecture values and at least one condition");
         }
       }
-      for (const auto &requirement : target.systemRequirements)
-      {
-        if (project.format != 2 || to_string(requirement.kind) == "unknown")
-          add(result, ProjectValidationCode::invalid_system_requirement, target.name + ".system",
-              "system requirements need format 2 and a supported capability (threads or math)");
-        if (!valid_visibility(requirement.visibility) || !visibility_allowed(target.kind, requirement.visibility))
-          add(result, ProjectValidationCode::invalid_visibility, target.name + ".system",
-              "system requirement visibility is invalid for this target kind");
-      }
+      auto requirements = validate_native_usage_requirements(target, project.format);
+      result.issues.insert(result.issues.end(), std::make_move_iterator(requirements.issues.begin()), std::make_move_iterator(requirements.issues.end()));
       if ((target.interproceduralOptimization || !target.interproceduralOptimizationProfiles.empty()) &&
           (project.format != 2 || target.kind == TargetKind::interface_library || target.artifact))
         add(result, ProjectValidationCode::invalid_compile_requirement, target.name + ".interprocedural-optimization",
@@ -361,50 +440,6 @@ namespace vix::engine::native
           add(result, ProjectValidationCode::invalid_configured_source, field, "configured sources require format 2 and a locally compiled target");
         if (const auto issue = detail::configured_source_issue(source))
           add(result, ProjectValidationCode::invalid_configured_source, field, *issue);
-      }
-      std::array<NativeCompileOptions, 3> compileScopes;
-      for (const auto &requirement : target.compileRequirements)
-      {
-        const auto &options = requirement.options;
-        const auto field = target.name + ".compile";
-        if (project.format != 2 || !valid_visibility(requirement.visibility) ||
-            !visibility_allowed(target.kind, requirement.visibility))
-          add(result, ProjectValidationCode::invalid_compile_requirement, field,
-              "compile requirements need format 2 and a visibility permitted by the target kind");
-        if (target.artifact && requirement.visibility == UsageVisibility::private_)
-          add(result, ProjectValidationCode::invalid_compile_requirement, field,
-              "imported targets have no private compilation");
-        if (options.warnings && *options.warnings != NativeWarningMode::default_ &&
-            *options.warnings != NativeWarningMode::strict && *options.warnings != NativeWarningMode::omit)
-          add(result, ProjectValidationCode::invalid_compile_requirement, field,
-              "warning policy must be default, strict or omit");
-        if (valid_visibility(requirement.visibility))
-          if (const auto conflict = detail::merge_compile_options(options,
-              compileScopes[static_cast<std::size_t>(requirement.visibility)], true))
-            add(result, ProjectValidationCode::invalid_compile_requirement, field,
-                "contradictory declarations in one compile scope: " + std::string{*conflict});
-      }
-      for (const auto &group : target.includes)
-      {
-        if (!valid_visibility(group.visibility)) add(result, ProjectValidationCode::invalid_visibility, target.name, "unknown include visibility");
-        if (!visibility_allowed(target.kind, group.visibility))
-          add(result, ProjectValidationCode::invalid_visibility, target.name, "include visibility '" + visibility_name(group.visibility) + "' is invalid for this target kind");
-      }
-      for (const auto &group : target.definitions)
-      {
-        if (!valid_visibility(group.visibility)) add(result, ProjectValidationCode::invalid_visibility, target.name, "unknown definition visibility");
-        if (!visibility_allowed(target.kind, group.visibility))
-          add(result, ProjectValidationCode::invalid_visibility, target.name, "definition visibility '" + visibility_name(group.visibility) + "' is invalid for this target kind");
-        for (const auto &definition : group.values)
-        {
-          const auto equal = definition.find('=');
-          const std::string_view macro(definition.data(), equal == std::string::npos ? definition.size() : equal);
-          const bool identifier = !macro.empty() &&
-            ((macro.front() >= 'A' && macro.front() <= 'Z') || (macro.front() >= 'a' && macro.front() <= 'z') || macro.front() == '_') &&
-            std::all_of(macro.begin() + 1, macro.end(), [](char c) { return alnum(c) || c == '_'; });
-          if (!identifier || definition.starts_with("-D") || definition.starts_with("/D"))
-            add(result, ProjectValidationCode::invalid_compile_definition, target.name, "compile definition must be a logical NAME or NAME=value, not a compiler option");
-        }
       }
       for (const auto &use : target.uses)
       {
@@ -626,6 +661,10 @@ namespace vix::engine::native
       if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact", requireImports);
       for (const auto &group : target.includes)
         for (const auto &include : group.paths) check(include, false, target.name);
+      if (target.platformRequirements.size() <= 256)
+        for (const auto &requirements : target.platformRequirements)
+          for (const auto &group : requirements.includes)
+            for (const auto &include : group.paths) check(include, false, target.name + ".platform-requirements.includes");
     }
     return result;
   }

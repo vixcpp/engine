@@ -61,6 +61,10 @@ namespace vix::engine::native
   [[nodiscard]] ProjectValidationResult validate_native_workspace_members(const NativeProject &project);
 
   [[nodiscard]] ProjectValidationResult validate_native_project(const NativeProject &project);
+  // Checks the target's concrete usage declarations, including conflicts in
+  // a selected platform projection. No file access or dependency resolution.
+  [[nodiscard]] ProjectValidationResult validate_native_usage_requirements(
+      const NativeTarget &target, std::int64_t format);
   [[nodiscard]] ProjectValidationResult validate_native_project_paths(
       const NativeProject &project, const std::filesystem::path &root,
       bool requireExistingSources = true,

@@ -896,6 +896,50 @@ contract and are not supported by this backend. This validation also applies
 to consumed SDK link-option lists; library paths belong in resolved SDK inputs.
 External CMake projects retain their own option policies.
 
+## Platform Usage Requirements
+
+Format 2 can select target-wide usage declarations with the same finite `when`
+predicates as source groups. These requirements apply to the whole target,
+including unconditional and generated sources; they are not per-source flags.
+
+```toml
+[[targets]]
+name = "transport"
+kind = "static"
+sources = ["transport.cpp"]
+
+[[targets.platform-requirements]]
+when = { os = ["macos"] }
+definitions = { private = ["_DARWIN_C_SOURCE"] }
+
+[[targets.platform-requirements]]
+when = { os = ["windows"] }
+definitions = { private = ["_WIN32_WINNT=0x0600"] }
+system = { public = ["ws2_32"] }
+
+[[targets.platform-requirements]]
+when = { os = ["linux"], architecture = ["x86_64", "aarch64"] }
+includes = { public = ["platform include"] }
+compile = { private = { pic = true } }
+```
+
+Each of at most 256 groups declares `includes`, `definitions`, `system` or
+`compile`, using their existing visibility, path and type contracts. Matching
+groups append in declaration order. Conflicting compile requirements fail;
+conditions do not introduce an override precedence. Unknown fields, invalid
+values and unsafe include paths fail even in inactive branches. An unselected
+platform include directory may be absent. All declared paths stay within their
+own source root, including workspace members. The selected public/interface
+requirements propagate normally and participate in the existing command/cache
+identities. Original declarations remain unchanged.
+
+`select_native_requirements` in `NativeSourceSelection.hpp` provides an owned,
+pure projection against explicit `NativeSourcePlatform` facts. Unknown required
+facts fail rather than using the host. Engine's current executable Linux backend
+selects its known host facts; cross-target execution and other native backends
+remain toolchain work. The native-to-CMake compatibility bridge rejects these
+groups because it cannot preserve their full contract.
+
 ## System Requirements
 
 Format 2 targets can declare toolchain-owned capabilities with the same
@@ -909,10 +953,13 @@ sources = ["worker.cpp"]
 system = { private = ["threads"] }
 ```
 
-The supported capabilities are `threads` and `math`. They are neither package
-names nor CMake target spellings. Unknown names and invalid visibility scopes are
+The declared capabilities are `threads`, `math`, `ws2_32`, `crypt32` and
+`advapi32`. The last three name Windows platform libraries; they do not select
+user-installed providers. These are neither package identities nor CMake targets. Unknown names and invalid visibility scopes are
 rejected. The native Linux GCC/Clang backend supplies `-pthread` to compilation
-and linkage for `threads`, and `-lm` only to linkage for `math`.
+and linkage for `threads`, and `-lm` only to linkage for `math`. It explicitly
+rejects selected Windows capabilities; accepting their declarations does not
+implement Windows execution. Use platform conditions to exclude other systems.
 Public and interface requirements propagate to
 consumers; private requirements affect their owner. A static library's private
 link requirements also reach its consumers because archiving cannot satisfy

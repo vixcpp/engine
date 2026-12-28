@@ -1,4 +1,5 @@
 #include <vix/engine/NativeSourceSelection.hpp>
+#include <vix/engine/NativeValidation.hpp>
 #include "NativeSourceSelectionInternal.hpp"
 #include <algorithm>
 #include <array>
@@ -82,6 +83,34 @@ namespace vix::engine::native
     for (const auto &source : result.sources)
       if (!seen.insert(source).second)
       { result.issues.push_back("native source selected more than once: " + source); break; }
+    return result;
+  }
+  NativeRequirementSelection select_native_requirements(const NativeTarget &target,
+      const NativeSourcePlatform &platform, std::int64_t format)
+  {
+    NativeRequirementSelection result;
+    if ((!target.platformRequirements.empty() && format != 2) || target.platformRequirements.size() > 256)
+    { result.issues.push_back("platform requirements need format 2 and at most 256 groups per target"); return result; }
+    for (const auto &issue : validate_native_usage_requirements(target, format).issues)
+      result.issues.push_back(issue.subject + ": " + issue.message);
+    if (!result.issues.empty()) return result;
+    result.target = target;
+    result.target->platformRequirements.clear();
+    for (const auto &requirements : target.platformRequirements)
+    {
+      const auto matched = native_source_group_matches({{}, requirements.operatingSystems, requirements.architectures}, platform);
+      if (!matched)
+      { result.issues.push_back("platform-requirements.when requires valid, known target platform facts: " + target.name); result.target.reset(); return result; }
+      if (!*matched) continue;
+      const auto append = [](auto &destination, const auto &values) { destination.insert(destination.end(), values.begin(), values.end()); };
+      append(result.target->includes, requirements.includes);
+      append(result.target->definitions, requirements.definitions);
+      append(result.target->systemRequirements, requirements.systemRequirements);
+      append(result.target->compileRequirements, requirements.compileRequirements);
+    }
+    for (const auto &issue : validate_native_usage_requirements(*result.target, format).issues)
+      result.issues.push_back(issue.subject + ": " + issue.message);
+    if (!result.issues.empty()) result.target.reset();
     return result;
   }
   namespace detail
