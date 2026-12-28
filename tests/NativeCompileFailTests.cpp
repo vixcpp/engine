@@ -2,6 +2,7 @@
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/Process.hpp>
+#include <vix/env/Env.hpp>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -50,6 +51,27 @@ expected-diagnostic="vix_compile_rejected_marker"
     require(parsed.valid() && n::validate_native_project(*parsed.value).valid(), "compile-fail declaration was rejected");
     require(!parsed.value->targets.back().defaultBuild && parsed.value->tests.front().kind == n::NativeTestKind::compile_fail,
         "compile-fail/default-build semantics were lost");
+    auto positive = fixture;
+    positive.replace(positive.find("kind=\"compile-fail\""), std::string{"kind=\"compile-fail\""}.size(), "kind=\"compile-pass\"");
+    positive.erase(positive.find("expected-diagnostic="));
+    const auto accepted = n::parse_native_manifest_text(positive);
+    require(accepted.valid() && n::validate_native_project(*accepted.value).valid(), "compile-pass declaration was rejected");
+    auto positiveProject = *accepted.value;
+    positiveProject.targets.back().kind = n::TargetKind::static_library;
+    require(n::validate_native_project(positiveProject).valid(), "no-main positive check requires an executable");
+    positiveProject.tests.front().expectedExitCode = 1;
+    require(!n::validate_native_project(positiveProject).valid(), "compile-pass accepted a nonzero compiler status");
+    positiveProject = *accepted.value; positiveProject.tests.front().runner = {"unchecked-launcher"};
+    require(!n::validate_native_project(positiveProject).valid(), "a runner bypassed owned compiler execution");
+    positiveProject = *accepted.value; positiveProject.tests.front().arguments = {"-DUNCHECKED"};
+    require(!n::validate_native_project(positiveProject).valid(), "positive program arguments became compiler arguments");
+    positiveProject = *accepted.value; positiveProject.tests.front().expectedDiagnostic = "ignored";
+    require(!n::validate_native_project(positiveProject).valid(), "compile-pass accepted a rejection predicate");
+    positiveProject = *accepted.value; positiveProject.targets.back().sources.push_back("second.cpp");
+    require(!n::validate_native_project(positiveProject).valid(), "compiler check accepted multiple translation units");
+    const auto nonzeroPositive = n::parse_native_manifest_text(positive + "expected-exit-code=1\n");
+    require(!nonzeroPositive.valid() && nonzeroPositive.issues.front().fieldPath == "tests[0].expected-exit-code",
+        "positive nonzero status lacks its field diagnostic");
     auto project = *parsed.value; project.targets.back().defaultBuild = true;
     require(!n::validate_native_project(project).valid(), "negative source participates in ordinary builds");
     project = *parsed.value; project.tests.front().expectedDiagnostic.clear();
@@ -85,6 +107,106 @@ expected-diagnostic="vix_compile_rejected_marker"
     if (!result.success())
     { std::cerr << result.diagnostic << '\n'; for (const auto &task : result.execution.taskResults) std::cerr << task.output; }
     require(result.success(), "native compile-fail operation failed");
+  }
+  void positive_contract(const fs::path &root, const std::string &self)
+  {
+    auto manifest = fixture;
+    manifest.replace(manifest.find("kind=\"compile-fail\""), std::string{"kind=\"compile-fail\""}.size(), "kind=\"compile-pass\"");
+    manifest.erase(manifest.find("expected-diagnostic="));
+    manifest.replace(manifest.find("name=\"reject\""), std::string{"name=\"reject\""}.size(), "name=\"accept\"");
+    const auto target = manifest.find("name=\"negative\"");
+    manifest.replace(manifest.find("kind=\"executable\"", target), std::string{"kind=\"executable\""}.size(), "kind=\"static\"");
+    write(root / "vix.toml", manifest);
+    write(root / "main.cpp", "int main(){return 0;}\n");
+    write(root / "include/requirements.hpp", "#if __cplusplus<=202002L || defined(__EXCEPTIONS) || defined(__GXX_RTTI)\n#error wrong native compile context\n#endif\n");
+    const std::string valid = "#include <requirements.hpp>\n#warning vix_positive_warning\nstatic_assert(41==41,\"vix_positive_rejection\");\n";
+    write(root / "negative.cpp", valid);
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    Engine engine;
+    const auto ordinary = engine.build(request); check(ordinary);
+    for (unsigned attempt = 0; attempt < 2; ++attempt)
+    {
+      const auto checked = engine.check_native_compile_test(request, "accept"); check(checked);
+      require(checked.execution.tasksRun == 1 && checked.plan.artifacts.empty() && checked.plan.publications.size() == 1 &&
+          checked.plan.cachedObjects.empty(), "positive check was cached, linked or archived");
+      const auto &task = checked.execution.taskResults.front();
+      require(task.started && task.exitCode == 0 && !task.timedOut && !task.interrupted, "positive check lacks successful compiler execution");
+      const auto &arguments = checked.plan.tasks.front().command;
+      require(std::find(arguments.begin(), arguments.end(), "-c") != arguments.end() &&
+          std::find(arguments.begin(), arguments.end(), "-fsyntax-only") == arguments.end(), "positive check skipped real object compilation");
+      for (const auto &publication : checked.plan.publications)
+        require(!fs::exists(publication.temporaryPath) && !fs::exists(publication.temporaryDependencyFile) &&
+            !fs::exists(publication.finalPath) && !fs::exists(publication.finalDependencyFile),
+            "compiler-check object or dependency output was admitted to the build");
+      require(std::any_of(checked.execution.diagnostics.begin(), checked.execution.diagnostics.end(), [](const auto &diagnostic) {
+        return diagnostic.severity == vix::diagnostics::Severity::warning && diagnostic.title.find("vix_positive_warning") != std::string::npos;
+      }), "positive compilation lost its warning or treated it as an error");
+    }
+    const auto timestamp = fs::last_write_time(root / "negative.cpp");
+    auto invalid = valid; invalid.replace(invalid.find("41==41"), 6, "42==41");
+    write(root / "negative.cpp", invalid); fs::last_write_time(root / "negative.cpp", timestamp);
+    const auto rejected = engine.check_native_compile_test(request, "accept");
+    require(!rejected.success() && rejected.execution.taskResults.size() == 1 && rejected.execution.taskResults.front().started && rejected.execution.taskResults.front().exitCode != 0 &&
+        std::any_of(rejected.execution.diagnostics.begin(), rejected.execution.diagnostics.end(), [](const auto &diagnostic) {
+          return diagnostic.severity == vix::diagnostics::Severity::error && diagnostic.title.find("vix_positive_rejection") != std::string::npos;
+        }), "positive check accepted changed same-size, restored-time source");
+    write(root / "negative.cpp", valid); fs::last_write_time(root / "negative.cpp", timestamp);
+    check(engine.check_native_compile_test(request, "accept"));
+    const auto warm = engine.build(request); check(warm); require(warm.plan.tasks.empty(), "positive checks dirtied an ordinary build");
+    const auto registration = n::parse_native_manifest_text(manifest);
+    require(registration.valid(), "positive compiler-check fixture is invalid");
+    const auto hookPlan = n::plan_native_project(*registration.value, root, warm.plan.buildRoot,
+        warm.plan.compiler, warm.plan.compilerIdentity, request.profile, SanitizerMode::None,
+        "negative", {}, {}, {}, nullptr, nullptr, &registration.value->tests.front());
+    require(hookPlan.valid() && hookPlan.publications.size() == 1 &&
+        fs::is_directory(hookPlan.publications.front().temporaryPath.parent_path()),
+        "compiler-check planning did not create isolated output staging");
+    bool invoked = false; Options options;
+    options.taskExecutor = [&](const auto &) { invoked = true; return BuildTaskResult{}; };
+    const auto forged = engine.execute_native_plan(hookPlan, options);
+    require(!forged.execution.success() && !invoked, "compiler check accepted a frontend executor as compiler provenance");
+    require(!fs::exists(hookPlan.publications.front().temporaryPath.parent_path()),
+        "rejected frontend execution retained compiler-check staging");
+    request.compiler = self;
+    write(root / "vix.toml", manifest + "environment={VIX_FAKE_COMPILE_PASS=\"1\"}\n");
+    const auto noObject = engine.check_native_compile_test(request, "accept");
+    require(!noObject.success() && noObject.execution.taskResults.front().exitCode == 0 &&
+        noObject.diagnostic.find("publishable artifact") != std::string::npos,
+        "zero compiler status without an actual object passed the compiler check");
+    write(root / "vix.toml", manifest + "environment={VIX_MUTATE_POSITIVE_SOURCE=\"1\"}\n");
+    const auto mutated = engine.check_native_compile_test(request, "accept");
+    require(!mutated.success() && mutated.execution.taskResults.front().exitCode == 0 &&
+        mutated.diagnostic.find("changed") != std::string::npos, "source mutation during positive compilation was accepted");
+    for (const auto &publication : mutated.plan.publications)
+      require(!fs::exists(publication.temporaryPath) && !fs::exists(publication.finalPath), "failed positive check retained object output");
+    write(root / "negative.cpp", valid); write(root / "vix.toml", manifest);
+    request.compiler = VIX_ENGINE_TEST_COMPILER;
+    request.profile = "debug"; check(engine.check_native_compile_test(request, "accept"));
+    request.target = "negative";
+    const auto explicitBuild = engine.build(request); check(explicitBuild);
+    require(explicitBuild.plan.artifacts.size() == 1, "ordinary explicit static target did not build");
+    const auto archive = explicitBuild.plan.artifacts.front().path;
+    const auto archiveTime = fs::last_write_time(archive);
+    const auto archiveSize = fs::file_size(archive);
+    request.target.reset();
+    const auto checkedExisting = engine.check_native_compile_test(request, "accept"); check(checkedExisting);
+    require(fs::file_size(archive) == archiveSize && fs::last_write_time(archive) == archiveTime,
+        "compiler check replaced an existing ordinary archive");
+    require(checkedExisting.plan.publications.size() == 1 &&
+        fs::is_regular_file(checkedExisting.plan.publications.front().finalPath) &&
+        fs::is_regular_file(checkedExisting.plan.publications.front().finalDependencyFile),
+        "compiler check discarded ordinary object or dependency outputs");
+    request.target = "negative";
+    const auto explicitWarm = engine.build(request); check(explicitWarm);
+    require(explicitWarm.plan.tasks.empty(), "compiler check invalidated ordinary cache or archive evidence");
+    request.target.reset();
+    write(root / "member/vix.toml", manifest);
+    write(root / "member/main.cpp", "int main(){return 0;}\n");
+    write(root / "member/negative.cpp", valid);
+    write(root / "member/include/requirements.hpp", "#if __cplusplus<=202002L\n#error missing member requirement\n#endif\n");
+    write(root / "vix.toml", "format=2\n[project]\nname=\"positive-workspace\"\n[[workspace.members]]\nname=\"member\"\npath=\"member\"\n");
+    const auto member = engine.check_native_compile_test(request, "member::accept"); check(member);
+    require(member.execution.tasksRun == 1 && member.plan.artifacts.empty(), "positive member check lost its independent context");
   }
   void execute_contract(const fs::path &root, const std::string &self)
   {
@@ -174,9 +296,16 @@ int main(int argc, char **argv)
     const std::vector<std::string> arguments(argv + 1, argv + argc);
     if (std::find(arguments.begin(), arguments.end(), "-fsyntax-only") != arguments.end())
     { std::cerr << "error: vix_compile_rejected_marker from compiler startup\n"; return 2; }
+    const bool compiling = std::find(arguments.begin(), arguments.end(), "-c") != arguments.end();
+    if (compiling && vix::env::has("VIX_FAKE_COMPILE_PASS")) return 0;
     process::Command command; command.argv = {VIX_ENGINE_TEST_COMPILER};
     command.argv.insert(command.argv.end(), arguments.begin(), arguments.end());
     const auto result = process::execute(command);
+    if (compiling && result.exitCode == 0 && vix::env::has("VIX_MUTATE_POSITIVE_SOURCE"))
+    {
+      const auto source = std::find(arguments.begin(), arguments.end(), "-c");
+      if (source + 1 != arguments.end()) { std::ofstream output(*(source + 1), std::ios::app); output << "\n// changed during compilation\n"; }
+    }
     std::cout << result.output; return result.exitCode;
   }
 #else
@@ -184,6 +313,7 @@ int main(int argc, char **argv)
 #endif
   model_contract();
 #ifdef VIX_ENGINE_TEST_COMPILER
-  TempRoot root; execute_contract(root.path, fs::absolute(argv[0]).string());
+  TempRoot root; execute_contract(root.path / "negative", fs::absolute(argv[0]).string());
+  positive_contract(root.path / "positive", fs::absolute(argv[0]).string());
 #endif
 }

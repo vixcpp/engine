@@ -439,8 +439,8 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test invocation properties require format 2");
       if (test.expectedExitCode < 0 || test.expectedExitCode > 255)
         add(result, ProjectValidationCode::invalid_test, test.name + ".expected-exit-code", "expected exit code must be between 0 and 255");
-      if (test.kind != NativeTestKind::run && test.kind != NativeTestKind::compile_fail)
-        add(result, ProjectValidationCode::invalid_test, test.name + ".kind", "test kind must be run or compile-fail");
+      if (test.kind != NativeTestKind::run && test.kind != NativeTestKind::compile_fail && test.kind != NativeTestKind::compile_pass)
+        add(result, ProjectValidationCode::invalid_test, test.name + ".kind", "test kind must be run, compile-fail or compile-pass");
       if (!test.runner.empty() && (test.kind != NativeTestKind::run || test.runner.front().empty()))
         add(result, ProjectValidationCode::invalid_test, test.name + ".runner", "test runners require a run registration and a nonempty executable name");
       if (test.runner.size() > 256)
@@ -456,13 +456,15 @@ namespace vix::engine::native
         }
         runnerBytes += argument.size();
       }
+      if (test.kind != NativeTestKind::run && !test.arguments.empty())
+        add(result, ProjectValidationCode::invalid_test, test.name + ".arguments", "compiler checks use target compilation requirements, not program arguments");
+      if (test.kind == NativeTestKind::compile_pass && test.expectedExitCode != 0)
+        add(result, ProjectValidationCode::invalid_test, test.name + ".expected-exit-code", "compile-pass requires compiler exit code zero");
       if (test.kind == NativeTestKind::compile_fail)
       {
         if (test.expectedDiagnostic.empty() || test.expectedDiagnostic.size() > 1024 ||
             test.expectedDiagnostic.find('\0') != std::string::npos || test.expectedDiagnostic.find_first_of("\r\n") != std::string::npos)
           add(result, ProjectValidationCode::invalid_test, test.name + ".expected-diagnostic", "compile-fail requires a single-line source diagnostic substring of 1 to 1024 bytes");
-        if (!test.arguments.empty())
-          add(result, ProjectValidationCode::invalid_test, test.name + ".arguments", "compile-fail uses target compilation requirements, not program arguments");
       }
       else if (!test.expectedDiagnostic.empty())
         add(result, ProjectValidationCode::invalid_test, test.name + ".expected-diagnostic", "expected-diagnostic is available only for compile-fail tests");
@@ -488,12 +490,13 @@ namespace vix::engine::native
       }
       const auto found = targets.find(test.target);
       if (test.name.empty() || test.target.empty() || found == targets.end())
-        add(result, ProjectValidationCode::invalid_test, test.name, "test requires a name and a declared executable target");
-      else if (found->second->kind != TargetKind::executable)
+        add(result, ProjectValidationCode::invalid_test, test.name, "test requires a name and a declared target");
+      else if (test.kind != NativeTestKind::compile_pass && found->second->kind != TargetKind::executable)
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration target must be executable");
-      else if (test.kind == NativeTestKind::compile_fail &&
-          (found->second->defaultBuild || !detail::compile_test_has_single_platform_source(*found->second) || found->second->artifact))
-        add(result, ProjectValidationCode::invalid_test, test.name, "compile-fail requires one source on an executable target with default-build=false");
+      else if (test.kind != NativeTestKind::run &&
+          (found->second->defaultBuild || !detail::compile_test_has_single_platform_source(*found->second) ||
+              found->second->artifact || found->second->kind == TargetKind::interface_library))
+        add(result, ProjectValidationCode::invalid_test, test.name, "compiler checks require one source on a compiled target with default-build=false");
     }
     validate_project_paths(project, result);
     return result;

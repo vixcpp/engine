@@ -48,7 +48,7 @@ namespace vix::engine::native
   }
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
-  enum class NativeTestKind { run, compile_fail };
+  enum class NativeTestKind { run, compile_fail, compile_pass };
   enum class SystemRequirementKind { threads, math };
   enum class NativeWarningMode { default_, strict, omit };
   [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept

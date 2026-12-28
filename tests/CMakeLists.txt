@@ -52,7 +52,7 @@ add_test(NAME vix_engine_native_configured_header_tests COMMAND vix_engine_nativ
 set_tests_properties(vix_engine_native_configured_header_tests PROPERTIES TIMEOUT 120)
 
 add_executable(vix_engine_native_compile_fail_tests NativeCompileFailTests.cpp)
-target_link_libraries(vix_engine_native_compile_fail_tests PRIVATE vix::engine)
+target_link_libraries(vix_engine_native_compile_fail_tests PRIVATE vix::engine vix::env)
 add_test(NAME vix_engine_native_compile_fail_tests COMMAND vix_engine_native_compile_fail_tests)
 set_tests_properties(vix_engine_native_compile_fail_tests PROPERTIES TIMEOUT 120)
 

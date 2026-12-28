@@ -491,7 +491,7 @@ one active source. Interface and imported targets cannot declare source groups.
 Language selection, standards, object keys, dependency tracking, library
 production, and successful-link evidence use the effective source list. Inactive
 C++ sources do not force a C++ compiler for a C-only closure. Members preserve
-their own source roots and language defaults. Compile-fail targets must select
+their own source roots and language defaults. Compiler-check targets must select
 at most one translation unit on every described platform, and exactly one on
 the platform actually checked.
 
@@ -511,7 +511,7 @@ on those platforms still requires their toolchain qualification. These source
 groups currently support OS and architecture predicates, without profile,
 compiler, feature, ABI, or expression evaluation.
 
-## Negative Compilation Tests
+## Compilation Tests
 
 Format 2 can register syntax-only compiler checks. Declare exactly one source
 on a nondefault executable target, so an intentionally rejected source does
@@ -555,10 +555,39 @@ and diagnostics remain available in the structured result, including the
 expected compiler error on success. A source changed after planning invalidates
 the plan. Successful ordinary dependencies still use normal publication rules.
 
+Use `kind = "compile-pass"` for positive checks, including header usability and
+no-exceptions configurations. Select one source on a nondefault compiled target
+(`executable`, `static`, or `shared`). A main function is unnecessary: the check
+compiles an actual temporary object without linking or archiving the target.
+For example:
+
+```toml
+[[targets]]
+name = "check-headers"
+kind = "static"
+default-build = false
+sources = ["tests/check-headers.cpp"]
+compile = { private = { exceptions = false, rtti = false } }
+
+[[tests]]
+name = "check-headers"
+kind = "compile-pass"
+target = "check-headers"
+```
+
+Positive checks require compiler exit zero; nonzero `expected-exit-code`,
+`expected-diagnostic`, program arguments and runners are invalid. Warnings
+remain available and follow the target's compilation policy. A successful exit
+alone is insufficient: Engine validates the produced object, dependency file,
+source observations and configuration before discarding the temporary outputs.
+Checked objects are never published or admitted to the object cache, and every
+invocation executes its compiler. Existing ordinary artifacts are preserved.
+Dependencies continue to use ordinary build and publication rules.
+
 The CLI runs compiler checks during test preparation, then executes runnable
 tests with their existing parallel policy. A failed check counts as a test
 failure; `--fail-fast` stops preparation before runnable tests. Successful checks
-show their expected rejection without printing compiler errors by default;
+show their expected acceptance or rejection without printing compiler errors by default;
 verbose output retains the original evidence. The CMake compatibility bridge
 does not implement format-2 compiler checks. `default-build=false` also permits
 ordinary targets to be built only when selected explicitly or as dependencies.

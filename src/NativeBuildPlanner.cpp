@@ -770,10 +770,13 @@ namespace vix::engine::native
     {
       const auto found = targets.find(compileTest->target);
       if (!requestedTarget || *requestedTarget != compileTest->target || found == targets.end() ||
-          compileTest->kind != NativeTestKind::compile_fail || compileTest->expectedDiagnostic.empty() ||
-          compileTest->expectedDiagnostic.size() > 1024 || !compileTest->arguments.empty() ||
-          found->second->kind != TargetKind::executable || found->second->defaultBuild || sourcesOf(*found->second).size() != 1)
-      { plan.issues.push_back("compile-fail requires an explicitly selected, nondefault executable with one source and an expected diagnostic"); return plan; }
+          (compileTest->kind != NativeTestKind::compile_fail && compileTest->kind != NativeTestKind::compile_pass) ||
+          (compileTest->kind == NativeTestKind::compile_fail && (compileTest->expectedDiagnostic.empty() ||
+              compileTest->expectedDiagnostic.size() > 1024 || found->second->kind != TargetKind::executable)) ||
+          (compileTest->kind == NativeTestKind::compile_pass && (!compileTest->expectedDiagnostic.empty() || compileTest->expectedExitCode != 0)) ||
+          !compileTest->arguments.empty() || !compileTest->runner.empty() || found->second->artifact ||
+          found->second->kind == TargetKind::interface_library || found->second->defaultBuild || sourcesOf(*found->second).size() != 1)
+      { plan.issues.push_back("compiler checks require an explicitly selected, nondefault compiled target with one source and a valid acceptance policy"); return plan; }
     }
     // Every selected target must retain a distinct artifact destination, even
     // when another target is already cached. Names are not output identities:
@@ -1202,7 +1205,7 @@ namespace vix::engine::native
             .policy = isC ? cPolicy : cxxPolicy, .options = compile, .threads = threads,
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
-            .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe});
+            .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail});
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
         const std::string includeIdentity =
@@ -1212,8 +1215,11 @@ namespace vix::engine::native
         if (compileProbe)
         {
           const auto identity = vix::engine::sha256_file(source);
-          if (!identity) { plan.issues.push_back("cannot observe compile-fail source"); return false; }
+          if (!identity) { plan.issues.push_back("cannot observe compiler-check source"); return false; }
           plan.configurationInputs.push_back({source, *identity});
+        }
+        if (compileProbe && compileTest->kind == NativeTestKind::compile_fail)
+        {
           vix::engine::BuildTask probe;
           probe.id = "compile-check:" + name;
           probe.kind = vix::engine::BuildTaskKind::Compile;
@@ -1224,13 +1230,13 @@ namespace vix::engine::native
           probe.expectNonzeroExit = compileTest->expectedExitCode == 0;
           probe.timeout = compileTest->timeout.value_or(std::chrono::milliseconds{});
           probe.environment = compileTest->environment;
-          plan.expectedCompilerDiagnostics.emplace(probe.id, compileTest->expectedDiagnostic);
+          plan.compilerChecks.emplace(probe.id, NativeBuildPlan::CompilerCheck{compileTest->kind, compileTest->expectedDiagnostic});
           plan.tasks.push_back(std::move(probe));
           continue;
         }
 
         vix::engine::BuildTask cacheTask;
-        cacheTask.id = "compile:" + name + ":" + std::to_string(index);
+        cacheTask.id = compileProbe ? "compile-check:" + name : "compile:" + name + ":" + std::to_string(index);
         cacheTask.kind = vix::engine::BuildTaskKind::Compile;
         cacheTask.inputs = {source.string()};
         cacheTask.outputs = {object.string()};
@@ -1256,7 +1262,7 @@ namespace vix::engine::native
               break;
             }
           }
-        const auto cached = haveDepfile ? objectCache.resolve_compile_task(
+        const auto cached = haveDepfile && !compileProbe ? objectCache.resolve_compile_task(
                                               cacheTask, source, dependencies,
                                               object, depfile, buildFingerprint,
                                               inputFingerprints)
@@ -1268,7 +1274,7 @@ namespace vix::engine::native
               source.string());
           return false;
         }
-        bool compileDirty = !cached.hit || candidateDirectoryChanged;
+        bool compileDirty = compileProbe || !cached.hit || candidateDirectoryChanged;
         if (!compileDirty)
           for (const auto &dependency : dependencies)
             if (older_than(object, dependency))
@@ -1352,6 +1358,12 @@ namespace vix::engine::native
         task.workingDirectory = plan.projectRoot;
         task.inputs = {source.string()};
         task.outputs = {temporaryObject.string()};
+        if (compileProbe)
+        {
+          task.timeout = compileTest->timeout.value_or(std::chrono::milliseconds{});
+          task.environment = compileTest->environment;
+          plan.compilerChecks.emplace(task.id, NativeBuildPlan::CompilerCheck{compileTest->kind, {}});
+        }
         plan.tasks.push_back(std::move(task));
         NativeBuildPlan::Publication publication;
         publication.taskId = taskId;
@@ -2062,6 +2074,11 @@ namespace vix::engine::native
 #endif
     for (const auto &publication : plan.publications)
     {
+      if (plan.compilerChecks.contains(publication.taskId))
+      {
+        discard_temporary_output(publication);
+        continue;
+      }
       std::error_code ec;
       const fs::path signature =
           publication.finalPath.string() + ".vix-signature";

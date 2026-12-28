@@ -103,7 +103,14 @@ namespace vix::engine::native
       UsageVisibility visibility{UsageVisibility::private_};
     };
     std::vector<ConfiguredHeaderOutput> configuredHeaders;
-    std::map<std::string, std::string> expectedCompilerDiagnostics; // task id -> source error substring
+    struct CompilerCheck
+    {
+      NativeTestKind kind{NativeTestKind::compile_fail};
+      std::string expectedDiagnostic;
+    };
+    // Compiler checks always execute; their temporary outputs are validated,
+    // then discarded rather than published or admitted to the object cache.
+    std::map<std::string, CompilerCheck> compilerChecks;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 
