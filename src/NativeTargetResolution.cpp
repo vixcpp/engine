@@ -21,7 +21,7 @@ namespace vix::engine::native
     const auto *targets = &project.targets;
     if (!resolved.empty())
     {
-      for (const auto &target : project.targets) roots.insert(target.name);
+      for (const auto &target : project.targets) if (target.defaultBuild) roots.insert(target.name);
       adapted.reserve(resolved.size());
       for (const auto &entry : resolved)
       {
@@ -32,6 +32,8 @@ namespace vix::engine::native
       }
       targets = &adapted;
     }
+    if (!resolved.empty() && !requested && defaultTargets.empty() && roots.empty())
+    { languages.issues.emplace_back("native project has no buildable targets"); return languages; }
     const auto selection = resolve_targets(*targets, requested, defaultTargets.empty() ? roots : defaultTargets);
     if (!selection.valid()) { languages.issues = selection.issues; return languages; }
     for (const auto &target : *targets)
@@ -106,7 +108,7 @@ namespace vix::engine::native
     else
       for (const auto &target : targets)
         if (target.kind != TargetKind::interface_library && !target.artifact &&
-            (defaultTargets.empty() || defaultTargets.contains(target.name)))
+            (defaultTargets.empty() ? target.defaultBuild : defaultTargets.contains(target.name)))
           roots.push_back(target.name);
     auto result = resolve_target_closure(targets, roots);
     if (result.valid() && result.selected.empty())

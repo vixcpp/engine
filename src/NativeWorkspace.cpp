@@ -194,7 +194,7 @@ namespace vix::engine::native
         const auto identity = "workspace-" + sha256_hex(name);
         if (!workspace.targetIdentities.emplace(name, identity).second)
         { fail(result, "targets.name", "duplicate workspace target identity: " + name, project.root / "vix.toml"); return result; }
-        if (target.kind != TargetKind::interface_library && !target.artifact) workspace.defaultTargets.insert(identity);
+        if (target.kind != TargetKind::interface_library && !target.artifact && target.defaultBuild) workspace.defaultTargets.insert(identity);
       }
     }
     workspace.targets.reserve(targets);

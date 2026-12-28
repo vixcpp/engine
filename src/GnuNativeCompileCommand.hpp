@@ -31,6 +31,7 @@ namespace vix::engine::native::detail
     const std::filesystem::path &object;
     const std::filesystem::path &depfile;
     std::optional<std::filesystem::path> sdkInclude;
+    bool syntaxOnly{false};
   };
 
   struct GnuNativeCompileCommand

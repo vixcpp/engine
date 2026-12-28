@@ -288,8 +288,59 @@ custom task executors retain backend-reported provenance.
 The CLI's CMake compatibility bridge uses CTest's time limit for ordinary tests and a generated
 CMake script for exact nonzero expectations. The script observes the program
 directly; environment setup occurs outside that observation so a signal cannot
-be mistaken for an expected numeric failure. This does not define compile-fail
-test registrations.
+be mistaken for an expected numeric failure.
+
+## Negative Compilation Tests
+
+Format 2 can register syntax-only compiler checks. Declare exactly one source
+on a nondefault executable target, so an intentionally rejected source does
+not enter an ordinary default build:
+
+```toml
+[[targets]]
+name = "reject-invalid-type"
+kind = "executable"
+default-build = false
+sources = ["tests/invalid-type.cpp"]
+
+[[tests]]
+name = "reject-invalid-type"
+kind = "compile-fail"
+target = "reject-invalid-type"
+expected-diagnostic = "specific compiler error message"
+timeout-ms = 5000
+```
+
+`Engine::check_native_compile_test(request, registrationName)` runs the check
+without a CLI. Workspace test names use the same member qualification as target
+names. The request must not also select a target. The target consumes the usual
+language, include, definition, SDK, and transitive compilation requirements.
+Program `arguments` are not compiler options and are rejected for these checks.
+
+A passing check requires an actually started compiler, an ordinary nonzero exit,
+complete process evidence, and a parsed source error whose message contains the
+literal `expected-diagnostic` substring. Omit `expected-exit-code` to accept any
+ordinary status from 1 through 255, or specify an exact positive status. An
+explicit zero is invalid. Source excerpts and startup errors without a source
+location do not satisfy the predicate. Signals, timeouts, failed observation,
+and cancellation do not pass. Diagnostic locations may be virtual; matching
+does not read the named file. The compiler is the explicitly selected trusted
+tool, not arbitrary program output.
+
+Each check executes afresh using Engine's owned process provider; custom task
+executors are not accepted. It produces neither an object nor a linked artifact
+and never caches a previous passing result. Actual compiler status, evidence,
+and diagnostics remain available in the structured result, including the
+expected compiler error on success. A source changed after planning invalidates
+the plan. Successful ordinary dependencies still use normal publication rules.
+
+The CLI runs compiler checks during test preparation, then executes runnable
+tests with their existing parallel policy. A failed check counts as a test
+failure; `--fail-fast` stops preparation before runnable tests. Successful checks
+show their expected rejection without printing compiler errors by default;
+verbose output retains the original evidence. The CMake compatibility bridge
+does not implement format-2 compiler checks. `default-build=false` also permits
+ordinary targets to be built only when selected explicitly or as dependencies.
 
 ## Typed Compile Requirements
 

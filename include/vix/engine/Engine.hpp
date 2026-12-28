@@ -24,6 +24,8 @@ namespace vix::engine
   public:
     ExecutionResult execute(const Options &options) const;
     [[nodiscard]] NativeBuildResult build(const NativeBuildRequest &request) const;
+    [[nodiscard]] NativeBuildResult check_native_compile_test(
+        const NativeBuildRequest &request, const std::string &registration) const;
     // Low-level orchestration for frontends already holding NativeBuildLock.
     // Uses exactly plan.tasks, validates configuration, executes and publishes.
     [[nodiscard]] NativePlanExecution execute_native_plan(
@@ -34,6 +36,7 @@ namespace vix::engine
         const native::NativeBuildPlan &plan, const Options &options,
         const InterruptionScope &signals) const;
   private:
+    NativeBuildResult build_impl(const NativeBuildRequest &, const std::optional<std::string> &compileTest) const;
     ExecutionResult execute_impl(const Options &, const process::detail::SignalScope *) const;
     NativePlanExecution execute_native_plan_impl(const native::NativeBuildPlan &,
         const Options &, const process::detail::SignalScope *) const;

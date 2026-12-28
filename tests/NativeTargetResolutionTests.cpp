@@ -24,6 +24,26 @@ int main()
   result = resolve_targets({app, library, api}, "unknown");
   assert(!result.valid() && result.issues.front().find("missing") != std::string::npos);
   assert(!resolve_targets({app, app}).valid());
+  auto optional = app;
+  optional.name = "optional";
+  optional.defaultBuild = false;
+  result = resolve_targets({app, library, api, optional});
+  assert(result.valid() && !result.selected.contains("optional"));
+  result = resolve_targets({app, library, api, optional}, "optional");
+  assert(result.valid() && result.selected.contains("optional"));
+  NativeProject emptyDefaults;
+  emptyDefaults.targets = {optional};
+  ResolvedNativeTarget foreign;
+  foreign.buildName = "foreign";
+  foreign.target = library;
+  const auto foreignOnly = native_source_languages(emptyDefaults, {foreign});
+  assert(!foreignOnly.valid() && foreignOnly.issues.front().find("no buildable targets") != std::string::npos);
+  library.defaultBuild = false;
+  result = resolve_targets({app, library, api, optional});
+  assert(result.valid() && result.selected.contains("library"));
+  result = resolve_targets({app, library, api, optional}, std::nullopt, {"optional"});
+  assert(result.valid() && result.selected.contains("optional") && !result.selected.contains("app"));
+
   api.uses = {{UsageVisibility::interface_, "app"}};
   result = resolve_targets({app, library, api});
   assert(!result.valid() && result.issues.front().find("cyclic") != std::string::npos);

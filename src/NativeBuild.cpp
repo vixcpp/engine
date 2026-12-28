@@ -105,6 +105,8 @@ namespace vix::engine
     NativePlanExecution result;
     if (!plan.valid())
     { fail(result, plan.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
+    if (!plan.expectedCompilerDiagnostics.empty() && options.taskExecutor)
+    { fail(result, "compile-fail requires Engine-owned compiler execution", ExecutionStatus::Unsupported, 2); return result; }
     if (!native::native_plan_artifact_ownership_matches(plan, result.diagnostic))
     { fail(result, result.diagnostic); return result; }
     if (!native::native_plan_configuration_matches(plan, result.diagnostic))
@@ -126,6 +128,37 @@ namespace vix::engine
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
     if (result.execution.success() && !native::native_plan_configuration_matches(plan, result.diagnostic))
       fail(result, result.diagnostic);
+    if (result.execution.status == ExecutionStatus::Failed && result.diagnostic.empty())
+      for (const auto &[id, expected] : plan.expectedCompilerDiagnostics)
+      {
+        (void)expected;
+        const auto task = std::find_if(result.execution.taskResults.begin(), result.execution.taskResults.end(),
+            [&](const auto &completed) { return completed.taskId == id; });
+        if (task != result.execution.taskResults.end() && task->started && task->exitCode == 0 &&
+            !task->timedOut && !task->interrupted && task->terminatingSignal == 0)
+        { fail(result, "compiler accepted a compile-fail test source"); break; }
+      }
+    if (result.execution.success())
+      for (const auto &[id, expected] : plan.expectedCompilerDiagnostics)
+      {
+        const auto task = std::find_if(result.execution.taskResults.begin(), result.execution.taskResults.end(),
+            [&](const auto &completed) { return completed.taskId == id; });
+        if (task == result.execution.taskResults.end() || !task->started || task->state != BuildTaskState::Done)
+        { fail(result, "compile-fail did not execute its compiler task"); break; }
+        // Reuse the bounded analysis already attached to this owned compiler
+        // execution. Match the source error message, never source excerpts,
+        // unrelated tasks, linker output, or an unlocated startup failure.
+        if (std::none_of(result.execution.diagnostics.begin(), result.execution.diagnostics.end(), [&](const auto &finding) {
+              return finding.category == vix::diagnostics::Category::compiler &&
+                  finding.severity == vix::diagnostics::Severity::error && finding.primary &&
+                  finding.primary->line.value_or(0) > 0 && !finding.primary->file.empty() &&
+                  finding.title.find(expected) != std::string::npos &&
+                  std::any_of(finding.evidence.begin(), finding.evidence.end(), [&](const auto &evidence) {
+                    return evidence.source == id + ":output" && evidence.complete;
+                  });
+            }))
+        { fail(result, "compile-fail did not report its expected source diagnostic"); break; }
+      }
     // A failed/cancelled execution still passes through publication to retire
     // this operation's temporary files. Existing final artifacts stay intact.
     const auto previousFailure = result.diagnostic;
@@ -139,6 +172,12 @@ namespace vix::engine
   }
 
   NativeBuildResult Engine::build(const NativeBuildRequest &request) const
+  { return build_impl(request, std::nullopt); }
+
+  NativeBuildResult Engine::check_native_compile_test(const NativeBuildRequest &request, const std::string &registration) const
+  { return build_impl(request, registration); }
+
+  NativeBuildResult Engine::build_impl(const NativeBuildRequest &request, const std::optional<std::string> &compileTestName) const
   {
     auto outcome = [&]() -> NativeBuildResult
     {
@@ -152,6 +191,8 @@ namespace vix::engine
         fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130); return true;
       };
       if (cancelled()) return result;
+      if (compileTestName && request.target)
+      { fail(result, "compile-fail selects its registered target; do not also select a build target", ExecutionStatus::Unsupported, 2); return result; }
       for (const char *name : {"CXXFLAGS", "CPPFLAGS"})
         if (!vix::env::get_or(name).empty())
         { fail(result, std::string{name} + " is not supported by the native Engine planner because its effects cannot be validated",
@@ -195,6 +236,7 @@ namespace vix::engine
       const auto *resolvedTargets = &request.resolvedTargets;
       auto requestedTarget = request.target;
       std::set<std::string> defaultTargets;
+      std::optional<native::TestRegistration> compileTest;
       if (!result.project.members.empty() || std::any_of(result.project.targets.begin(), result.project.targets.end(),
           [](const auto &target) { return !target.localUses.empty(); }))
       {
@@ -216,6 +258,32 @@ namespace vix::engine
         }
         defaultTargets = workspace->defaultTargets;
         resolvedTargets = &workspace->targets;
+      }
+      if (compileTestName)
+      {
+        if (workspace)
+        {
+          for (const auto &member : workspace->projects)
+            for (const auto &test : member.project.tests)
+              if (native::workspace_qualified_name(member.member, test.name) == *compileTestName)
+              {
+                compileTest = test;
+                const auto target = native::workspace_qualified_name(member.member, test.target);
+                compileTest->target = workspace->targetIdentities.at(target);
+              }
+        }
+        else
+          for (const auto &test : result.project.tests)
+            if (test.name == *compileTestName)
+            {
+              compileTest = test;
+              if (!resolvedTargets->empty())
+                for (const auto &target : *resolvedTargets)
+                  if (target.packageNodeId.empty() && target.localName == test.target) compileTest->target = target.buildName;
+            }
+        if (!compileTest || compileTest->kind != native::NativeTestKind::compile_fail)
+        { fail(result, "compile-fail test registration was not found", ExecutionStatus::Unsupported, 2); return result; }
+        requestedTarget = compileTest->target;
       }
       native::NativeSourceLanguages languages;
       languages.cxx = true; // Format 1 has only the C++ native backend contract.
@@ -251,12 +319,14 @@ namespace vix::engine
       const auto prefix = request.usage ? request.usage->prefix : std::filesystem::path{};
       if (resolvedTargets->empty())
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
-            identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr);
+            identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr,
+            compileTest ? &*compileTest : nullptr);
       else
         result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
-            requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets);
-      result.plan.configurationInputs = request.configurationInputs;
+            requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets,
+            compileTest ? &*compileTest : nullptr);
+      result.plan.configurationInputs.insert(result.plan.configurationInputs.end(), request.configurationInputs.begin(), request.configurationInputs.end());
       if (workspace)
       {
         result.plan.configurationInputs.insert(result.plan.configurationInputs.end(),

@@ -119,9 +119,14 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile"}, path);
+        strict_keys(table, {"name", "kind", "sources", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
+      if (const auto *selected = table.get("default-build"))
+      {
+        if (!selected->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".default-build", "expected a boolean", selected);
+        target.defaultBuild = *selected->value<bool>();
+      }
       target.artifact = optional_string(table, "artifact", path);
       if (const auto standard = optional_string(table, "c-standard", path))
         target.cStandard = c_standard_value(*standard, path + ".c-standard", table.get("c-standard"));
@@ -233,8 +238,15 @@ namespace vix::engine::native
                                                     [&](const Table &table, const std::string &path)
                                                     {
                                                       if (project.format == 1) strict_keys(table, {"name", "target"}, path);
-                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code"}, path);
+                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic"}, path);
                                                       TestRegistration test{required_string(table, "name", path), required_string(table, "target", path)};
+                                                      if (const auto kind = optional_string(table, "kind", path))
+                                                      {
+                                                        if (*kind == "run") test.kind = NativeTestKind::run;
+                                                        else if (*kind == "compile-fail") test.kind = NativeTestKind::compile_fail;
+                                                        else fail(ParseErrorCode::invalid_value, path + ".kind", "expected run or compile-fail", table.get("kind"));
+                                                      }
+                                                      if (const auto expected = optional_string(table, "expected-diagnostic", path)) test.expectedDiagnostic = *expected;
                                                       if (const auto *arguments = table.get("arguments"))
                                                         test.arguments = string_array(*arguments, path + ".arguments");
                                                       if (const auto *environment = table.get("environment"))
@@ -250,7 +262,11 @@ namespace vix::engine::native
                                                         test.timeout = std::chrono::duration_cast<std::chrono::milliseconds>(value);
                                                       }
                                                       if (const auto *expected = table.get("expected-exit-code"))
+                                                      {
                                                         test.expectedExitCode = static_cast<int>(bounded_integer(*expected, 0, 255, path + ".expected-exit-code"));
+                                                        if (test.kind == NativeTestKind::compile_fail && test.expectedExitCode == 0)
+                                                          fail(ParseErrorCode::invalid_value, path + ".expected-exit-code", "compile-fail expects an ordinary nonzero exit; omit this field to accept any", expected);
+                                                      }
                                                       return test;
                                                     });
       return project;

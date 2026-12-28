@@ -90,6 +90,7 @@ namespace vix::engine::native
     // Present for targets with C++ sources, also on a cache-only plan.
     std::map<std::string, CxxStandard> minimumCxxStandards;
     std::map<std::string, NativeCompileOptions> compileRequirements;
+    std::map<std::string, std::string> expectedCompilerDiagnostics; // task id -> source error substring
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 
@@ -117,7 +118,8 @@ namespace vix::engine::native
       std::string compilerLibstdcxxAbi = {},
       const std::optional<NativeSdkUsage> &usage = std::nullopt,
       const process::ObservationOptions *observation = nullptr,
-      const NativeToolchainIdentity *cToolchain = nullptr);
+      const NativeToolchainIdentity *cToolchain = nullptr,
+      const TestRegistration *compileTest = nullptr);
 
   [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
       const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
@@ -131,7 +133,8 @@ namespace vix::engine::native
       const std::optional<NativeSdkUsage> &usage = std::nullopt,
       const process::ObservationOptions *observation = nullptr,
       const NativeToolchainIdentity *cToolchain = nullptr,
-      const std::set<std::string> &defaultTargets = {});
+      const std::set<std::string> &defaultTargets = {},
+      const TestRegistration *compileTest = nullptr);
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

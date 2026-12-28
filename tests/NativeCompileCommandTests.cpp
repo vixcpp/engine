@@ -57,4 +57,16 @@ int main()
   require(std::find(command.arguments.begin(), command.arguments.end(), "-fsanitize=address,undefined") != command.arguments.end(),
       "combined sanitizer policy was lost");
   require(command.includeDirectories.back() == root / "nonexistent provided SDK include", "pure command construction consulted the filesystem");
+  command = n::detail::make_gnu_native_compile_command({
+      .compiler = "configured compiler", .language = n::NativeLanguage::cxx,
+      .cxxStandard = n::CxxStandard::cxx23, .policy = policy, .options = options,
+      .includes = includes, .definitions = definitions, .sdkOptions = sdkOptions,
+      .projectRoot = root, .source = source, .object = object, .depfile = depfile,
+      .syntaxOnly = true});
+  require(std::find(command.arguments.begin(), command.arguments.end(), "-fsyntax-only") != command.arguments.end(),
+      "negative compiler command did not request syntax analysis");
+  for (const auto *flag : {"-o", "-c", "-MD", "-MP", "-MF", "-MQ"})
+    require(std::find(command.arguments.begin(), command.arguments.end(), flag) == command.arguments.end(),
+        "negative compiler command produced persistent build outputs");
+
 }

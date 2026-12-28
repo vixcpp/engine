@@ -219,6 +219,8 @@ namespace vix::engine::native
     std::unordered_map<std::string, const NativeTarget *> targets;
     for (const auto &target : project.targets)
     {
+      if (project.format != 2 && !target.defaultBuild)
+        add(result, ProjectValidationCode::invalid_target_kind_semantics, target.name + ".default-build", "default build selection requires format 2");
       if (target.cStandard && (project.format < 2 || !valid_c_standard(*target.cStandard)))
         add(result, ProjectValidationCode::invalid_c_standard, target.name, "C standard requires format 2 and c99, c11, or c17");
       if (target.language && (project.format < 2 ||
@@ -365,10 +367,23 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration names must be unique");
       if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
         add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");
-      if (project.format != 2 && (!test.arguments.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0))
+      if (project.format != 2 && (!test.arguments.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
+          test.kind != NativeTestKind::run || !test.expectedDiagnostic.empty()))
         add(result, ProjectValidationCode::invalid_test, test.name, "test invocation properties require format 2");
       if (test.expectedExitCode < 0 || test.expectedExitCode > 255)
         add(result, ProjectValidationCode::invalid_test, test.name + ".expected-exit-code", "expected exit code must be between 0 and 255");
+      if (test.kind != NativeTestKind::run && test.kind != NativeTestKind::compile_fail)
+        add(result, ProjectValidationCode::invalid_test, test.name + ".kind", "test kind must be run or compile-fail");
+      if (test.kind == NativeTestKind::compile_fail)
+      {
+        if (test.expectedDiagnostic.empty() || test.expectedDiagnostic.size() > 1024 ||
+            test.expectedDiagnostic.find('\0') != std::string::npos || test.expectedDiagnostic.find_first_of("\r\n") != std::string::npos)
+          add(result, ProjectValidationCode::invalid_test, test.name + ".expected-diagnostic", "compile-fail requires a single-line source diagnostic substring of 1 to 1024 bytes");
+        if (!test.arguments.empty())
+          add(result, ProjectValidationCode::invalid_test, test.name + ".arguments", "compile-fail uses target compilation requirements, not program arguments");
+      }
+      else if (!test.expectedDiagnostic.empty())
+        add(result, ProjectValidationCode::invalid_test, test.name + ".expected-diagnostic", "expected-diagnostic is available only for compile-fail tests");
       if (test.timeout && (test.timeout->count() < 0 ||
           *test.timeout > std::chrono::duration<std::int64_t, std::milli>::max()))
         add(result, ProjectValidationCode::invalid_test, test.name + ".timeout-ms", "time limit must be nonnegative and fit a signed 64-bit millisecond value");
@@ -394,6 +409,9 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test requires a name and a declared executable target");
       else if (found->second->kind != TargetKind::executable)
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration target must be executable");
+      else if (test.kind == NativeTestKind::compile_fail &&
+          (found->second->defaultBuild || found->second->sources.size() != 1 || found->second->artifact))
+        add(result, ProjectValidationCode::invalid_test, test.name, "compile-fail requires one source on an executable target with default-build=false");
     }
     validate_project_paths(project, result);
     return result;

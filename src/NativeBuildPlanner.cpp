@@ -519,7 +519,8 @@ namespace vix::engine::native
                       const std::optional<NativeSdkUsage> &providedUsage,
                       const process::ObservationOptions *observation,
                       const NativeToolchainIdentity *cToolchain,
-                      const std::set<std::string> &defaultTargets = {})
+                      const std::set<std::string> &defaultTargets = {},
+                      const TestRegistration *compileTest = nullptr)
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
@@ -591,6 +592,15 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+    if (compileTest)
+    {
+      const auto found = targets.find(compileTest->target);
+      if (!requestedTarget || *requestedTarget != compileTest->target || found == targets.end() ||
+          compileTest->kind != NativeTestKind::compile_fail || compileTest->expectedDiagnostic.empty() ||
+          compileTest->expectedDiagnostic.size() > 1024 || !compileTest->arguments.empty() ||
+          found->second->kind != TargetKind::executable || found->second->defaultBuild || found->second->sources.size() != 1)
+      { plan.issues.push_back("compile-fail requires an explicitly selected, nondefault executable with one source and an expected diagnostic"); return plan; }
+    }
     // Every selected target must retain a distinct artifact destination, even
     // when another target is already cached. Names are not output identities:
     // a static "core" and executable "libcore.a" otherwise share both their
@@ -810,6 +820,7 @@ namespace vix::engine::native
     const auto planTarget = [&](const std::string &name)
     {
       const NativeTarget &target = *targets.at(name);
+      const bool compileProbe = compileTest && name == compileTest->target;
       bool dependencyDirty = false;
       bool sharedClosure = target.kind == TargetKind::shared_library;
       for (const auto &use : target.uses)
@@ -1004,12 +1015,32 @@ namespace vix::engine::native
             .policy = isC ? cPolicy : cxxPolicy, .options = compile, .threads = threads,
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
-            .sdkInclude = std::move(sdkInclude)});
+            .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe});
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
         const std::string includeIdentity =
             include_directory_identity(includeDirectories);
         const std::string cmdHash = sha256_hex(command_hash(argv) + includeIdentity);
+
+        if (compileProbe)
+        {
+          const auto identity = vix::engine::sha256_file(source);
+          if (!identity) { plan.issues.push_back("cannot observe compile-fail source"); return false; }
+          plan.configurationInputs.push_back({source, *identity});
+          vix::engine::BuildTask probe;
+          probe.id = "compile-check:" + name;
+          probe.kind = vix::engine::BuildTaskKind::Compile;
+          probe.command = std::move(argv); probe.commandHash = cmdHash;
+          probe.workingDirectory = plan.projectRoot;
+          probe.inputs = {source.string()};
+          probe.expectedExitCode = compileTest->expectedExitCode;
+          probe.expectNonzeroExit = compileTest->expectedExitCode == 0;
+          probe.timeout = compileTest->timeout.value_or(std::chrono::milliseconds{});
+          probe.environment = compileTest->environment;
+          plan.expectedCompilerDiagnostics.emplace(probe.id, compileTest->expectedDiagnostic);
+          plan.tasks.push_back(std::move(probe));
+          continue;
+        }
 
         vix::engine::BuildTask cacheTask;
         cacheTask.id = "compile:" + name + ":" + std::to_string(index);
@@ -1164,6 +1195,11 @@ namespace vix::engine::native
 
       std::vector<fs::path> linkInputs = objects;
       std::vector<std::string> targetDeps = compileTaskIds[name];
+      if (compileProbe)
+      {
+        artifacts[name] = fs::path{}; executionArtifacts[name] = fs::path{}; dirtyTargets[name] = false;
+        return true;
+      }
       std::vector<std::string> linkLibraries;
       bool cxxLinkRequired = cxxObjects[name];
       bool managedRuntimeNeeded = false;
@@ -1510,12 +1546,13 @@ namespace vix::engine::native
       const std::optional<std::string> &requestedTarget,
       const fs::path &sdkPrefix, std::string compilerLibstdcxxAbi,
       const std::optional<NativeSdkUsage> &usage,
-      const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain)
+      const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
+      const TestRegistration *compileTest)
   {
     return plan_native_project_impl(project, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, false,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest);
   }
 
   NativeBuildPlan plan_resolved_native_graph(
@@ -1527,7 +1564,7 @@ namespace vix::engine::native
       const fs::path &sdkPrefix, std::string compilerLibstdcxxAbi,
       const std::optional<NativeSdkUsage> &usage,
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
-      const std::set<std::string> &defaultTargets)
+      const std::set<std::string> &defaultTargets, const TestRegistration *compileTest)
   {
     NativeBuildPlan invalid;
     std::set<std::string> legacyCTargets;
@@ -1596,7 +1633,9 @@ namespace vix::engine::native
     if (!invalid.valid()) return invalid;
     std::set<std::string> roots;
     if (!defaultTargets.empty()) roots = defaultTargets;
-    else for (const auto &target : rootProject.targets) roots.insert(target.name);
+    else for (const auto &target : rootProject.targets) if (target.defaultBuild) roots.insert(target.name);
+    if (!requestedTarget && roots.empty())
+    { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
     if (merged.format >= 2 && !legacyCTargets.empty())
     {
       const auto selected = resolve_targets(merged.targets, requestedTarget, roots);
@@ -1608,7 +1647,7 @@ namespace vix::engine::native
     return plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest);
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,

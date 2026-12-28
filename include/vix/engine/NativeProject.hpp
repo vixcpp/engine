@@ -20,6 +20,7 @@ namespace vix::engine::native
   enum class NativeLanguage { c, cxx };
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
+  enum class NativeTestKind { run, compile_fail };
   enum class SystemRequirementKind { threads };
   enum class NativeWarningMode { default_, strict, omit };
   [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept
@@ -172,6 +173,7 @@ namespace vix::engine::native
     // Format 2: toolchain-owned system capabilities, not package identities.
     std::vector<SystemRequirement> systemRequirements{};
     std::vector<NativeCompileRequirement> compileRequirements{};
+    bool defaultBuild{true}; // Format 2: explicit selection/dependencies still build it.
   };
 
   struct TestRegistration
@@ -184,6 +186,8 @@ namespace vix::engine::native
     std::vector<std::pair<std::string, std::string>> environment{};
     std::optional<std::chrono::milliseconds> timeout{}; // Zero is unlimited.
     int expectedExitCode{0}; // Portable normal process status, in [0, 255].
+    NativeTestKind kind{NativeTestKind::run};
+    std::string expectedDiagnostic{}; // Compile-fail: source diagnostic substring.
   };
 
   struct NativeProject
