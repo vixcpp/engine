@@ -254,8 +254,28 @@ namespace vix::engine::native
         const auto identity = "workspace-" + sha256_hex(name);
         if (!workspace.targetIdentities.emplace(name, identity).second)
         { fail(result, "targets.name", "duplicate workspace target identity: " + name, project.root / "vix.toml"); return result; }
-        if (target.kind != TargetKind::interface_library && !target.artifact && target.defaultBuild) workspace.defaultTargets.insert(identity);
+        if (target.kind != TargetKind::interface_library && !target.artifact && target.defaultBuild && !target.hostTool) workspace.defaultTargets.insert(identity);
       }
+    }
+    std::map<std::string, std::shared_ptr<const NativeGenerationCatalog>> generationCatalogs;
+    for (const auto &owner : workspace.projects)
+    {
+      if (owner.project.generators.empty()) continue;
+      auto catalog = std::make_shared<NativeGenerationCatalog>(); catalog->generators = owner.project.generators;
+      for (const auto &generator : catalog->generators)
+        if (!generator.hostTarget.empty())
+        {
+          const auto member = generator.hostMember.empty() ? owner.member : generator.hostMember;
+          const auto found = workspace.targetIdentities.find(workspace_qualified_name(member, generator.hostTarget));
+          const auto project = std::find_if(workspace.projects.begin(), workspace.projects.end(), [&](const auto &candidate) { return candidate.member == member; });
+          if (found == workspace.targetIdentities.end() || project == workspace.projects.end() ||
+              std::none_of(project->project.targets.begin(), project->project.targets.end(), [&](const auto &target) {
+                return target.name == generator.hostTarget && target.hostTool && target.kind == TargetKind::executable && !target.artifact;
+              }))
+          { fail(result, "generators." + generator.name + ".tool.host-target", "workspace generator must name a declared host-tool executable", owner.root / "vix.toml"); return result; }
+          catalog->hostTargets.emplace(generator.name, found->second);
+        }
+      generationCatalogs.emplace(owner.member, std::move(catalog));
     }
     workspace.targets.reserve(targets);
     std::vector<NativeTarget> graph;
@@ -273,6 +293,7 @@ namespace vix::engine::native
         resolved.projectCStandard = project.project.cStandard;
         resolved.projectFormat = project.project.format;
         resolved.target = target;
+        if (const auto found = generationCatalogs.find(project.member); found != generationCatalogs.end()) resolved.generation = found->second;
         const auto append = [&](std::string_view member, const std::string &dependency, UsageVisibility visibility)
         {
           const auto name = workspace_qualified_name(member, dependency);

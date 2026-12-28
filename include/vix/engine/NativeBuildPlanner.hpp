@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/NativeBuildGraph.hpp>
 #include <vix/engine/NativeUsage.hpp>
 #include <vix/engine/BuildTask.hpp>
@@ -34,12 +35,40 @@ namespace vix::engine::native
     std::optional<std::filesystem::path> resolvedPathAtLoad{};
   };
 
+  struct NativeBuildInputSnapshot
+  {
+    // Existing ObjectCache input identity, not metadata-only persistent trust.
+    std::map<std::filesystem::path, std::string> files;
+    struct IncludeNamespace
+    {
+      std::vector<std::filesystem::path> paths;
+      std::filesystem::path generatedSourceDirectory;
+      std::set<std::filesystem::path> generatedDirectories;
+      std::string identity;
+    };
+    std::vector<IncludeNamespace> includeNamespaces;
+  };
+
+  struct NativeGeneratedTargetInputs
+  {
+    std::vector<std::filesystem::path> sources;
+    std::vector<IncludeRequirement> includes;
+  };
+  struct NativeGeneratedInputs
+  {
+    std::map<std::string, NativeGeneratedTargetInputs> targets;
+    std::vector<NativeConfigurationInput> observations;
+    std::vector<std::shared_ptr<const GeneratedFileSet>> outputSets;
+    std::vector<NativeBuildInputSnapshot> hostInputs;
+  };
+
   struct NativePlannedArtifact
   {
     std::string target;
     TargetKind kind{TargetKind::executable};
     std::filesystem::path path;
     bool imported{false}; // Available input, not produced or owned by this build.
+    NativeBuildRole role{NativeBuildRole::target};
   };
 
   struct NativeBuildPlan
@@ -119,6 +148,12 @@ namespace vix::engine::native
     // Compiler checks always execute; their temporary outputs are validated,
     // then discarded rather than published or admitted to the object cache.
     std::map<std::string, CompilerCheck> compilerChecks;
+    std::vector<ConfiguredFileOutput> generatedSources;
+    std::vector<std::shared_ptr<const GeneratedFileSet>> generatedFileSets;
+    std::set<std::filesystem::path> generatedDirectories;
+    NativeBuildRole role{NativeBuildRole::target};
+    NativeBuildInputSnapshot inputSnapshot;
+    std::vector<NativeBuildInputSnapshot> inheritedInputSnapshots;
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 
@@ -133,7 +168,8 @@ namespace vix::engine::native
   [[nodiscard]] std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation = nullptr,
       const std::filesystem::path &workingDirectory = {},
-      const NativeToolchainIdentity *cToolchain = nullptr);
+      const NativeToolchainIdentity *cToolchain = nullptr,
+      const NativeToolchainEnvironment *environment = nullptr);
 
   // Plans validated package-free native manifest targets into Engine tasks.
   [[nodiscard]] NativeBuildPlan plan_native_project(
@@ -147,7 +183,10 @@ namespace vix::engine::native
       const std::optional<NativeSdkUsage> &usage = std::nullopt,
       const process::ObservationOptions *observation = nullptr,
       const NativeToolchainIdentity *cToolchain = nullptr,
-      const TestRegistration *compileTest = nullptr);
+      const TestRegistration *compileTest = nullptr,
+      const NativeGeneratedInputs *generated = nullptr,
+      const NativeToolchainEnvironment *environment = nullptr,
+      NativeBuildRole role = NativeBuildRole::target);
 
   [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
       const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
@@ -162,7 +201,10 @@ namespace vix::engine::native
       const process::ObservationOptions *observation = nullptr,
       const NativeToolchainIdentity *cToolchain = nullptr,
       const std::set<std::string> &defaultTargets = {},
-      const TestRegistration *compileTest = nullptr);
+      const TestRegistration *compileTest = nullptr,
+      const NativeGeneratedInputs *generated = nullptr,
+      const NativeToolchainEnvironment *environment = nullptr,
+      NativeBuildRole role = NativeBuildRole::target);
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

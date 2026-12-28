@@ -18,6 +18,7 @@ namespace vix::engine::native
   enum class CxxStandard { cxx20, cxx23 };
   enum class CStandard { c99, c11, c17 };
   enum class NativeLanguage { c, cxx };
+  enum class NativeBuildRole { target, host };
   enum class NativeOperatingSystem { linux_, windows, macos, android, wasi };
   enum class NativeArchitecture { x86_64, aarch64, x86_32, arm32, riscv64, wasm32, wasm64 };
   [[nodiscard]] constexpr std::string_view to_string(NativeOperatingSystem value) noexcept
@@ -217,6 +218,45 @@ namespace vix::engine::native
     std::vector<std::string> requiresFeatures;
   };
 
+  struct NativeGeneratedSource
+  {
+    std::string generator;
+    std::string output;
+  };
+  struct NativeGeneratedInclude
+  {
+    UsageVisibility visibility{UsageVisibility::private_};
+    std::string generator;
+    std::string path{"."};
+  };
+  struct NativeGeneratorInput
+  {
+    std::string path;
+    std::string generator;
+    std::string output;
+  };
+  struct NativeGenerator
+  {
+    std::string name;
+    // Exactly one tool identity is declared. Host members name an existing
+    // local workspace member; neither tool selection executes during parsing.
+    std::string executable;
+    std::string hostTarget;
+    std::string hostMember;
+    std::vector<std::string> arguments;
+    std::vector<NativeGeneratorInput> inputs;
+    std::vector<std::string> outputs;
+    std::vector<std::string> dependencies;
+    std::vector<std::pair<std::string, std::string>> environment;
+    std::vector<std::string> inheritedEnvironment;
+    // Relative to the operation's owned workspace, never a source write root.
+    std::string workingDirectory{"."};
+    std::chrono::milliseconds timeout{0};
+    std::vector<std::string> requiresFeatures;
+    std::vector<NativeOperatingSystem> operatingSystems;
+    std::vector<NativeArchitecture> architectures;
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -257,6 +297,11 @@ namespace vix::engine::native
     // Local code generation and final linkage. Static LTO inputs impose a
     // link-only requirement on consumers, never a public compilation policy.
     std::optional<bool> interproceduralOptimization{};
+    std::vector<NativeGeneratedSource> generatedSources{};
+    std::vector<NativeGeneratedInclude> generatedIncludes{};
+    std::vector<std::string> generatorUses{};
+    bool hostTool{false};
+    NativeBuildRole artifactRole{NativeBuildRole::target}; // Imported binary role, never inferred from a filename.
   };
 
   struct TestRegistration
@@ -288,6 +333,7 @@ namespace vix::engine::native
     std::vector<WorkspaceMember> members{};
     std::vector<NativeFeature> features{};
     std::vector<std::string> enabledFeatures{}; // Explicit selection, plus resolved requirements after configuration.
+    std::vector<NativeGenerator> generators{};
   };
 }
 #endif

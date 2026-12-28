@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string_view>
 #include <string>
@@ -27,6 +28,7 @@ namespace vix::engine
     std::string producer;
     std::string output;
   };
+  struct GeneratedFileSet;
   struct GeneratedFilesTask
   {
     std::filesystem::path stateRoot;
@@ -36,6 +38,10 @@ namespace vix::engine
     // source/tool-resolution anchor, while the child runs in private work data.
     bool isolatedWorkingDirectory{false};
     std::string workingSubdirectory{"."};
+    // Output evidence produced by an earlier explicit scheduling stage. Every
+    // use verifies the complete set again; this is never persistent trust.
+    std::map<std::string, std::shared_ptr<const GeneratedFileSet>> priorOutputs;
+
   };
   struct GeneratedFileIdentity
   {

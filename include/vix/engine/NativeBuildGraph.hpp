@@ -2,8 +2,17 @@
 #define VIX_ENGINE_NATIVE_BUILD_GRAPH_HPP
 #include <vix/engine/NativeProject.hpp>
 #include <filesystem>
+#include <memory>
+#include <map>
 namespace vix::engine::native
 {
+  struct NativeGenerationCatalog
+  {
+    std::vector<NativeGenerator> generators;
+    // Generator local name -> verified graph identity of its host executable.
+    // A provider resolves these independently of normal target linkage edges.
+    std::map<std::string, std::string> hostTargets;
+  };
   // Supplied by a dependency provider after its mandatory trust and resolution
   // checks. Engine validates local target constraints; it does not authenticate
   // the provider or grant trust to arbitrary paths.
@@ -21,6 +30,8 @@ namespace vix::engine::native
       std::vector<InternalTargetUse> resolvedUses;
       std::int64_t projectFormat{1};
       std::optional<CStandard> projectCStandard{};
+      // One immutable catalog per owning source project, shared by its targets.
+      std::shared_ptr<const NativeGenerationCatalog> generation{};
     };
 }
 #endif

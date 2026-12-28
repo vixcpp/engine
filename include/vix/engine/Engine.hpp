@@ -26,6 +26,13 @@ namespace vix::engine
     [[nodiscard]] NativeBuildResult build(const NativeBuildRequest &request) const;
     [[nodiscard]] NativeBuildResult check_native_compile_test(
         const NativeBuildRequest &request, const std::string &registration) const;
+    // Owns the project lock and interruption scope. The borrowed-scope overload
+    // is for frontends already holding NativeBuildLock through final publication.
+    [[nodiscard]] NativePreparationResult prepare_native_inputs(
+        const NativePreparationRequest &request, const Options &options) const;
+    [[nodiscard]] NativePreparationResult prepare_native_inputs(
+        const NativePreparationRequest &request, const Options &options,
+        const InterruptionScope &signals) const;
     // Low-level orchestration for frontends already holding NativeBuildLock.
     // Uses exactly plan.tasks, validates configuration, executes and publishes.
     [[nodiscard]] NativePlanExecution execute_native_plan(

@@ -72,13 +72,19 @@ namespace vix::engine::detail
       return bytes;
     }
     std::optional<GeneratedFileSet> observe_outputs(const fs::path &root, const std::vector<std::string> &names,
-        InputFingerprintSession *borrowed = nullptr)
+        InputFingerprintSession *borrowed = nullptr, std::uintmax_t maxBytes = byteLimit)
     {
       std::error_code error;
       if (!fs::is_directory(fs::symlink_status(root, error)) || error) return std::nullopt;
+      if (names.empty() || names.size() > 256) return std::nullopt;
       std::set<fs::path> directories, files;
+      std::set<std::string> portableNames;
       for (const auto &name : names)
       {
+        if (!relative_name(name)) return std::nullopt;
+        auto folded = name;
+        for (auto &c : folded) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (!portableNames.insert(folded).second) return std::nullopt;
         const auto file = path(name); files.insert(file);
         for (auto parent = file.parent_path(); !parent.empty(); parent = parent.parent_path()) directories.insert(parent);
       }
@@ -103,11 +109,11 @@ namespace vix::engine::detail
         const auto status = fs::symlink_status(file, error);
         if (error || !fs::is_regular_file(status) || fs::hard_link_count(file, error) != 1 || error) return std::nullopt;
         const auto size = fs::file_size(file, error);
-        if (error || size > byteLimit - bytes) return std::nullopt;
-        const auto sha = borrowed->sha256_file_identity_bounded(file, byteLimit - bytes);
+        if (error || size > maxBytes - bytes) return std::nullopt;
+        const auto sha = borrowed->sha256_file_identity_bounded(file, maxBytes - bytes);
         if (!sha) return std::nullopt;
         const auto observedSize = fs::file_size(file, error);
-        if (error || observedSize > byteLimit - bytes) return std::nullopt;
+        if (error || observedSize > maxBytes - bytes) return std::nullopt;
         bytes += observedSize;
         const auto observedStatus = fs::symlink_status(file, error);
         if (error || !fs::is_regular_file(observedStatus) || fs::hard_link_count(file, error) != 1 || error) return std::nullopt;
@@ -124,6 +130,23 @@ namespace vix::engine::detail
     }
   }
 
+  bool generated_file_set_matches(const GeneratedFileSet &files, InputFingerprintSession &observations)
+  {
+    if (files.files.empty() || files.files.size() > 256 || !digest(files.identity)) return false;
+    std::error_code error;
+    if (fs::canonical(files.directory, error) != files.directory || error) return false;
+    std::vector<std::string> names;
+    std::set<std::string> unique;
+    for (const auto &file : files.files)
+    {
+      if (!relative_name(file.name) || !unique.insert(file.name).second) return false;
+      names.push_back(file.name);
+    }
+    const auto current = observe_outputs(files.directory, names, &observations);
+    return current && current->identity == files.identity && std::equal(current->files.begin(), current->files.end(), files.files.begin(), files.files.end(),
+        [](const auto &a, const auto &b) { return a.name == b.name && a.sha256 == b.sha256 && a.executable == b.executable && a.size == b.size; });
+  }
+
   bool valid_generated_file_name(std::string_view value) { return relative_name(value); }
 
   std::string generated_files_task_issue(const BuildTask &task)
@@ -134,7 +157,8 @@ namespace vix::engine::detail
       return "generated-file tasks require Generate, an explicit environment and normal exit zero";
     if (task.command.empty() || task.command.front().empty() || !recipe.stateRoot.is_absolute() ||
         !task.workingDirectory.is_absolute() || recipe.outputs.empty() || recipe.outputs.size() > 256 || recipe.inputs.size() > 256 || task.deps.size() > 256 ||
-        task.command.size() > 256 || task.environment.size() > 256) return "generated-file task exceeds its declaration limits";
+        task.command.size() > 256 || task.environment.size() > 256 || recipe.priorOutputs.size() > 256 ||
+        task.deps.size() + recipe.priorOutputs.size() > 256) return "generated-file task exceeds its declaration limits";
     const auto nulPath = [](const fs::path &value) { return value.native().find(fs::path::value_type{}) != fs::path::string_type::npos; };
     if (nulPath(recipe.stateRoot) || nulPath(task.workingDirectory)) return "generated-file paths must not contain NUL";
     for (const auto &input : recipe.inputs) if (nulPath(input.path)) return "generated input paths must not contain NUL";
@@ -142,6 +166,18 @@ namespace vix::engine::detail
       return "generated-file working subdirectory must remain in its owned workspace";
     std::set<std::string> names;
     std::size_t bytes = task.commandHash.size() + text(recipe.stateRoot).size() + text(task.workingDirectory).size();
+    for (const auto &[name, files] : recipe.priorOutputs)
+    {
+      if (name.empty() || name.size() > 1024 || !files || files->files.empty() || files->files.size() > 256 || task.has_dependency(name))
+        return "prior generated outputs require distinct bounded producer names and complete output evidence";
+      bytes += name.size();
+    }
+    for (const auto &dependency : task.deps)
+    {
+      if (dependency.size() > 1024) return "generator dependency name exceeds its length limit";
+      bytes += dependency.size();
+    }
+    bytes += recipe.workingSubdirectory.size();
     for (const auto &input : recipe.inputs)
     {
       if (input.path.native().size() > 32768 || input.producer.size() > 1024) return "generated input locator exceeds its length limit";
@@ -183,7 +219,7 @@ namespace vix::engine::detail
     if (bytes > 1024 * 1024) return "generated-file declarations exceed 1 MiB";
     for (const auto &input : recipe.inputs)
       if ((!input.path.empty() && (!input.producer.empty() || !input.output.empty())) ||
-          (input.path.empty() && (input.producer.empty() || !relative_name(input.output) || !task.has_dependency(input.producer))))
+          (input.path.empty() && (input.producer.empty() || !relative_name(input.output) || (!task.has_dependency(input.producer) && !recipe.priorOutputs.contains(input.producer)))))
         return "generated-file input requires a path or a declared producer dependency and output";
     return {};
   }
@@ -307,6 +343,14 @@ namespace vix::engine::detail
       if (!tool || !state.observe(*tool, tools.files, toolIdentity))
       { state.fail("generator tool is not a verified executable file"); return; }
     }
+    {
+      std::ifstream executable(state.inputs.back().resolved, std::ios::binary);
+      char magic[2]{};
+      if (executable.read(magic, static_cast<std::streamsize>(sizeof(magic))) && magic[0] == '#' && magic[1] == '!')
+      {
+        state.fail("generator scripts require an explicitly selected interpreter executable and a declared script input"); return;
+      }
+    }
     keyData["tool"] = {text(*tool), text(state.inputs.back().resolved), toolIdentity, state.inputs.back().executable};
     state.task.command.front() = text(*tool);
     std::vector<fs::path> actualInputs;
@@ -344,16 +388,15 @@ namespace vix::engine::detail
     {
       if (!files) { state.fail("generated dependency has no verified output set"); return; }
       std::vector<std::string> names;
-      for (const auto &file : files->files)
-      {
-        if (file.size > byteLimit - dependencyBytes) { state.fail("generated dependencies exceed 64 MiB"); return; }
-        dependencyBytes += file.size; names.push_back(file.name);
-      }
+      for (const auto &file : files->files) names.push_back(file.name);
       if (fs::canonical(files->directory, error) != files->directory || error)
       { state.fail("generated dependency output directory changed: " + name); return; }
-      const auto current = observe_outputs(files->directory, names, &observations);
-      if (!current || current->identity != files->identity)
+      const auto current = observe_outputs(files->directory, names, &observations, byteLimit - dependencyBytes);
+      if (!current || current->identity != files->identity ||
+          !std::equal(current->files.begin(), current->files.end(), files->files.begin(), files->files.end(),
+              [](const auto &a, const auto &b) { return a.name == b.name && a.sha256 == b.sha256 && a.executable == b.executable && a.size == b.size; }))
       { state.fail("generated dependency output set changed after publication: " + name); return; }
+      for (const auto &file : current->files) dependencyBytes += file.size;
       keyData["dependencies"][name] = files->identity;
     }
     state.dependencies = dependencies;

@@ -4,6 +4,7 @@
 #include "NativeSourceSelectionInternal.hpp"
 #include "NativeFeatureNames.hpp"
 #include <vix/engine/NativeFeatures.hpp>
+#include <vix/engine/NativeGeneration.hpp>
 #include <set>
 #include <map>
 #include <algorithm>
@@ -204,6 +205,7 @@ namespace vix::engine::native
     case ProjectValidationCode::invalid_configured_header: return "invalid_configured_header";
     case ProjectValidationCode::invalid_configured_source: return "invalid_configured_source";
     case ProjectValidationCode::invalid_source_condition: return "invalid_source_condition";
+    case ProjectValidationCode::invalid_generator: return "invalid_generator";
     case ProjectValidationCode::invalid_feature: return "invalid_feature";
     }
     return "unknown_constraint";
@@ -245,6 +247,8 @@ namespace vix::engine::native
   ProjectValidationResult validate_native_project(const NativeProject &project)
   {
     auto result = validate_native_feature_declarations(project);
+    auto generation = validate_native_generation_declarations(project);
+    result.issues.insert(result.issues.end(), std::make_move_iterator(generation.issues.begin()), std::make_move_iterator(generation.issues.end()));
     if (project.format != 1 && project.format != 2)
       add(result, ProjectValidationCode::unsupported_format, "format", "native project format must be 1 or 2");
     if (project.cStandard && (project.format < 2 || !valid_c_standard(*project.cStandard)))
@@ -273,12 +277,15 @@ namespace vix::engine::native
       if (target.name.empty()) add(result, ProjectValidationCode::invalid_target_name, "target", "target name must be nonempty");
       if (!targets.emplace(target.name, &target).second)
         add(result, ProjectValidationCode::duplicate_target, target.name, "target names must be unique");
-      if (is_compiled(target.kind) && target.sources.empty() && target.sourceGroups.empty() && target.configuredSources.empty() && !target.artifact)
+      if (is_compiled(target.kind) && target.sources.empty() && target.sourceGroups.empty() && target.configuredSources.empty() && target.generatedSources.empty() && !target.artifact)
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "compiled targets require at least one source");
+      if ((target.artifactRole != NativeBuildRole::target && target.artifactRole != NativeBuildRole::host) ||
+          (target.artifactRole == NativeBuildRole::host && (!target.artifact || project.format != 2)))
+        add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact-role", "host artifact role requires a format-2 imported library");
       if (target.artifact)
       {
         if (project.format != 2 || (target.kind != TargetKind::static_library && target.kind != TargetKind::shared_library) ||
-            !target.sources.empty() || !target.sourceGroups.empty() || !target.configuredSources.empty() || target.cStandard || target.cxxStandard)
+            !target.sources.empty() || !target.sourceGroups.empty() || !target.configuredSources.empty() || !target.generatedSources.empty() || target.cStandard || target.cxxStandard)
           add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact",
               "imported artifacts require format 2, a static/shared library kind, no sources and no compilation standard");
         if (target.kind == TargetKind::shared_library)
@@ -544,7 +551,12 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_path, subject, "path must be relative, normalized, and remain inside project root");
         return;
       }
-      const auto full = std::filesystem::weakly_canonical(root / std::filesystem::path(normalized), ec);
+      // Generator bindings preserve the selected locator, including symlink
+      // followed by '..'. Validate that actual locator, not a lexical alias.
+      const std::string_view observed = role == "generator input" ? std::string_view{raw} : std::string_view{normalized};
+      std::u8string bytes; bytes.reserve(observed.size());
+      for (const char byte : observed) bytes.push_back(static_cast<char8_t>(static_cast<unsigned char>(byte)));
+      const auto full = std::filesystem::weakly_canonical(root / std::filesystem::path{bytes}, ec);
       if (ec)
       {
         ec.clear();
@@ -557,13 +569,13 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_path, subject, "path resolves outside project root");
         return;
       }
-      if (role == "template")
+      if (role == "template" || role == "generator input")
       {
         auto first = rel.begin()->string();
         for (auto &ch : first) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
         if (first == ".vix")
         {
-          add(result, ProjectValidationCode::invalid_path, subject, "configured header template resolves into Vix build state");
+          add(result, ProjectValidationCode::invalid_path, subject, role == "template" ? "configured header template resolves into Vix build state" : "generator input resolves into Vix build state");
           return;
         }
       }
@@ -576,6 +588,21 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_path, subject, "include path exists but is not a directory");
       ec.clear();
     };
+    for (const auto &generator : project.generators)
+    {
+      bool active = true;
+      if (!generator.operatingSystems.empty() || !generator.architectures.empty())
+      {
+        if (!platform && !host) host = native_host_source_platform();
+        const auto selected = native_source_group_matches({{}, generator.operatingSystems, generator.architectures}, platform ? *platform : *host);
+        if (!selected) add(result, ProjectValidationCode::invalid_generator, "generators." + generator.name + ".when", "generator selection requires known target platform facts");
+        active = selected.value_or(false);
+      }
+      for (const auto &input : generator.inputs)
+        if (!input.path.empty()) check(input.path, true, "generators." + generator.name + ".inputs", "generator input", active);
+      // Executables are explicit external program selections. Resolve and
+      // verify them only for selected generator tasks, under their host OS.
+    }
     for (const auto &target : project.targets)
     {
       for (const auto &header : target.configuredHeaders) check(header.input, true, target.name + ".configured-headers.input", "template");

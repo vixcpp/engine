@@ -970,3 +970,139 @@ closure and publication policy are qualified. There is no implicit search for a
 system or Registry substitute. The CLI bridge for native projects requiring
 CMake-config packages rejects imported inputs explicitly; its publication
 contract for those inputs is not qualified.
+
+## Native Generators and Host Tools
+
+Format 2 declares generators separately from their target consumers. Parsing and
+validation do not execute them. A generator is an ordinary Engine graph task;
+source bytes are prepared before planning their dependent compilations.
+
+```toml
+format = 2
+[project]
+name = "generated-application"
+
+[[generators]]
+name = "schema"
+tool = { executable = "python3" }
+arguments = ["{input:0}", "{input:1}", "{output:0}"]
+inputs = ["tools/header.py", "data/value.txt"]
+outputs = ["include/generated.hpp"]
+inherit-environment = ["PATH"]
+timeout-ms = 5000
+
+[[targets]]
+name = "app"
+kind = "executable"
+sources = ["main.cpp"]
+generated-includes = [{ generator = "schema", path = "include", visibility = "private" }]
+```
+
+For this example, `tools/header.py` can contain:
+
+```python
+from pathlib import Path
+import sys
+
+value = int(Path(sys.argv[1]).read_text(encoding="utf-8").strip())
+Path(sys.argv[2]).write_bytes(
+    f"#pragma once\ninline constexpr int generated_value = {value};\n".encode("utf-8"))
+```
+
+The selected target can include `generated.hpp`. Generator scripts, interpreters
+and their runtime dependencies remain explicitly selected external tools; this
+example does not make Python a requirement of Engine or of native builds.
+
+`inputs` accepts source-relative files or `{ generator = "earlier", output =
+"declared-file" }` references. The latter adds a producer dependency.
+`depends-on = ["earlier"]` expresses order-only generation dependencies, which
+also bind the earlier complete output content. `generated-sources` uses the same
+producer/output pair to compile a declared generated C or C++ source. Other
+suffixes require an explicit target `language`, so a header cannot accidentally
+become a compiler-specific precompiled-header payload. A target's
+`generators = ["metadata"]` requests other generated data without adding a
+compilation source. One producer can supply several targets. Cycles and duplicate,
+overlapping or nonportable output names fail before execution.
+
+Arguments are individual literal argv entries, with only the whole-argument
+bindings documented above. Source inputs remain inside their owning project,
+including symlink containment, and cannot resolve into Vix build state. A
+relative executable with directory components is anchored to its source owner;
+an executable name uses the generator's declared `PATH`, with the platform's
+normal absent-PATH policy. Absolute executable selections are explicit external
+tools. Executable availability is checked only for selected tasks; an unused
+external tool is not a source-file requirement. A shebang script is not accepted
+as the complete identity of its implicit interpreter: select the interpreter
+executable explicitly and declare the script as an input, as above.
+`environment = { NAME = "value" }` supplies values; `inherit-environment`
+captures named variables, retaining the difference between absence and an empty
+value. A name cannot appear in both lists. `working-directory`, when present, is
+relative to private operation work data, never a source write directory.
+`requires-features` and `when = { os = ["linux"], architecture = ["x86_64"] }`
+condition declarations. A selected consumer cannot silently lose its producer.
+
+To build a generator from C++ instead, replace its `tool` with:
+
+```toml
+# In the generator declaration:
+tool = { host-target = "header-generator" }
+
+[[targets]]
+name = "header-generator"
+kind = "executable"
+host-tool = true
+sources = ["tools/header-generator.cpp"]
+```
+
+For a C++ generator accepting a value file and a header output, set
+`arguments = ["{input:0}", "{output:0}"]`, `inputs = ["data/value.txt"]`, and
+use this `tools/header-generator.cpp`:
+
+```cpp
+#include <fstream>
+
+int main(int argc, char **argv)
+{
+    if (argc != 3) return 1;
+    std::ifstream input(argv[1]);
+    int value = 0;
+    if (!(input >> value)) return 2;
+    std::ofstream output(argv[2], std::ios::binary);
+    output << "#pragma once\ninline constexpr int generated_value = " << value << ";\n";
+    return output ? 0 : 3;
+}
+```
+
+`member = "tools"` can
+qualify `host-target` with an existing workspace member; `"."` selects the
+workspace root, while an omitted member selects the declaring project.
+Host tools are built through these references, not as default target artifacts
+or executable linkage dependencies. Their normal source-library dependencies
+use the same native planner, scheduler, object cache and successful-link
+publication as other projects. Generators can prepare inputs of host tools;
+the combined graph detects cycles across these responsibilities and workspace
+boundaries. Already published generator output evidence is reverified between
+explicit scheduling stages rather than replaying earlier producers.
+
+Host builds use their own compiler identity, build-state context and child
+environment. Their default profile is Release without target sanitizers;
+`NativeBuildRequest::host` supplies explicit compiler/profile/environment
+configuration. CLI defaults can select `HOST_CXX`, `HOST_CC`, `HOST_AR` and
+validated `HOST_LDFLAGS`. Target `CXX`, `CC`, `AR`, `LDFLAGS` and include-search
+variables are not automatically host settings. The common `SOURCE_DATE_EPOCH`
+reproducibility setting remains effective, with `HOST_SOURCE_DATE_EPOCH` as an
+explicit host override. Source include/definition and
+library requirements declared for the tool remain effective. Host source and
+dependency observations remain checked through generation and final consumer
+publication. Generator identities also bind the produced tool and its declared
+native library closure, including shared-library contents. Imported libraries
+used by host tools must explicitly declare `artifact-role = "host"`; the
+existing default is `"target"`. Host binaries are never inferred from filenames.
+
+The current executable native backend supports the Linux host with GCC/Clang.
+Host tools cannot inherit target SDK requirements; a separate verified host SDK
+context is not implemented. Cross-target backends and other native platforms
+require the portable toolchain implementation and real platform qualification.
+These declarations do not certify those platforms. External CMake projects
+retain their own authority; the native-to-CMake compatibility bridge rejects
+native generators and host tools instead of discarding their contracts.

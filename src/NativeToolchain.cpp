@@ -90,6 +90,22 @@ namespace vix::engine::native
 #endif
     }
 
+    bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity)
+    {
+      const auto host = native_source_platform_from_identity(native_platform_identity());
+      if (host.operatingSystem != NativeOperatingSystem::linux_ || !host.architecture ||
+          (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")) return false;
+      const std::string_view target = identity.compilerTarget;
+      const auto separator = target.find('-');
+      auto architecture = parse_native_architecture(target.substr(0, separator));
+      if (!architecture && target.substr(0, separator).starts_with("armv")) architecture = NativeArchitecture::arm32;
+      const auto linuxOffset = target.find("-linux");
+      return architecture == host.architecture && linuxOffset != std::string_view::npos &&
+          (linuxOffset + 6 == target.size() || target[linuxOffset + 6] == '-') &&
+          target.find("android") == std::string_view::npos && target.find("wasi") == std::string_view::npos &&
+          target.find("gnux32") == std::string_view::npos;
+    }
+
     NativeSourcePlatform native_host_source_platform()
     { return native_source_platform_from_identity(native_platform_identity()); }
 
@@ -110,13 +126,13 @@ namespace vix::engine::native
 
     NativeToolchainIdentity native_toolchain_identity(const fs::path &projectRoot,
         std::string_view selectedCompiler, const process::ObservationOptions *observation,
-        NativeLanguage language)
+        NativeLanguage language, const NativeToolchainEnvironment *environment)
     {
 #ifdef _WIN32
       (void)observation;
 #endif
       const std::string configured = selectedCompiler.empty()
-          ? vix::env::get_or(language == NativeLanguage::c ? "CC" : "CXX") : std::string{selectedCompiler};
+          ? native_environment_value(environment, language == NativeLanguage::c ? "CC" : "CXX").value_or("") : std::string{selectedCompiler};
 #ifdef _WIN32
       const std::string command = configured.empty() ? "cl" : configured;
 #else
@@ -124,7 +140,7 @@ namespace vix::engine::native
 #endif
       std::error_code ec;
       NativeToolchainIdentity identity;
-      if (const auto resolved = vix::engine::resolve_executable_on_path(fs::path{command}))
+      if (const auto resolved = vix::engine::native::resolve_native_executable(fs::path{command}, projectRoot, environment))
         identity.compilerPath = resolved->string();
       if (identity.compilerPath.empty())
         identity.compilerPath = "unresolved-sha256:" + sha256_hex(command);
@@ -153,6 +169,11 @@ namespace vix::engine::native
 
       auto identityCache = native_toolchain_identity_cache_path(projectRoot);
       if (language == NativeLanguage::c) identityCache += ".c";
+      if (environment)
+      {
+        if (!environment->issue().empty()) { identity.compilerFamily = "unknown"; return identity; }
+        identityCache += ".env-" + environment->identity();
+      }
       // A script may select its real compiler or flags from the environment
       // without changing its own file. Reprobe it before using SDK ABI data.
       if (identity.executableStatAvailable && !scriptCompiler)
@@ -197,6 +218,7 @@ namespace vix::engine::native
                       language == NativeLanguage::c ? "stddef.h" : "string",
                       "-E", "-x", language == NativeLanguage::c ? "c" : "c++", "/dev/null"};
         probe.environment.emplace_back("LC_ALL", "C");
+        if (environment) environment->apply(probe);
         process::Result result;
         if (observation)
         {

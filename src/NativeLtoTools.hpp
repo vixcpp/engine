@@ -21,6 +21,7 @@ namespace vix::engine::native::detail
   [[nodiscard]] NativeLtoTools observe_native_lto_tools(std::string_view compiler,
       NativeLanguage language, const std::filesystem::path &projectRoot,
       const std::vector<std::string> &linkOptions, bool linking,
-      const process::ObservationOptions *observation, InputFingerprintSession *fingerprints = nullptr);
+      const process::ObservationOptions *observation, InputFingerprintSession *fingerprints = nullptr,
+      const NativeToolchainEnvironment *environment = nullptr);
 }
 #endif

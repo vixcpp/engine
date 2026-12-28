@@ -325,10 +325,35 @@ add_executable(vix_engine_graph_invalidation_tests
 target_link_libraries(vix_engine_graph_invalidation_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_graph_invalidation_tests COMMAND vix_engine_graph_invalidation_tests)
 
+# A real external generator; it links the environment foundation, never Engine.
+add_executable(vix_engine_generation_fixture GeneratedFilesFixture.cpp)
+target_link_libraries(vix_engine_generation_fixture PRIVATE vix::env)
+
 add_executable(vix_engine_generated_files_tests GeneratedFilesTests.cpp)
 target_link_libraries(vix_engine_generated_files_tests PRIVATE vix::engine vix::env)
 add_test(NAME vix_engine_generated_files_tests COMMAND vix_engine_generated_files_tests)
 set_tests_properties(vix_engine_generated_files_tests PROPERTIES TIMEOUT 60)
+
+add_executable(vix_engine_native_generation_contract_tests NativeGenerationContractTests.cpp)
+target_link_libraries(vix_engine_native_generation_contract_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_generation_contract_tests COMMAND vix_engine_native_generation_contract_tests)
+
+add_executable(vix_engine_native_generation_build_tests NativeGenerationBuildTests.cpp)
+target_link_libraries(vix_engine_native_generation_build_tests PRIVATE vix::engine)
+target_compile_definitions(vix_engine_native_generation_build_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+add_test(NAME vix_engine_native_generation_build_tests COMMAND vix_engine_native_generation_build_tests)
+set_tests_properties(vix_engine_native_generation_build_tests PROPERTIES TIMEOUT 60)
+
+add_executable(vix_engine_native_host_tool_tests NativeHostToolTests.cpp)
+target_link_libraries(vix_engine_native_host_tool_tests PRIVATE vix::engine vix::env)
+target_compile_definitions(vix_engine_native_host_tool_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+add_test(NAME vix_engine_native_host_tool_tests COMMAND vix_engine_native_host_tool_tests)
+set_tests_properties(vix_engine_native_host_tool_tests PROPERTIES TIMEOUT 60)
+
+foreach(_generation_test vix_engine_generated_files_tests vix_engine_native_generation_build_tests vix_engine_native_host_tool_tests)
+  target_compile_definitions(${_generation_test} PRIVATE VIX_ENGINE_TEST_GENERATOR="$<TARGET_FILE:vix_engine_generation_fixture>")
+  add_dependencies(${_generation_test} vix_engine_generation_fixture)
+endforeach()
 
 # Keep assertion-based regression checks active in optimized test builds.
 get_property(_engine_test_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

@@ -128,15 +128,143 @@ namespace vix::engine::native
       return result;
     }
 
+    void parse_platform_condition(const Node &condition, const std::string &field,
+        std::vector<NativeOperatingSystem> &systems, std::vector<NativeArchitecture> &architectures)
+    {
+      NativeTarget::SourceGroup result;
+      const auto &when = as_table(condition, field + ".when");
+      strict_keys(when, {"os", "architecture"}, field + ".when");
+      for (const auto key : {"os", "architecture"})
+        if (const auto *node = when.get(key))
+        {
+          const auto name = field + ".when." + key;
+          const auto &values = as_array(*node, name);
+          if (values.empty()) fail(ParseErrorCode::invalid_value, name, "platform selection must not be empty", node);
+          if (values.size() > (std::string_view{key} == "os" ? 5U : 7U))
+            fail(ParseErrorCode::invalid_value, name, "platform selection exceeds the supported value count", node);
+          std::size_t index = 0;
+          for (const auto &entry : values)
+          {
+            const auto element = name + "[" + std::to_string(index++) + "]";
+            const auto value = string_value(entry, element);
+            if (std::string_view{key} == "os")
+            {
+              const auto parsed = parse_native_operating_system(value);
+              if (!parsed) fail(ParseErrorCode::invalid_value, element, "expected linux, windows, macos, android or wasi", &entry);
+              result.operatingSystems.push_back(*parsed);
+            }
+            else
+            {
+              const auto parsed = parse_native_architecture(value);
+              if (!parsed) fail(ParseErrorCode::invalid_value, element, "expected x86_64, aarch64, i686, arm, riscv64, wasm32 or wasm64", &entry);
+              result.architectures.push_back(*parsed);
+            }
+          }
+        }
+      if (result.operatingSystems.empty() && result.architectures.empty())
+        fail(ParseErrorCode::invalid_value, field + ".when", "a condition requires an OS or architecture selection", &condition);
+      systems = std::move(result.operatingSystems);
+      architectures = std::move(result.architectures);
+    }
+    std::vector<std::string> generator_strings(const Table &table, std::string_view key,
+        const std::string &field, bool needed = false)
+    {
+      const auto *node = table.get(key);
+      if (!node) { if (needed) (void)required(table, key, field); return {}; }
+      const auto path = field + "." + std::string{key};
+      if (as_array(*node, path).size() > 256)
+        fail(ParseErrorCode::invalid_value, path, "a generator list supports at most 256 entries", node);
+      return string_array(*node, path);
+    }
+    NativeGenerator generator_value(const Table &table, const std::string &field)
+    {
+      strict_keys(table, {"name", "tool", "arguments", "inputs", "outputs", "depends-on", "environment",
+          "inherit-environment", "working-directory", "timeout-ms", "requires-features", "when"}, field);
+      NativeGenerator result;
+      result.name = required_string(table, "name", field);
+      const auto &tool = as_table(required(table, "tool", field), field + ".tool");
+      strict_keys(tool, {"executable", "host-target", "member"}, field + ".tool");
+      if (const auto value = optional_string(tool, "executable", field + ".tool")) result.executable = *value;
+      if (const auto value = optional_string(tool, "host-target", field + ".tool")) result.hostTarget = *value;
+      if (const auto value = optional_string(tool, "member", field + ".tool")) result.hostMember = *value;
+      if (result.executable.empty() == result.hostTarget.empty() || (!result.hostMember.empty() && result.hostTarget.empty()))
+        fail(ParseErrorCode::invalid_discriminated_shape, field + ".tool",
+            "expected exactly one nonempty executable or host-target; member qualifies a host-target", &required(table, "tool", field));
+      result.arguments = generator_strings(table, "arguments", field);
+      result.outputs = generator_strings(table, "outputs", field, true);
+      result.dependencies = generator_strings(table, "depends-on", field);
+      result.inheritedEnvironment = generator_strings(table, "inherit-environment", field);
+      result.requiresFeatures = feature_names(table, "requires-features", field);
+      if (const auto value = optional_string(table, "working-directory", field)) result.workingDirectory = *value;
+      if (const auto *inputs = table.get("inputs"))
+      {
+        const auto &values = as_array(*inputs, field + ".inputs");
+        if (values.size() > 256) fail(ParseErrorCode::invalid_value, field + ".inputs", "a generator supports at most 256 inputs", inputs);
+        std::size_t index = 0;
+        for (const auto &value : values)
+        {
+          const auto path = field + ".inputs[" + std::to_string(index++) + "]";
+          if (value.is_string()) result.inputs.push_back({string_value(value, path), {}, {}});
+          else
+          {
+            const auto &input = as_table(value, path); strict_keys(input, {"generator", "output"}, path);
+            result.inputs.push_back({{}, required_string(input, "generator", path), required_string(input, "output", path)});
+          }
+        }
+      }
+      if (const auto *environment = table.get("environment"))
+      {
+        const auto &values = as_table(*environment, field + ".environment");
+        if (values.size() > 256) fail(ParseErrorCode::invalid_value, field + ".environment", "a generator supports at most 256 environment entries", environment);
+        for (const auto &[key, value] : values)
+          result.environment.emplace_back(std::string{key.str()}, string_value(value, field + ".environment." + std::string{key.str()}));
+      }
+      if (const auto *timeout = table.get("timeout-ms"))
+      {
+        const auto value = std::chrono::duration<std::int64_t, std::milli>{
+            bounded_integer(*timeout, 0, std::numeric_limits<std::int64_t>::max(), field + ".timeout-ms")};
+        if (value > std::chrono::milliseconds::max()) fail(ParseErrorCode::invalid_value, field + ".timeout-ms", "time limit cannot be represented", timeout);
+        result.timeout = std::chrono::duration_cast<std::chrono::milliseconds>(value);
+      }
+      if (const auto *when = table.get("when")) parse_platform_condition(*when, field, result.operatingSystems, result.architectures);
+      return result;
+    }
+
     NativeTarget target_value(const Table &table, const std::string &path, std::int64_t format)
     {
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       target.requiresFeatures = feature_names(table, "requires-features", path);
+      if (const auto *host = table.get("host-tool"))
+      {
+        if (!host->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".host-tool", "expected a boolean", host);
+        target.hostTool = *host->value<bool>();
+      }
+      target.generatorUses = generator_strings(table, "generators", path);
+      if (const auto role = optional_string(table, "artifact-role", path))
+      {
+        if (*role == "host") target.artifactRole = NativeBuildRole::host;
+        else if (*role != "target") fail(ParseErrorCode::invalid_value, path + ".artifact-role", "expected host or target", table.get("artifact-role"));
+      }
+      for (const auto key : {"generated-sources", "generated-includes"})
+        if (const auto *node = table.get(key))
+          if (as_array(*node, path + "." + key).size() > 256)
+            fail(ParseErrorCode::invalid_value, path + "." + key, "a target supports at most 256 generated references", node);
+      target.generatedSources = table_array<NativeGeneratedSource>(table, "generated-sources", path, false,
+          [](const Table &item, const std::string &field) {
+            strict_keys(item, {"generator", "output"}, field);
+            return NativeGeneratedSource{required_string(item, "generator", field), required_string(item, "output", field)};
+          });
+      target.generatedIncludes = table_array<NativeGeneratedInclude>(table, "generated-includes", path, false,
+          [](const Table &item, const std::string &field) {
+            strict_keys(item, {"generator", "path", "visibility"}, field);
+            return NativeGeneratedInclude{visibility_value(required_string(item, "visibility", field), field + ".visibility", item.get("visibility")),
+                required_string(item, "generator", field), optional_string(item, "path", field).value_or(".")};
+          });
       if (const auto *uses = table.get("feature-uses"))
         if (as_array(*uses, path + ".feature-uses").size() > 256)
           fail(ParseErrorCode::invalid_value, path + ".feature-uses", "a target supports at most 256 conditional uses", uses);
@@ -215,35 +343,7 @@ namespace vix::engine::native
             strict_keys(group, {"sources", "when"}, field);
             NativeTarget::SourceGroup result;
             result.sources = string_array(required(group, "sources", field), field + ".sources");
-            const auto &when = as_table(required(group, "when", field), field + ".when");
-            strict_keys(when, {"os", "architecture"}, field + ".when");
-            for (const auto key : {"os", "architecture"})
-              if (const auto *node = when.get(key))
-              {
-                const auto name = field + ".when." + key;
-                const auto &values = as_array(*node, name);
-                if (values.empty()) fail(ParseErrorCode::invalid_value, name, "platform selection must not be empty", node);
-                if (values.size() > (std::string_view{key} == "os" ? 5U : 7U))
-                  fail(ParseErrorCode::invalid_value, name, "platform selection exceeds the supported value count", node);
-                std::size_t index = 0;
-                for (const auto &entry : values)
-                {
-                  const auto element = name + "[" + std::to_string(index++) + "]";
-                  const auto value = string_value(entry, element);
-                  if (std::string_view{key} == "os")
-                  {
-                    const auto parsed = parse_native_operating_system(value);
-                    if (!parsed) fail(ParseErrorCode::invalid_value, element, "expected linux, windows, macos, android or wasi", &entry);
-                    result.operatingSystems.push_back(*parsed);
-                  }
-                  else
-                  {
-                    const auto parsed = parse_native_architecture(value);
-                    if (!parsed) fail(ParseErrorCode::invalid_value, element, "expected x86_64, aarch64, i686, arm, riscv64, wasm32 or wasm64", &entry);
-                    result.architectures.push_back(*parsed);
-                  }
-                }
-              }
+            parse_platform_condition(required(group, "when", field), field, result.operatingSystems, result.architectures);
             return result;
           });
       if (const auto standard = optional_string(table, "cxx-standard", path))
@@ -299,6 +399,8 @@ namespace vix::engine::native
           for (auto &component : visibility_array(sdk, key, path + ".sdk"))
             target.sdkRequirements.push_back({visibility, std::move(component)});
       }
+      if (table.contains("artifact-role") && !target.artifact)
+        fail(ParseErrorCode::invalid_value, path + ".artifact-role", "artifact-role requires an imported library", table.get("artifact-role"));
       return target;
     }
 
@@ -307,7 +409,7 @@ namespace vix::engine::native
       NativeProject project;
       project.format = format_value(root, 2);
       if (project.format == 1) strict_keys(root, {"format", "project", "packages", "targets", "tests"}, "");
-      else strict_keys(root, {"format", "project", "packages", "targets", "tests", "workspace", "features"}, "");
+      else strict_keys(root, {"format", "project", "packages", "targets", "tests", "workspace", "features", "generators"}, "");
       const auto &projectNode = required(root, "project", "");
       const auto &projectTable = as_table(projectNode, "project");
       if (project.format == 1) strict_keys(projectTable, {"name", "cxx-standard"}, "project");
@@ -328,6 +430,10 @@ namespace vix::engine::native
       if (const auto standard = optional_string(projectTable, "cxx-standard", "project"))
         project.cxxStandard = standard_value(*standard, "project.cxx-standard", projectTable.get("cxx-standard"));
       project.packages = requirements(root, "");
+      if (const auto *node = root.get("generators"))
+        if (as_array(*node, "generators").size() > 256)
+          fail(ParseErrorCode::invalid_value, "generators", "a project supports at most 256 generators", node);
+      project.generators = table_array<NativeGenerator>(root, "generators", "", false, generator_value);
       if (const auto *workspaceNode = root.get("workspace"))
       {
         const auto &workspace = as_table(*workspaceNode, "workspace");

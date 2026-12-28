@@ -14,7 +14,8 @@ namespace vix::engine::native
   }
   bool has_native_feature_configuration(const NativeProject &project) noexcept
   {
-    return !project.features.empty() || !project.enabledFeatures.empty() ||
+    return std::any_of(project.generators.begin(), project.generators.end(), [](const auto &generator) { return !generator.requiresFeatures.empty(); }) ||
+        !project.features.empty() || !project.enabledFeatures.empty() ||
         std::any_of(project.members.begin(), project.members.end(), [](const auto &member) { return !member.requiresFeatures.empty(); }) ||
         std::any_of(project.targets.begin(), project.targets.end(), [](const auto &target) {
           return !target.requiresFeatures.empty() || !target.featureUses.empty() ||
@@ -50,6 +51,8 @@ namespace vix::engine::native
       }
     };
     references(project.enabledFeatures, "project.features");
+    for (const auto &generator : project.generators)
+      references(generator.requiresFeatures, "generators." + generator.name + ".requires-features");
     for (const auto &member : project.members)
       references(member.requiresFeatures, "workspace.members." + member.name + ".requires-features");
     for (const auto &feature : project.features)
@@ -118,6 +121,8 @@ namespace vix::engine::native
     result.project = project;
     auto &configured = *result.project;
     configured.enabledFeatures.assign(enabled.begin(), enabled.end());
+    std::erase_if(configured.generators, [&](const auto &generator) { return !selected(generator.requiresFeatures, enabled); });
+    for (auto &generator : configured.generators) generator.requiresFeatures.clear();
     std::erase_if(configured.members, [&](const auto &member) { return !selected(member.requiresFeatures, enabled); });
     for (auto &member : configured.members) member.requiresFeatures.clear();
     std::erase_if(configured.targets, [&](const auto &target) { return !selected(target.requiresFeatures, enabled); });

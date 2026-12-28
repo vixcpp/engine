@@ -23,7 +23,7 @@ namespace vix::engine::native
     const auto *targets = &project.targets;
     if (!resolved.empty())
     {
-      for (const auto &target : project.targets) if (target.defaultBuild) roots.insert(target.name);
+      for (const auto &target : project.targets) if (target.defaultBuild && !target.hostTool) roots.insert(target.name);
       adapted.reserve(resolved.size());
       for (const auto &entry : resolved)
       {
@@ -49,7 +49,7 @@ namespace vix::engine::native
           if (!platform) platform = native_host_source_platform();
           conditional = select_native_sources(target, *platform);
           if (!conditional.valid()) { languages.issues = std::move(conditional.issues); return languages; }
-          if (conditional.sources.empty() && target.configuredSources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
+          if (conditional.sources.empty() && target.configuredSources.empty() && target.generatedSources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
           { languages.issues.push_back("native target has no sources for the selected platform: " + target.name); return languages; }
           sources = &conditional.sources;
         }
@@ -57,6 +57,9 @@ namespace vix::engine::native
           if (source_language(target, source) == NativeLanguage::c) languages.c = true;
           else languages.cxx = true;
         for (const auto &source : target.configuredSources)
+          if (source_language(target, source.output) == NativeLanguage::c) languages.c = true;
+          else languages.cxx = true;
+        for (const auto &source : target.generatedSources)
           if (source_language(target, source.output) == NativeLanguage::c) languages.c = true;
           else languages.cxx = true;
         if (target.artifact && target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx)
@@ -130,7 +133,7 @@ namespace vix::engine::native
     else
       for (const auto &target : targets)
         if (target.kind != TargetKind::interface_library && !target.artifact &&
-            (defaultTargets.empty() ? target.defaultBuild : defaultTargets.contains(target.name)))
+            (defaultTargets.empty() ? target.defaultBuild && !target.hostTool : defaultTargets.contains(target.name)))
           roots.push_back(target.name);
     auto result = resolve_target_closure(targets, roots);
     if (result.valid() && result.selected.empty())

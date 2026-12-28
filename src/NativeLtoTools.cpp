@@ -77,7 +77,8 @@ namespace vix::engine::native::detail
   NativeLtoTools observe_native_lto_tools(std::string_view compiler,
       NativeLanguage language, const std::filesystem::path &root,
       const std::vector<std::string> &linkOptions, bool linking,
-      const process::ObservationOptions *observation, InputFingerprintSession *fingerprints)
+      const process::ObservationOptions *observation, InputFingerprintSession *fingerprints,
+      const NativeToolchainEnvironment *environment)
   {
     namespace fs = std::filesystem;
     NativeLtoTools result;
@@ -90,7 +91,7 @@ namespace vix::engine::native::detail
     options.ownProcessGroup = true;
     options.sink = {};
     options.inheritOutput = false;
-    const auto identity = native_toolchain_identity(root, compiler, &options, language);
+    const auto identity = native_toolchain_identity(root, compiler, &options, language, environment);
     if (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")
     { result.issue = "interprocedural optimization requires an identified GNU-compatible native compiler"; return result; }
     std::map<fs::path, NativeConfigurationInput> inputs;
@@ -99,7 +100,7 @@ namespace vix::engine::native::detail
       auto path = name.is_absolute() ? name : root / name;
       if (executable)
       {
-        const auto selected = resolve_executable_on_path(name, root);
+        const auto selected = resolve_native_executable(name, root, environment);
         if (!selected) return false;
         path = *selected;
       }
@@ -118,6 +119,7 @@ namespace vix::engine::native::detail
     process::Command query;
     query.workingDirectory = root;
     query.environment = {{"LC_ALL", "C"}};
+    if (environment) environment->apply(query);
     query.argv = {std::string{compiler}, "-flto", "-###"};
     if (linking) query.argv.insert(query.argv.end(), linkOptions.begin(), linkOptions.end());
     else query.argv.push_back("-c");
@@ -133,6 +135,7 @@ namespace vix::engine::native::detail
       process::Command selection;
       selection.workingDirectory = root;
       selection.environment = {{"LC_ALL", "C"}};
+      if (environment) environment->apply(selection);
       selection.argv = {std::string{compiler}};
       if (linking) vix::engine::detail::append_compiler_tool_search_options(selection.argv, linkOptions);
       selection.argv.push_back("-print-prog-name=" + std::string{tool});

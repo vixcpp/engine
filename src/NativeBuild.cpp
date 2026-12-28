@@ -333,9 +333,7 @@ namespace vix::engine
           languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage);
       if (cancelled()) return result;
       const auto platform = native::native_platform_identity();
-      const auto architecture = platform.substr(0, platform.find('-'));
-      if ((tools.compilerFamily != "gcc" && tools.compilerFamily != "clang") ||
-          tools.compilerTarget.find("linux") == std::string::npos || !tools.compilerTarget.starts_with(architecture))
+      if (!native::native_linux_host_toolchain_compatible(tools))
       { fail(result, "native Engine currently requires GCC or Clang targeting the Linux host", ExecutionStatus::Unsupported, 2); return result; }
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)
@@ -352,24 +350,45 @@ namespace vix::engine
           "native-engine", request.diagnosticMode);
       if (request.clean && !native::reset_native_build_state_context(result.context, result.diagnostic))
       { fail(result, result.diagnostic); return result; }
+      auto configurationInputs = request.configurationInputs;
+      if (workspace)
+        configurationInputs.insert(configurationInputs.end(), workspace->configurationInputs.begin(), workspace->configurationInputs.end());
+      else configurationInputs.push_back({manifest, documentIdentity});
+      const bool needsPreparation = native::has_native_generation(result.project) ||
+          std::any_of(resolvedTargets->begin(), resolvedTargets->end(), [](const auto &entry) {
+            return entry.generation || entry.target.hostTool || !entry.target.generatedSources.empty() ||
+                !entry.target.generatedIncludes.empty() || !entry.target.generatorUses.empty();
+          });
+      const native::NativeGeneratedInputs *generated = nullptr;
+      if (needsPreparation)
+      {
+        NativePreparationRequest preparation;
+        preparation.plan = native::plan_native_generation(result.project, *resolvedTargets, root, requestedTarget, defaultTargets);
+        preparation.projectRoot = root; preparation.stateRoot = result.context.backendDir / ".vix-generators";
+        preparation.configurationIdentity = result.context.id;
+        preparation.targetPlatform = native::native_source_platform_from_identity(platform);
+        preparation.configurationInputs = configurationInputs;
+        preparation.host = request.host;
+        Options options; options.jobs = request.jobs; options.stopRequested = request.stopRequested;
+        result.preparation = prepare_native_inputs(preparation, options, signals);
+        if (!result.preparation.success())
+        {
+          result.execution = result.preparation.execution; result.diagnostic = result.preparation.diagnostic; return result;
+        }
+        generated = &result.preparation.inputs;
+      }
       const auto prefix = request.usage ? request.usage->prefix : std::filesystem::path{};
       if (resolvedTargets->empty())
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
             identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr,
-            compileTest ? &*compileTest : nullptr);
+            compileTest ? &*compileTest : nullptr, generated);
       else
         result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
             requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets,
-            compileTest ? &*compileTest : nullptr);
-      result.plan.configurationInputs.insert(result.plan.configurationInputs.end(), request.configurationInputs.begin(), request.configurationInputs.end());
-      if (workspace)
-      {
-        result.plan.configurationInputs.insert(result.plan.configurationInputs.end(),
-            workspace->configurationInputs.begin(), workspace->configurationInputs.end());
-        native::name_workspace_artifacts(result.plan, *workspace, request.target);
-      }
-      else result.plan.configurationInputs.push_back({manifest, documentIdentity});
+            compileTest ? &*compileTest : nullptr, generated);
+      result.plan.configurationInputs.insert(result.plan.configurationInputs.end(), configurationInputs.begin(), configurationInputs.end());
+      if (workspace) native::name_workspace_artifacts(result.plan, *workspace, request.target);
       if (cancelled())
       { (void)native::publish_native_plan_outputs(result.plan, result.execution, result.diagnostic); return result; }
       Options options;
@@ -377,6 +396,15 @@ namespace vix::engine
       options.stopRequested = request.stopRequested;
       auto completed = execute_native_plan_impl(result.plan, options, &signals);
       static_cast<NativePlanExecution &>(result) = std::move(completed);
+      if (needsPreparation)
+      {
+        result.execution.tasksRun += result.preparation.execution.tasksRun;
+        result.execution.tasksSkipped += result.preparation.execution.tasksSkipped;
+        result.execution.diagnosticsComplete = result.execution.diagnosticsComplete && result.preparation.execution.diagnosticsComplete;
+        result.execution.events.insert(result.execution.events.begin(), result.preparation.execution.events.begin(), result.preparation.execution.events.end());
+        result.execution.diagnostics.insert(result.execution.diagnostics.begin(), result.preparation.execution.diagnostics.begin(), result.preparation.execution.diagnostics.end());
+        result.execution.taskResults.insert(result.execution.taskResults.begin(), result.preparation.execution.taskResults.begin(), result.preparation.execution.taskResults.end());
+      }
       return result;
     }();
     // The transaction lock and process-wide signal ownership have both ended.

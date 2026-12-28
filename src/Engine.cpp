@@ -154,10 +154,26 @@ namespace vix::engine
 
     for (const auto &task : options.tasks)
       if (task.generation)
+        for (const auto &[name, files] : task.generation->priorOutputs)
+        {
+          (void)files;
+          if (byId.contains(name)) return invalid_plan("prior generated producer aliases a live task: " + name);
+        }
+
+    for (const auto &task : options.tasks)
+      if (task.generation)
         for (const auto &input : task.generation->inputs)
           if (!input.producer.empty())
           {
             const auto producer = byId.find(input.producer);
+            const auto prior = task.generation->priorOutputs.find(input.producer);
+            if (prior != task.generation->priorOutputs.end())
+            {
+              if (producer != byId.end() || !prior->second || prior->second->files.size() > 256 ||
+                  std::none_of(prior->second->files.begin(), prior->second->files.end(), [&](const auto &file) { return file.name == input.output; }))
+                return invalid_plan("prior generated input is ambiguous or does not name an observed output: " + input.producer);
+              continue;
+            }
             if (producer == byId.end() || !producer->second.task->generation ||
                 std::find(producer->second.task->generation->outputs.begin(), producer->second.task->generation->outputs.end(), input.output) ==
                     producer->second.task->generation->outputs.end())
@@ -313,7 +329,7 @@ namespace vix::engine
           const auto *processTask = &task;
           if (requested.generation)
           {
-            std::map<std::string, std::shared_ptr<const GeneratedFileSet>> dependencies;
+            auto dependencies = requested.generation->priorOutputs;
             {
               std::lock_guard<std::mutex> lock(generationMutex);
               for (const auto &id : requested.deps)

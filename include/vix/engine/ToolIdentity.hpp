@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <vix/engine/ExecutableLookup.hpp>
+#include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/Process.hpp>
 
 namespace vix::engine
@@ -35,11 +36,12 @@ namespace vix::engine
   }
 
   inline std::string executable_file_identity(std::string_view name,
-                                               const std::filesystem::path &workingDirectory = {})
+                                               const std::filesystem::path &workingDirectory = {},
+                                               const native::NativeToolchainEnvironment *environment = nullptr)
   {
     namespace fs = std::filesystem;
     if (name.empty()) return "missing tool name";
-    const auto selected = vix::engine::resolve_executable_on_path(fs::path{name}, workingDirectory);
+    const auto selected = vix::engine::native::resolve_native_executable(fs::path{name}, workingDirectory, environment);
     if (!selected) return "unresolved:" + std::string{name};
     std::error_code ec;
     const auto canonical = fs::canonical(*selected, ec);
@@ -59,30 +61,33 @@ namespace vix::engine
                                           std::string_view selection,
                                           const std::vector<std::string> &linkOptions = {},
                                           const process::ObservationOptions *observation = nullptr,
-                                          const std::filesystem::path &workingDirectory = {})
+                                          const std::filesystem::path &workingDirectory = {},
+                                          const native::NativeToolchainEnvironment *environment = nullptr)
   {
     if (compiler.empty()) return "unresolved-compiler-linker";
 #ifdef _WIN32
     (void)linkOptions;
     (void)observation;
     (void)workingDirectory;
+    (void)environment;
     return "compiler-selected:" + std::string{compiler} + ':' + std::string{selection};
 #else
     const std::string linker = linker_executable_name(selection);
-    const auto selectedCompiler = vix::engine::resolve_executable_on_path(
-        std::filesystem::path{compiler});
+    const auto selectedCompiler = native::resolve_native_executable(
+        std::filesystem::path{compiler}, workingDirectory, environment);
     if (!selectedCompiler)
       return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
     std::ifstream input(*selectedCompiler, std::ios::binary);
     char magic[2]{};
     if (input.read(magic, sizeof(magic)) && magic[0] == '#' && magic[1] == '!')
-      return "compiler-script-linker:" + executable_file_identity(compiler) + ':' + linker;
+      return "compiler-script-linker:" + executable_file_identity(compiler, workingDirectory, environment) + ':' + linker;
     vix::engine::process::Command query;
     query.argv = {selectedCompiler->string()};
     query.workingDirectory = workingDirectory;
     detail::append_compiler_tool_search_options(query.argv, linkOptions);
     query.argv.push_back("-print-prog-name=" + linker);
     query.environment.emplace_back("LC_ALL", "C");
+    if (environment) environment->apply(query);
     query.mergeStdErr = false;
     process::Result result;
     if (observation)
@@ -100,7 +105,7 @@ namespace vix::engine
     if (end != std::string::npos) selected.resize(end);
     if (selected.empty())
       return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
-    return executable_file_identity(selected, workingDirectory);
+    return executable_file_identity(selected, workingDirectory, environment);
 #endif
   }
 }

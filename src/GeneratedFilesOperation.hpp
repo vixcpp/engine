@@ -34,6 +34,7 @@ namespace vix::engine::detail
     struct Impl;
     std::unique_ptr<Impl> impl_;
   };
+  [[nodiscard]] bool generated_file_set_matches(const GeneratedFileSet &files, InputFingerprintSession &observations);
   [[nodiscard]] bool valid_generated_file_name(std::string_view value);
   [[nodiscard]] std::string generated_files_task_issue(const BuildTask &task);
 }
