@@ -1,13 +1,11 @@
 #ifndef VIX_ENGINE_TESTS_ENV_GUARD_HPP
 #define VIX_ENGINE_TESTS_ENV_GUARD_HPP
 
-#include <cstdlib>
+#include <vix/env/Env.hpp>
 #include <optional>
+#include <stdexcept>
 #include <string>
 
-#ifdef _WIN32
-#include <stdlib.h>
-#endif
 
 namespace vix::engine::tests
 {
@@ -17,8 +15,8 @@ namespace vix::engine::tests
     explicit EnvGuard(const char *name)
         : name_(name)
     {
-      if (const char *value = std::getenv(name))
-        oldValue_ = std::string(value);
+      if (const auto value = vix::env::get(name))
+        oldValue_ = value.value();
     }
 
     EnvGuard(const EnvGuard &) = delete;
@@ -33,22 +31,10 @@ namespace vix::engine::tests
     }
 
     void set(const std::string &value)
-    {
-#ifdef _WIN32
-      _putenv_s(name_.c_str(), value.c_str());
-#else
-      ::setenv(name_.c_str(), value.c_str(), 1);
-#endif
-    }
+    { if (!vix::env::set(name_, value).ok()) throw std::runtime_error("cannot set test environment variable"); }
 
     void unset()
-    {
-#ifdef _WIN32
-      _putenv_s(name_.c_str(), "");
-#else
-      ::unsetenv(name_.c_str());
-#endif
-    }
+    { if (!vix::env::unset(name_).ok()) throw std::runtime_error("cannot unset test environment variable"); }
 
   private:
     std::string name_;

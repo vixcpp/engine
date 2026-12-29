@@ -15,11 +15,11 @@
  */
 
 #include <vix/engine/ArtifactCache.hpp>
+#include <vix/env/Get.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -368,20 +368,20 @@ namespace vix::engine
     static std::optional<std::string> user_home_dir()
     {
 #ifdef _WIN32
-      const char *home = std::getenv("USERPROFILE");
-      if (home && *home)
-        return std::string(home);
+      const auto home = vix::env::get("USERPROFILE");
+      if (home && !home.value().empty())
+        return home.value();
 
-      const char *drive = std::getenv("HOMEDRIVE");
-      const char *path = std::getenv("HOMEPATH");
-      if (drive && *drive && path && *path)
-        return std::string(drive) + std::string(path);
+      const auto drive = vix::env::get("HOMEDRIVE");
+      const auto path = vix::env::get("HOMEPATH");
+      if (drive && !drive.value().empty() && path && !path.value().empty())
+        return drive.value() + path.value();
 
       return std::nullopt;
 #else
-      const char *home = std::getenv("HOME");
-      if (home && *home)
-        return std::string(home);
+      const auto home = vix::env::get("HOME");
+      if (home && !home.value().empty())
+        return home.value();
 
       return std::nullopt;
 #endif

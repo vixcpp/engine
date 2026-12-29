@@ -14,9 +14,9 @@
  *
  */
 #include <vix/engine/CMakeConfiguration.hpp>
+#include <vix/env/Get.hpp>
 
 #include <algorithm>
-#include <cstdlib>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -30,10 +30,10 @@ namespace vix::engine
   {
     std::string warning_check_cxx_compiler()
     {
-      const char *cxx = std::getenv("CXX");
+      const auto cxx = vix::env::get("CXX");
 
-      if (cxx && *cxx)
-        return cxx;
+      if (cxx && !cxx.value().empty())
+        return cxx.value();
 
       if (detail::executable_on_path("clang++"))
         return "clang++";
@@ -47,10 +47,10 @@ namespace vix::engine
     std::optional<std::string> warning_check_c_compiler(
         const std::string &cxxCompiler)
     {
-      const char *cc = std::getenv("CC");
+      const auto cc = vix::env::get("CC");
 
-      if (cc && *cc)
-        return std::string(cc);
+      if (cc && !cc.value().empty())
+        return cc.value();
 
       if (cxxCompiler == "clang++" && detail::executable_on_path("clang"))
         return std::string("clang");
@@ -125,10 +125,10 @@ namespace vix::engine
           "CMAKE_CXX_FLAGS",
           warning_check_cxx_flags(cxxCompiler));
 
-      if (!std::getenv("CXX"))
+      if (!vix::env::get("CXX"))
         vars.emplace_back("CMAKE_CXX_COMPILER", cxxCompiler);
 
-      if (!std::getenv("CC") && cCompiler)
+      if (!vix::env::get("CC") && cCompiler)
         vars.emplace_back("CMAKE_C_COMPILER", *cCompiler);
     }
 

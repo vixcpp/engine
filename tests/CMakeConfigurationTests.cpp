@@ -169,5 +169,18 @@ int main()
     assert(make_cmake_variables(options) == expected);
   }
 
+#ifndef _WIN32
+  // POSIX retains an explicitly empty variable; the CRT test guard on Windows
+  // removes a variable when assigned an empty value instead.
+  {
+    cxx.set(""); cc.set("");
+    CMakeConfigurationOptions options; options.warningCheck = true;
+    const auto variables = make_cmake_variables(options);
+    assert(std::none_of(variables.begin(), variables.end(), [](const auto &variable) {
+      return variable.first == "CMAKE_CXX_COMPILER" || variable.first == "CMAKE_C_COMPILER";
+    }));
+  }
+#endif
+
   return 0;
 }

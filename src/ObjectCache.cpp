@@ -16,6 +16,7 @@
 
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/env/Get.hpp>
 
 #include <algorithm>
 #include <array>
@@ -32,7 +33,6 @@
 #include <optional>
 #include <sstream>
 #include <system_error>
-#include <cstdlib>
 #include <utility>
 
 #if defined(__linux__) || defined(__APPLE__)
@@ -57,13 +57,13 @@ namespace vix::engine
     static fs::path global_object_cache_root()
     {
 #ifdef _WIN32
-      const char *home = std::getenv("USERPROFILE");
+      const auto home = vix::env::get("USERPROFILE");
 #else
-      const char *home = std::getenv("HOME");
+      const auto home = vix::env::get("HOME");
 #endif
 
-      if (home && *home)
-        return fs::path(home) / ".vix" / "cache" / "objects";
+      if (home && !home.value().empty())
+        return fs::path(home.value()) / ".vix" / "cache" / "objects";
 
       return fs::current_path() / ".vix" / "cache" / "objects";
     }

@@ -370,6 +370,14 @@ add_executable(vix_engine_cmake_configuration_tests
 target_link_libraries(vix_engine_cmake_configuration_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_cmake_configuration_tests COMMAND vix_engine_cmake_configuration_tests)
 
+foreach(_environment_test vix_engine_build_tools_tests vix_engine_toolchain_tests vix_engine_cmake_configuration_tests)
+  target_link_libraries(${_environment_test} PRIVATE vix::env)
+endforeach()
+add_executable(vix_engine_cache_environment_tests CacheEnvironmentTests.cpp)
+target_link_libraries(vix_engine_cache_environment_tests PRIVATE vix::engine vix::env)
+add_test(NAME vix_engine_cache_environment_tests COMMAND vix_engine_cache_environment_tests)
+
+
 add_executable(vix_engine_execution_planning_tests
   ExecutionPlanningTests.cpp
 )
