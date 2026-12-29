@@ -931,6 +931,52 @@ The native-to-CMake bridge continues to reject typed compilation requirements
 it cannot preserve. Other native toolchain backends must supply their own
 assertion-flag mapping; this is not a cross-platform qualification claim.
 
+## Native Path Definitions
+
+Format 2 can supply C/C++ string-literal macros for paths determined by the
+native build context:
+
+```toml
+[[targets.path-definitions]]
+name = "FIXTURE_BINARY"
+target = "fixture"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "SOURCE_ROOT"
+source = "."
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "SELECTED_COMPILER"
+tool = "c++"
+visibility = "private"
+```
+
+Each entry has exactly one origin: `target`, `source`, or `tool`. Names are
+unique macro identifiers, distinct from literal definitions on the same target.
+Visibility follows ordinary compilation requirements. UTF-8 path bytes are
+quoted as C/C++ string literals; no shell or template expansion occurs.
+
+A target origin names a non-interface target in the declaring source project.
+A complete build produces that artifact, without adding linkage or propagating
+its compilation requirements. Its path is metadata: changing the producer's
+bytes alone does not recompile the consumer. The artifact becomes available
+after successful build publication, not while compiling the consumer. Use
+explicit generators for data needed during compilation. Intermediate-only
+emission retains the complete context's path but does not build metadata-only
+producers. Source providers bind these references through
+`ResolvedNativeTarget::resolvedArtifactTargets`; Engine checks the owner and
+local target identity before using the bindings.
+
+A source origin is `.` or a normalized path contained within the declaring
+project, including workspace members. It names a path rather than declaring
+file contents as compiler inputs. A tool origin selects the actual `c`, `c++`,
+or `archiver` executable in the current host or target build context. Host-tool
+references use the host configuration and preserve their producer closure in
+generation input identities. External CMake projects keep their own authority;
+the native compatibility projection rejects path definitions it cannot preserve.
+
 ## Native Artifact Names and Shared Versions
 
 Format 2 keeps logical target identities separate from produced filenames:

@@ -103,6 +103,18 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
   target_compile_definitions(vix_engine_native_configured_header_tests PRIVATE
     VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  add_executable(vix_engine_native_path_definition_host_tests NativePathDefinitionHostTests.cpp)
+  target_compile_definitions(vix_engine_native_path_definition_host_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_link_libraries(vix_engine_native_path_definition_host_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_path_definition_host_tests COMMAND vix_engine_native_path_definition_host_tests)
+  set_tests_properties(vix_engine_native_path_definition_host_tests PROPERTIES TIMEOUT 120)
+  add_executable(vix_engine_native_path_definitions_tests NativePathDefinitionsTests.cpp)
+  target_compile_definitions(vix_engine_native_path_definitions_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_path_definitions_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_path_definitions_tests COMMAND vix_engine_native_path_definitions_tests)
+  set_tests_properties(vix_engine_native_path_definitions_tests PROPERTIES TIMEOUT 120)
   add_executable(vix_engine_native_assertions_tests NativeAssertionsTests.cpp)
   target_compile_definitions(vix_engine_native_assertions_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"

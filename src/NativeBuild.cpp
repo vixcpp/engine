@@ -492,7 +492,8 @@ namespace vix::engine
       if (needsPreparation)
       {
         NativePreparationRequest preparation;
-        preparation.plan = native::plan_native_generation(result.project, *resolvedTargets, root, requestedTarget, defaultTargets);
+        preparation.plan = native::plan_native_generation(result.project, *resolvedTargets, root, requestedTarget, defaultTargets,
+            !compileTest && native::native_emission_requires_final_artifact(request.controls));
         preparation.projectRoot = root; preparation.stateRoot = result.context.backendDir / ".vix-generators";
         preparation.configurationIdentity = result.context.id;
         preparation.targetPlatform = native::native_source_platform_from_identity(platform);

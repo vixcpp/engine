@@ -2,6 +2,7 @@
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
 #include "GeneratedFilesOperation.hpp"
+#include "NativePathDefinitions.hpp"
 #include "NativeFeatureNames.hpp"
 #include "NativeSourceSelectionInternal.hpp"
 #include <algorithm>
@@ -182,6 +183,12 @@ namespace vix::engine::native
   NativeGenerationPlan plan_native_generation(const NativeProject &project,
       const std::vector<ResolvedNativeTarget> &resolved, const std::filesystem::path &root,
       const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets)
+  { return plan_native_generation(project, resolved, root, requested, defaultTargets, true); }
+
+  NativeGenerationPlan plan_native_generation(const NativeProject &project,
+      const std::vector<ResolvedNativeTarget> &resolved, const std::filesystem::path &root,
+      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
+      bool materializeTargetArtifacts)
   {
     NativeGenerationPlan result;
     const auto fail = [&](std::string reason) { result.selection.issues.push_back(std::move(reason)); };
@@ -205,6 +212,7 @@ namespace vix::engine::native
         ResolvedNativeTarget entry;
         entry.localName = entry.buildName = target.name; entry.sourceRoot = root;
         entry.target = target; entry.resolvedUses = target.uses;
+        for (const auto &reference : target.pathDefinitions) if (!reference.target.empty()) entry.resolvedArtifactTargets.push_back(reference.target);
         entry.projectStandard = project.cxxStandard; entry.projectCStandard = project.cStandard; entry.projectFormat = project.format;
         if (!catalog->generators.empty()) entry.generation = catalog;
         result.targets.push_back(std::move(entry));
@@ -215,6 +223,7 @@ namespace vix::engine::native
     std::map<std::string, const ResolvedNativeTarget *> targets;
     using Owner = std::pair<std::string, std::filesystem::path>;
     std::map<Owner, std::shared_ptr<const NativeGenerationCatalog>> catalogs;
+    detail::NativePathDefinitionBindings artifactBindings(result.targets);
     for (const auto &entry : result.targets)
     {
       if (entry.buildName.empty() || !targets.emplace(entry.buildName, &entry).second)
@@ -229,6 +238,7 @@ namespace vix::engine::native
       else if (!entry.target.generatedSources.empty() || !entry.target.generatedIncludes.empty() || !entry.target.generatorUses.empty())
         fail("native target has generated references without its source owner's catalog: " + entry.buildName);
       auto target = entry.target; target.name = entry.buildName; target.uses = entry.resolvedUses;
+      if (!artifactBindings.apply(entry, target, result.selection.issues)) return result;
       selectionTargets.push_back(std::move(target));
     }
     if (!result.valid()) return result;
@@ -265,7 +275,7 @@ namespace vix::engine::native
           selectionRoots.insert(target.name);
     if (!resolved.empty() && !requested && selectionRoots.empty())
     { fail("native project has no default buildable targets"); return result; }
-    const auto selected = resolve_targets(selectionTargets, requested, selectionRoots);
+    const auto selected = resolve_targets(selectionTargets, requested, selectionRoots, materializeTargetArtifacts);
     if (!selected.valid()) { result.selection = selected; return result; }
     // IDs are opaque and domain-separated; a source-level spelling never
     // aliases a target, producer, or opposite-role compilation context.
@@ -330,6 +340,9 @@ namespace vix::engine::native
           { fail("host executables cannot be consumed as linkage dependencies: " + use.target); return result; }
           node.uses.push_back({use.visibility, targetId(role, use.target)});
         }
+        if (role == NativeBuildRole::host || materializeTargetArtifacts)
+          for (const auto &producer : entry.resolvedArtifactTargets)
+            node.uses.push_back({UsageVisibility::private_, targetId(role, producer)});
         const Owner owner{entry.packageNodeId, entry.sourceRoot};
         const auto useGenerator = [&](const std::string &name) {
           const auto identity = generatorId(role, owner, name);

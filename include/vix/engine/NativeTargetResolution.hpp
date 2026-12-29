@@ -40,11 +40,19 @@ namespace vix::engine::native
       const std::vector<NativeTarget> &targets,
       const std::vector<std::string> &roots);
 
+  // Explicit stage selection: omit path-only artifact availability edges for
+  // intermediate compiler outputs while retaining ordinary usage dependencies.
+  [[nodiscard]] TargetSelection resolve_target_closure(const std::vector<NativeTarget> &targets,
+      const std::vector<std::string> &roots, bool includeArtifactReferences);
+
   // Input edges must already name local or provider-resolved target identities.
   // This function performs no package acquisition and certifies no provenance.
   [[nodiscard]] TargetSelection resolve_targets(
       const std::vector<NativeTarget> &targets,
       const std::optional<std::string> &requested = std::nullopt,
       const std::set<std::string> &defaultTargets = {});
+  [[nodiscard]] TargetSelection resolve_targets(const std::vector<NativeTarget> &targets,
+      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
+      bool includeArtifactReferences);
 }
 #endif

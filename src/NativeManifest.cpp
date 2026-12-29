@@ -269,7 +269,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       if (const auto *runtime = table.get("runtime"))
@@ -288,6 +288,19 @@ namespace vix::engine::native
         strict_keys(value, {"version", "abi"}, field);
         target.sharedVersion = NativeSharedVersion{required_string(value, "version", field), required_string(value, "abi", field)};
       }
+      if (const auto *items = table.get("path-definitions"))
+        if (as_array(*items, path + ".path-definitions").size() > 256)
+          fail(ParseErrorCode::invalid_value, path + ".path-definitions", "a target supports at most 256 path definitions", items);
+      target.pathDefinitions = table_array<NativePathDefinition>(table, "path-definitions", path, false,
+          [](const Table &item, const std::string &field) {
+            strict_keys(item, {"name", "target", "source", "tool", "visibility"}, field);
+            const auto artifactTarget = optional_string(item, "target", field), source = optional_string(item, "source", field), tool = optional_string(item, "tool", field);
+            if (static_cast<unsigned>(artifactTarget.has_value()) + static_cast<unsigned>(source.has_value()) + static_cast<unsigned>(tool.has_value()) != 1 ||
+                (artifactTarget && artifactTarget->empty()) || (source && source->empty()) || (tool && tool->empty()))
+              fail(ParseErrorCode::invalid_discriminated_shape, field, "a path definition requires exactly one nonempty target, source or tool", &item);
+            return NativePathDefinition{visibility_value(required_string(item, "visibility", field), field + ".visibility", item.get("visibility")),
+                required_string(item, "name", field), artifactTarget.value_or(""), source.value_or(""), tool.value_or("")};
+          });
       target.requiresFeatures = feature_names(table, "requires-features", path);
       if (const auto *host = table.get("host-tool"))
       {

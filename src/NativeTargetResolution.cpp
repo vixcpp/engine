@@ -1,5 +1,6 @@
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
+#include "NativePathDefinitions.hpp"
 
 #include <algorithm>
 #include <map>
@@ -26,11 +27,13 @@ namespace vix::engine::native
     {
       for (const auto &target : project.targets) if (target.defaultBuild && !target.hostTool) roots.insert(target.name);
       adapted.reserve(resolved.size());
+      detail::NativePathDefinitionBindings artifactBindings(resolved);
       for (const auto &entry : resolved)
       {
         auto target = entry.target;
         target.name = entry.buildName;
         target.uses = entry.resolvedUses;
+        if (!artifactBindings.apply(entry, target, languages.issues)) return languages;
         adapted.push_back(std::move(target));
       }
       targets = &adapted;
@@ -39,6 +42,21 @@ namespace vix::engine::native
     { languages.issues.emplace_back("native project has no buildable targets"); return languages; }
     const auto selection = resolve_targets(*targets, requested, defaultTargets.empty() ? roots : defaultTargets);
     if (!selection.valid()) { languages.issues = selection.issues; return languages; }
+    // Path-valued definitions name artifacts in the complete build context.
+    // Resolve that context's tool identities even when only compiling inputs.
+    const bool artifactReferences = std::any_of(targets->begin(), targets->end(), [&](const auto &target) {
+      return selection.selected.contains(target.name) && std::any_of(target.pathDefinitions.begin(), target.pathDefinitions.end(), [](const auto &reference) { return !reference.target.empty(); }); });
+    std::optional<TargetSelection> linkInputs;
+    if (artifactReferences)
+    {
+      std::vector<std::string> compiledRoots;
+      for (const auto &target : *targets)
+        if (selection.selected.contains(target.name) && !target.artifact && target.kind != TargetKind::interface_library)
+          compiledRoots.push_back(target.name);
+      linkInputs = resolve_target_closure(*targets, compiledRoots, false);
+      if (!linkInputs->valid()) { languages.issues = linkInputs->issues; return languages; }
+      compileSelectedOnly = false;
+    }
     if (compileSelectedOnly)
     {
       if (requested) roots = {*requested};
@@ -50,8 +68,14 @@ namespace vix::engine::native
     }
     std::optional<NativeSourcePlatform> platform;
     for (const auto &target : *targets)
-      if (selection.selected.contains(target.name) && (!compileSelectedOnly || roots.contains(target.name)))
+      if (selection.selected.contains(target.name))
       {
+        for (const auto &reference : target.pathDefinitions)
+        {
+          if (reference.tool == "c") languages.c = true;
+          if (reference.tool == "c++") languages.cxx = true;
+        }
+        if (compileSelectedOnly && !roots.contains(target.name)) continue;
         NativeSourceSelection conditional;
         const auto *sources = &target.sources;
         if (!target.sourceGroups.empty())
@@ -72,16 +96,22 @@ namespace vix::engine::native
         for (const auto &source : target.generatedSources)
           if (source_language(target, source.output) == NativeLanguage::c) languages.c = true;
           else languages.cxx = true;
-        if (target.artifact && target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx)
+        if (target.artifact && (!linkInputs || linkInputs->selected.contains(target.name)) &&
+            target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx)
           languages.cxx = true;
         // The existing SDK usage metadata describes C++ components.
-        if (!target.sdkRequirements.empty()) languages.cxx = true;
+        if ((!linkInputs || linkInputs->selected.contains(target.name)) && !target.sdkRequirements.empty()) languages.cxx = true;
       }
     return languages;
   }
 
   TargetSelection resolve_target_closure(const std::vector<NativeTarget> &targets,
       const std::vector<std::string> &roots)
+  {
+    return resolve_target_closure(targets, roots, true);
+  }
+  TargetSelection resolve_target_closure(const std::vector<NativeTarget> &targets,
+      const std::vector<std::string> &roots, bool includeArtifactReferences)
   {
     TargetSelection result;
     std::map<std::string, const NativeTarget *> byName;
@@ -108,6 +138,8 @@ namespace vix::engine::native
         continue;
       }
       for (const auto &use : found->second->uses) pending.push_back(use.target);
+      if (includeArtifactReferences)
+        for (const auto &reference : found->second->pathDefinitions) if (!reference.target.empty()) pending.push_back(reference.target);
     }
     if (!result.valid()) return result;
 
@@ -118,6 +150,8 @@ namespace vix::engine::native
     {
       std::set<std::string> dependencies;
       for (const auto &use : byName.at(name)->uses) dependencies.insert(use.target);
+      if (includeArtifactReferences)
+        for (const auto &reference : byName.at(name)->pathDefinitions) if (!reference.target.empty()) dependencies.insert(reference.target);
       remaining[name] = dependencies.size();
       if (dependencies.empty()) ready.insert(name);
       for (const auto &dependency : dependencies) consumers[dependency].insert(name);
@@ -138,6 +172,12 @@ namespace vix::engine::native
       const std::optional<std::string> &requested,
       const std::set<std::string> &defaultTargets)
   {
+    return resolve_targets(targets, requested, defaultTargets, true);
+  }
+  TargetSelection resolve_targets(const std::vector<NativeTarget> &targets,
+      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
+      bool includeArtifactReferences)
+  {
     std::vector<std::string> roots;
     if (requested) roots.push_back(*requested);
     else
@@ -145,7 +185,7 @@ namespace vix::engine::native
         if (target.kind != TargetKind::interface_library && !target.artifact &&
             (defaultTargets.empty() ? target.defaultBuild && !target.hostTool : defaultTargets.contains(target.name)))
           roots.push_back(target.name);
-    auto result = resolve_target_closure(targets, roots);
+    auto result = resolve_target_closure(targets, roots, includeArtifactReferences);
     if (result.valid() && result.selected.empty())
       result.issues.emplace_back("native project has no buildable targets");
     return result;

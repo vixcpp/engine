@@ -294,6 +294,15 @@ namespace vix::engine::native
     std::vector<std::string> system; // Explicit platform-runtime dependencies.
   };
 
+  struct NativePathDefinition
+  {
+    UsageVisibility visibility{UsageVisibility::private_};
+    std::string name;
+    std::string target; // Exactly one target, source or tool path origin.
+    std::string source{}; // Relative to this target's owning source project.
+    std::string tool{}; // Selected c, c++, or archiver executable.
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -345,6 +354,7 @@ namespace vix::engine::native
     std::optional<std::string> libraryPrefix{};
     std::optional<NativeSharedVersion> sharedVersion{};
     std::optional<NativeImportedRuntime> runtime{};
+    std::vector<NativePathDefinition> pathDefinitions{};
   };
 
   [[nodiscard]] inline std::optional<bool> native_interprocedural_optimization(

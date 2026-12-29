@@ -2,6 +2,7 @@
 #include "NativeCompileRequirements.hpp"
 #include "PortableOutputPath.hpp"
 #include "NativeMacroDefinition.hpp"
+#include <vix/engine/NativeTargetResolution.hpp>
 #include "ConfiguredHeaderTemplate.hpp"
 #include "NativeSourceSelectionInternal.hpp"
 #include "NativeFeatureNames.hpp"
@@ -533,6 +534,58 @@ namespace vix::engine::native
       }
     }
 
+    bool hasArtifactDefinitions = false;
+    for (const auto &target : project.targets)
+    {
+      if (target.pathDefinitions.empty()) continue;
+      const auto field = target.name + ".path-definitions";
+      if (project.format != 2 || target.pathDefinitions.size() > 256)
+      { add(result, ProjectValidationCode::invalid_compile_definition, field, "path definitions require format 2 and at most 256 entries per target"); continue; }
+      std::set<std::string> names;
+      for (const auto &group : target.definitions)
+        for (const auto &value : group.values)
+          if (const auto name = detail::native_macro_identifier(value)) names.insert(std::string{*name});
+      for (const auto &reference : target.pathDefinitions)
+      {
+        const auto name = detail::native_macro_identifier(reference.name);
+        if (!name || *name != reference.name || !names.insert(reference.name).second)
+          add(result, ProjectValidationCode::invalid_compile_definition, field + ".name", "path macro names must be unique standard identifiers distinct from literal definitions");
+        if (!valid_visibility(reference.visibility) || !visibility_allowed(target.kind, reference.visibility) ||
+            (target.artifact && reference.visibility == UsageVisibility::private_))
+          add(result, ProjectValidationCode::invalid_visibility, field + ".visibility", "path definition visibility is invalid for this target kind");
+        const auto origins = static_cast<unsigned>(!reference.target.empty()) +
+            static_cast<unsigned>(!reference.source.empty()) + static_cast<unsigned>(!reference.tool.empty());
+        if (origins != 1)
+          add(result, ProjectValidationCode::invalid_compile_definition, field, "a path definition requires exactly one nonempty target, source or tool");
+        else if (!reference.source.empty())
+        {
+          if (reference.source.size() > 4096 || (reference.source != "." && normalize_project_relative_path(reference.source) != reference.source))
+            add(result, ProjectValidationCode::invalid_path, field + ".source", "source path must be '.' or a normalized path within its owning project");
+        }
+        else if (!reference.tool.empty())
+        {
+          if (reference.tool != "c" && reference.tool != "c++" && reference.tool != "archiver")
+            add(result, ProjectValidationCode::invalid_compile_definition, field + ".tool", "tool path must select c, c++ or archiver");
+        }
+        else
+        {
+          hasArtifactDefinitions = true;
+          const auto producer = targets.find(reference.target);
+          if (producer == targets.end())
+            add(result, ProjectValidationCode::unknown_target, field + ".target", "artifact definition references an unknown target: " + reference.target);
+          else if (producer->second->kind == TargetKind::interface_library)
+            add(result, ProjectValidationCode::invalid_target_kind_semantics, field + ".target", "an interface target has no artifact path");
+        }
+      }
+    }
+    if (hasArtifactDefinitions)
+    {
+      std::vector<std::string> roots; for (const auto &target : project.targets) roots.push_back(target.name);
+      const auto availability = resolve_target_closure(project.targets, roots);
+      for (const auto &issue : availability.issues)
+        if (issue.find("cyclic") != issue.npos)
+          add(result, ProjectValidationCode::target_cycle, "targets.path-definitions", issue);
+    }
     for (const auto &target : project.targets)
       for (const auto &use : target.uses)
         if (!targets.contains(use.target)) add(result, ProjectValidationCode::unknown_target, target.name, "unknown target reference: " + use.target);
@@ -635,7 +688,7 @@ namespace vix::engine::native
     std::optional<NativeSourcePlatform> host;
     auto check = [&](const std::string &raw, bool file, const std::string &subject, std::string_view role = "source", bool available = true)
     {
-      const auto normalized = normalize_project_relative_path(raw);
+      const auto normalized = role == "path definition" && raw == "." ? std::string{"."} : normalize_project_relative_path(raw);
       if (normalized.empty())
       {
         add(result, ProjectValidationCode::invalid_path, subject, "path must be relative, normalized, and remain inside project root");
@@ -674,7 +727,7 @@ namespace vix::engine::native
         ec.clear();
         add(result, ProjectValidationCode::invalid_path, subject, std::string{role} + " file does not exist");
       }
-      else if (!file && std::filesystem::exists(full, ec) && !std::filesystem::is_directory(full, ec))
+      else if (!file && role != "path definition" && std::filesystem::exists(full, ec) && !std::filesystem::is_directory(full, ec))
         add(result, ProjectValidationCode::invalid_path, subject, "include path exists but is not a directory");
       ec.clear();
     };
@@ -695,6 +748,8 @@ namespace vix::engine::native
     }
     for (const auto &target : project.targets)
     {
+      for (const auto &reference : target.pathDefinitions)
+        if (!reference.source.empty()) check(reference.source, false, target.name + ".path-definitions.source", "path definition");
       for (const auto &header : target.configuredHeaders) check(header.input, true, target.name + ".configured-headers.input", "template");
       for (const auto &source : target.configuredSources) check(source.input, true, target.name + ".configured-sources.input", "template");
       for (const auto &source : target.sources) check(source, true, target.name);

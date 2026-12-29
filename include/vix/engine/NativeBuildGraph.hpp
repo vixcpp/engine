@@ -32,6 +32,9 @@ namespace vix::engine::native
       std::optional<CStandard> projectCStandard{};
       // One immutable catalog per owning source project, shared by its targets.
       std::shared_ptr<const NativeGenerationCatalog> generation{};
+      // One provider-bound build identity for each artifact-valued definition.
+      // These provide artifact availability, not linkage or usage propagation.
+      std::vector<std::string> resolvedArtifactTargets{};
     };
 }
 #endif

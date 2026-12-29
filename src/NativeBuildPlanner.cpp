@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeArtifactNaming.hpp"
+#include "NativePathDefinitions.hpp"
 #include "NativeImportedRuntime.hpp"
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
@@ -321,7 +322,8 @@ namespace vix::engine::native
                              const std::map<std::string, std::optional<CStandard>> &ownerCMinima,
                              std::optional<CStandard> projectCStandard, CStandard &cStandard,
                              NativeCompileOptions &compile, bool cxx, std::string &conflict,
-                             const std::map<std::string, std::vector<IncludeRequirement>> &configuredIncludes)
+                             const std::map<std::string, std::vector<IncludeRequirement>> &configuredIncludes,
+                             const std::map<std::string, std::vector<CompileDefinitions>> &pathDefinitions)
     {
       std::vector<const NativeTarget *> pending{targets.at(name)};
       while (!pending.empty())
@@ -353,6 +355,10 @@ namespace vix::engine::native
         for (const auto &group : target->definitions)
           if (group.visibility != UsageVisibility::private_)
             definitions.insert(definitions.end(), group.values.begin(), group.values.end());
+        if (const auto found = pathDefinitions.find(target->name); found != pathDefinitions.end())
+          for (const auto &group : found->second)
+            if (group.visibility != UsageVisibility::private_)
+              definitions.insert(definitions.end(), group.values.begin(), group.values.end());
         for (const auto &requirement : target->systemRequirements)
           if (requirement.visibility != UsageVisibility::private_ && requirement.kind == SystemRequirementKind::threads)
             threads = true;
@@ -952,7 +958,7 @@ namespace vix::engine::native
         }
     }
     const auto &project = selectedProject ? *selectedProject : declaredProject;
-    const bool produceFinal = native_emission_requires_final_artifact(controls);
+    const bool produceFinal = !compileTest && native_emission_requires_final_artifact(controls);
     const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
     plan.role = role;
@@ -1024,7 +1030,7 @@ namespace vix::engine::native
     }
 
     const auto selection = vix::engine::native::resolve_targets(
-        project.targets, requestedTarget, defaultTargets);
+        project.targets, requestedTarget, defaultTargets, produceFinal);
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
@@ -1128,7 +1134,10 @@ namespace vix::engine::native
     }
 
 
-    bool needsC = false;
+    bool needsC = std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+      return std::any_of(targets.at(name)->pathDefinitions.begin(), targets.at(name)->pathDefinitions.end(),
+          [](const auto &reference) { return reference.tool == "c"; });
+    });
     for (const auto &name : selected)
       if (produceFinal || exposedTargets.contains(name))
       for (const auto &source : sourcesOf(*targets.at(name)))
@@ -1224,6 +1233,48 @@ namespace vix::engine::native
       if (!plan.issues.empty()) return plan;
     }
     plan.sdkUsage = sdkUsage;
+    std::optional<fs::path> selectedArchiver;
+    const auto archiverPath = [&]() -> const std::optional<fs::path> & {
+      if (!selectedArchiver)
+      {
+        const auto ar = native_environment_value(environment, "AR").value_or("");
+        selectedArchiver = resolve_native_executable(!ar.empty() ? fs::path{ar} : fs::path{"ar"}, plan.projectRoot, environment);
+        if (!selectedArchiver) plan.issues.push_back("native archiver was not found");
+      }
+      return selectedArchiver;
+    };
+    std::map<std::string, std::vector<CompileDefinitions>> pathDefinitions;
+    for (const auto &name : selected)
+      for (const auto &reference : targets.at(name)->pathDefinitions)
+      {
+        fs::path location;
+        if (!reference.target.empty())
+        {
+          const auto &producer = *targets.at(reference.target);
+          if ((role == NativeBuildRole::target && producer.hostTool) || (producer.artifact && producer.artifactRole != role))
+          { plan.issues.push_back("artifact definition producer role is incompatible with its build context: " + name + "." + reference.name); return plan; }
+          location = producer.artifact ? (plan.projectRoot / *producer.artifact).lexically_normal() :
+              plan.buildRoot / detail::linux_native_artifact_names(producer).primary;
+        }
+        else if (!reference.source.empty())
+        {
+          const auto owner = argumentRoots.find(name);
+          const std::u8string path(reference.source.begin(), reference.source.end());
+          location = owner == argumentRoots.end() ? plan.projectRoot : owner->second;
+          if (reference.source != ".") location = (location / fs::path{path}).lexically_normal();
+        }
+        else if (reference.tool == "c") location = plan.cCompiler;
+        else if (reference.tool == "c++") location = plan.compiler;
+        else if (reference.tool == "archiver")
+        {
+          const auto &archiver = archiverPath();
+          if (!archiver) return plan;
+          location = *archiver;
+        }
+        else { plan.issues.push_back("invalid native tool path definition: " + name + "." + reference.name); return plan; }
+        if (location.empty()) { plan.issues.push_back("selected tool path is unavailable: " + name + "." + reference.name); return plan; }
+        pathDefinitions[name].push_back({reference.visibility, {reference.name + "=" + detail::native_path_literal(location)}});
+      }
 
     std::error_code ec;
     fs::create_directories(plan.buildRoot, ec);
@@ -1522,6 +1573,10 @@ namespace vix::engine::native
       for (const auto &group : target.definitions)
         if (group.visibility != UsageVisibility::interface_)
           definitions.insert(definitions.end(), group.values.begin(), group.values.end());
+      if (const auto found = pathDefinitions.find(name); found != pathDefinitions.end())
+        for (const auto &group : found->second)
+          if (group.visibility != UsageVisibility::interface_)
+            definitions.insert(definitions.end(), group.values.begin(), group.values.end());
       for (const auto &requirement : target.systemRequirements)
         if (requirement.visibility != UsageVisibility::interface_ && requirement.kind == SystemRequirementKind::threads)
           threads = true;
@@ -1530,7 +1585,7 @@ namespace vix::engine::native
         {
           std::string conflict;
           if (!append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads,
-              projectStandard, cxxStandard, ownerCMinima, project.cStandard, cStandard, compile, hasCxx, conflict, configuredIncludes))
+              projectStandard, cxxStandard, ownerCMinima, project.cStandard, cStandard, compile, hasCxx, conflict, configuredIncludes, pathDefinitions))
           { plan.issues.push_back("target " + name + ": " + conflict); return false; }
         }
       for (const auto &requirement : target.sdkRequirements)
@@ -2093,14 +2148,12 @@ namespace vix::engine::native
       std::vector<std::string> linkArgv;
       if (target.kind == TargetKind::static_library)
       {
-        const auto ar = native_environment_value(environment, "AR").value_or("");
-        const auto selectedArchiver = resolve_native_executable(!ar.empty() ? fs::path{ar} : fs::path{"ar"}, plan.projectRoot, environment);
-        if (!selectedArchiver)
-        { plan.issues.push_back("native archiver was not found"); return false; }
+        const auto &archiver = archiverPath();
+        if (!archiver) return false;
         if (ipo.value_or(false))
         {
           if (!ltoFingerprints) ltoFingerprints.emplace();
-          const auto input = detail::observe_native_tool_file(*selectedArchiver, *ltoFingerprints);
+          const auto input = detail::observe_native_tool_file(*archiver, *ltoFingerprints);
           if (!input) { plan.issues.push_back("cannot verify the selected LTO archiver"); return false; }
           const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(), [&](const auto &item) { return item.path == input->path; });
           if (previous == plan.toolchainInputs.end()) plan.toolchainInputs.push_back(*input);
@@ -2108,7 +2161,7 @@ namespace vix::engine::native
           { plan.issues.push_back("LTO archiver changed during planning"); return false; }
           ltoLinkIdentity = detail::native_tool_input_identity(*input);
         }
-        linkArgv = {selectedArchiver->string(), "rcs"};
+        linkArgv = {archiver->string(), "rcs"};
         linkArgv.push_back(targetOutput.string());
         for (const auto &object : objects)
           linkArgv.push_back(object.string());
@@ -2482,9 +2535,11 @@ namespace vix::engine::native
     std::set<std::string> identities;
     for (const auto &entry : graph)
       identities.insert(entry.buildName);
+    detail::NativePathDefinitionBindings artifactBindings(graph);
     for (const auto &entry : graph)
     {
       NativeTarget target = entry.target;
+      if (!artifactBindings.apply(entry, target, invalid.issues)) continue;
       argumentRoots.emplace(entry.buildName, entry.sourceRoot);
       // Preserve usage declarations independently of the frozen compilation
       // default; a root default must not become another member's requirement.
