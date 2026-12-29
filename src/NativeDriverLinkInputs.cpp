@@ -3,6 +3,7 @@
 #include "CompilerToolQueryDirectory.hpp"
 #include "NativeLtoTools.hpp"
 #include "NativePathBindings.hpp"
+#include "AppleTextStub.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/ToolIdentity.hpp>
@@ -128,7 +129,7 @@ namespace vix::engine::native::detail
         const auto parent = path.parent_path(); if (parent.empty() || parent == path) return false; path = parent;
       }
     };
-    std::vector<fs::path> roots;
+    std::vector<fs::path> roots, frameworkRoots;
     fs::path sysroot;
     const auto &arguments = *selected;
     for (std::size_t index = 1; index < arguments.size(); ++index)
@@ -142,11 +143,64 @@ namespace vix::engine::native::detail
     for (std::size_t index = 1; index < arguments.size(); ++index)
       if (arguments[index] == "-L" && index + 1 < arguments.size()) roots.push_back(absolute(arguments[++index]));
       else if (arguments[index].starts_with("-L") && arguments[index].size() > 2) roots.push_back(absolute(fs::path{arguments[index].substr(2)}));
+      else if (platform.operatingSystem == NativeOperatingSystem::macos && arguments[index] == "-F" && index + 1 < arguments.size()) frameworkRoots.push_back(absolute(arguments[++index]));
+      else if (platform.operatingSystem == NativeOperatingSystem::macos && arguments[index].starts_with("-F") && arguments[index].size() > 2) frameworkRoots.push_back(absolute(fs::path{arguments[index].substr(2)}));
+    if (platform.operatingSystem == NativeOperatingSystem::macos && !sysroot.empty())
+    {
+      roots.push_back(sysroot / "usr/lib");
+      frameworkRoots.push_back(sysroot / "System/Library/Frameworks");
+      frameworkRoots.push_back(sysroot / "Library/Frameworks");
+    }
     if (roots.size() > 128) { result.issue = "target runtime library search exceeds 128 directories"; return result; }
+    if (frameworkRoots.size() > 128) { result.issue = "target SDK framework search exceeds 128 directories"; return result; }
     for (const auto &root : roots)
       if (!bindings(root) || !parentObservation(root)) { result.issue = "cannot observe target runtime library search"; return result; }
+    for (const auto &root : frameworkRoots)
+      if (!bindings(root) || !parentObservation(root)) { result.issue = "cannot observe target SDK framework search"; return result; }
     std::function<bool(const fs::path &, bool)> admit;
     std::function<bool(std::string_view, bool)> library;
+    // Refuse competing stub/image providers instead of guessing a linker's
+    // version-dependent preference. Both misses and path bindings are observed.
+    const auto appleCandidate = [&](const fs::path &image) -> std::optional<fs::path> {
+      auto stub = image;
+      if (stub.extension() == ".dylib") stub.replace_extension(".tbd");
+      else stub += ".tbd";
+      std::optional<fs::path> found;
+      for (const auto &path : {stub, image})
+      {
+        if (!bindings(path) || !observe(path) || !parentObservation(path.parent_path()))
+        { result.issue = "cannot observe macOS SDK image/text-stub lookup: " + path.string(); return std::nullopt; }
+        std::error_code error; const auto status = fs::status(path, error);
+        if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) continue;
+        if (error || (fs::exists(status) && !fs::is_regular_file(status)))
+        { result.issue = "macOS SDK image/text-stub lookup is unreadable or not a regular file: " + path.string(); return std::nullopt; }
+        if (fs::is_regular_file(status))
+        {
+          if (found) { result.issue = "ambiguous macOS SDK input has both image and text-stub providers: " + image.string(); return std::nullopt; }
+          found = path;
+        }
+      }
+      return found;
+    };
+    const auto appleInstallName = [&](std::string_view name) {
+      const fs::path logical{std::u8string{name.begin(), name.end()}};
+      if (sysroot.empty() || !logical.is_absolute() || !logical.has_filename() ||
+          std::any_of(logical.begin(), logical.end(), [](const auto &part) { return part == ".."; }))
+      { result.issue = "macOS SDK dependency requires an absolute install name within an observed sysroot: " + std::string{name}; return false; }
+      const auto selectedFile = appleCandidate(sysroot / logical.relative_path());
+      if (!selectedFile) { if (result.issue.empty()) result.issue = "macOS SDK dependency is missing or unreadable: " + std::string{name}; return false; }
+      return admit(*selectedFile, false);
+    };
+    const auto framework = [&](std::string_view name) {
+      if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\\0", 0, 3) != name.npos) return false;
+      for (const auto &root : frameworkRoots)
+      {
+        const auto file = appleCandidate(root / (std::string{name} + ".framework") / std::string{name});
+        if (!result.issue.empty()) return false;
+        if (file) return admit(*file, false);
+      }
+      result.issue = "selected target SDK framework is missing: " + std::string{name}; return false;
+    };
     library = [&](std::string_view name, bool staticOnly) {
       if (name.empty() || name.find_first_of("/\\\0", 0, 3) != name.npos) return false;
       std::vector<std::string> candidates;
@@ -167,6 +221,14 @@ namespace vix::engine::native::detail
       for (const auto &root : roots) for (const auto &candidate : candidates)
       {
         const auto path = root / candidate;
+        if (platform.operatingSystem == NativeOperatingSystem::macos && path.extension() == ".dylib")
+        {
+          const auto selectedFile = appleCandidate(path);
+          if (!result.issue.empty()) return false;
+          if (selectedFile) return admit(*selectedFile, staticOnly);
+          continue;
+        }
+        if (platform.operatingSystem == NativeOperatingSystem::macos && path.extension() == ".tbd") continue;
         if (!observe(path) || !parentObservation(path.parent_path())) return false;
         std::error_code error; const auto status = fs::status(path, error);
         if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) continue;
@@ -177,6 +239,9 @@ namespace vix::engine::native::detail
       result.issue = "selected target runtime library is missing: -l" + std::string{name}; return false;
     };
     admit = [&](const fs::path &declared, bool staticOnly) {
+      if (platform.operatingSystem == NativeOperatingSystem::macos &&
+          (activeScripts.contains(declared) || activeScripts.size() >= 32))
+      { result.issue = "macOS SDK dependency graph is cyclic or exceeds its depth limit"; return false; }
       if (!visit() || activeScripts.contains(declared)) return false;
       if (admitted.contains(declared)) return true;
       if (admitted.size() >= fileLimit || !bindings(declared) || !observe(declared) || !parentObservation(declared.parent_path())) return false;
@@ -193,10 +258,56 @@ namespace vix::engine::native::detail
       {
         const auto issue = native_artifact_target_issue(information, platform, information.archive || declared.extension() == ".a");
         if (!issue.empty()) { result.issue = "selected runtime artifact is incompatible: " + issue; return false; }
+        if (platform.operatingSystem == NativeOperatingSystem::macos)
+        {
+          activeScripts.insert(declared);
+          for (const auto &machine : information.machines)
+            if (machine.architecture == platform.architecture)
+              for (const auto &reference : machine.appleLibraries)
+                if (reference.kind != NativeAppleLibraryKind::identity && reference.kind != NativeAppleLibraryKind::rpath &&
+                    !appleInstallName(reference.name)) return false;
+          activeScripts.erase(declared);
+        }
         return true;
       }
       if (platform.operatingSystem == NativeOperatingSystem::macos)
-      { result.issue = "selected macOS runtime input requires compatible Mach-O/archive or supported SDK text-stub evidence: " + declared.string(); return false; }
+      {
+        if (staticOnly || size > 4 * 1024 * 1024)
+        { result.issue = "selected macOS SDK text stub is not a static archive or exceeds its metadata limit: " + declared.string(); return false; }
+        std::ifstream stream(declared, std::ios::binary);
+        std::string text(static_cast<std::size_t>(size), '\0'); stream.read(text.data(), static_cast<std::streamsize>(text.size()));
+        const auto stub = stream && stream.gcount() == static_cast<std::streamsize>(text.size()) ? parse_apple_text_stub(text) : AppleTextStub{};
+        if (!stub.valid()) { result.issue = "cannot qualify selected macOS SDK text stub: " + declared.string() + ": " + stub.issue; return false; }
+        const auto target = platform.architecture == NativeArchitecture::aarch64 ? std::string_view{"arm64-macos"} :
+            platform.architecture == NativeArchitecture::x86_64 ? std::string_view{"x86_64-macos"} : std::string_view{};
+        const auto applicable = [&](const auto &targets) { return !target.empty() && std::find(targets.begin(), targets.end(), target) != targets.end(); };
+        std::map<std::string, const AppleTextStubDocument *> embedded;
+        for (const auto &document : stub.documents)
+          if (applicable(document.targets) && !embedded.emplace(document.installName, &document).second)
+          { result.issue = "macOS SDK text stub has competing embedded providers for the selected target"; return false; }
+        if (!applicable(stub.documents.front().targets))
+        { result.issue = "macOS SDK text stub has no compatible architecture/platform target: " + declared.string(); return false; }
+        std::set<std::string> active, completeDocuments;
+        std::function<bool(const AppleTextStubDocument &, unsigned)> inspect;
+        inspect = [&](const AppleTextStubDocument &document, unsigned depth) {
+          if (depth > 32 || !visit() || active.contains(document.installName))
+          { result.issue = "macOS SDK text-stub reexport graph is cyclic or exceeds its depth/visit limit"; return false; }
+          if (completeDocuments.contains(document.installName)) return true;
+          active.insert(document.installName);
+          for (const auto &group : document.reexports)
+            if (applicable(group.targets))
+              for (const auto &name : group.libraries)
+              {
+                if (const auto found = embedded.find(name); found != embedded.end())
+                { if (!inspect(*found->second, depth + 1)) return false; }
+                else if (!appleInstallName(name)) return false;
+              }
+          active.erase(document.installName); completeDocuments.insert(document.installName); return true;
+        };
+        activeScripts.insert(declared);
+        if (!inspect(stub.documents.front(), 0)) return false;
+        activeScripts.erase(declared); return true;
+      }
       if (platform.operatingSystem == NativeOperatingSystem::wasi)
       { result.issue = "selected WASI runtime input is not a valid WebAssembly object or archive: " + declared.string(); return false; }
       if (size > 16384) return false;
@@ -279,6 +390,13 @@ namespace vix::engine::native::detail
       const std::string_view argument = arguments[index];
       if (platform.operatingSystem == NativeOperatingSystem::macos)
       {
+        if (argument == "-framework" || argument == "-weak_framework" || argument == "-reexport_framework")
+        {
+          if (++index == arguments.size() || !framework(arguments[index]))
+          { if (result.issue.empty()) result.issue = "cannot verify selected target SDK framework"; return result; }
+          continue;
+        }
+        if (argument == "-F") { if (++index == arguments.size()) { result.issue = "incomplete Apple framework search evidence"; return result; } continue; }
         if (argument == "-platform_version")
         {
           if (arguments.size() - index <= 3) { result.issue = "incomplete Apple linker platform evidence"; return result; }

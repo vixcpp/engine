@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace fs = std::filesystem;
 namespace n = vix::engine::native;
@@ -76,6 +77,43 @@ int main()
                 std::vector<n::NativeAppleBuildVersion>{{1, 0x000d0201, 0x000e0100}},
                 "Apple deployment facts lost their width or byte order");
       }
+    const auto reference = [&](std::uint32_t kind, std::string_view name, bool wide = true, bool little = true) {
+      auto bytes = object(1, wide, little);
+      const auto prefix = (kind & 0x7fffffffu) == 0x1c ? 12u : 24u;
+      const auto alignment = wide ? 8u : 4u;
+      const auto length = (prefix + name.size() + 1 + alignment - 1) / alignment * alignment;
+      std::string command(length, '\0');
+      number(command, 0, kind, little); number(command, 4, static_cast<std::uint32_t>(length), little);
+      number(command, 8, prefix, little); command.replace(prefix, name.size(), name);
+      bytes += command; number(bytes, 16, 2, little); number(bytes, 20, static_cast<std::uint32_t>(24 + length), little);
+      return bytes;
+    };
+    constexpr std::u8string_view utf8Name{u8"/SDK with spaces/\u00e9/libfixture.dylib"};
+    const std::string libraryName{utf8Name.begin(), utf8Name.end()};
+    for (const auto &[kind, expected] : std::vector<std::pair<std::uint32_t, n::NativeAppleLibraryKind>>{
+        {0xdu, n::NativeAppleLibraryKind::identity}, {0xcu, n::NativeAppleLibraryKind::load},
+        {0x80000018u, n::NativeAppleLibraryKind::weak}, {0x8000001fu, n::NativeAppleLibraryKind::reexport},
+        {0x80000023u, n::NativeAppleLibraryKind::upward}, {0x20u, n::NativeAppleLibraryKind::lazy},
+        {0x8000001cu, n::NativeAppleLibraryKind::rpath}})
+      for (const bool wide : {false, true})
+        for (const bool little : {false, true})
+        {
+          const auto value = inspect(reference(kind, libraryName, wide, little));
+          require(value.valid() && value.machines.size() == 1 && value.machines.front().appleLibraries ==
+              std::vector<n::NativeAppleLibraryReference>{{expected, libraryName}},
+              "Mach-O loader references lost their kind, bytes or byte order");
+        }
+    for (const auto &name : {std::string{}, std::string(4097, 'x'), std::string{"bad\npath"}, std::string{"bad\x1bpath"}})
+      require(!inspect(reference(0x8000001fu, name)).valid(), "invalid Mach-O loader string was accepted");
+    auto unterminated = reference(0x8000001fu, "fixture");
+    unterminated.replace(80, unterminated.size() - 80, unterminated.size() - 80, 'x');
+    require(inspect(unterminated).issue.find("unterminated") != std::string::npos, "unterminated Mach-O dependency path was accepted");
+    auto badOffset = reference(0x8000001fu, "fixture"); number(badOffset, 64, 8);
+    require(inspect(badOffset).issue.find("offset") != std::string::npos, "Mach-O loader name offset entered the command header");
+    const auto referenceArchive = inspect("!<arch>\n" + member("first.o/", reference(0x8000001fu, "/usr/lib/first.dylib")) +
+        member("second.o/", reference(0x8000001fu, "/usr/lib/second.dylib")));
+    require(referenceArchive.valid() && referenceArchive.machines.size() == 2,
+        "machine aggregation discarded distinct loader dependency evidence");
     for (const auto command : {0x24u, 0x25u, 0x2fu, 0x30u})
     {
       auto bytes = object(1); bytes.resize(48);

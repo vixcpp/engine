@@ -17,6 +17,14 @@ namespace vix::engine::native
     std::uint32_t platform{0}, minimumVersion{0}, sdkVersion{0};
     bool operator==(const NativeAppleBuildVersion &) const = default;
   };
+  enum class NativeAppleLibraryKind { identity, load, weak, reexport, upward, lazy, rpath };
+  struct NativeAppleLibraryReference
+  {
+    NativeAppleLibraryKind kind;
+    // Observed loader data, not an authorization to open this path.
+    std::string name;
+    bool operator==(const NativeAppleLibraryReference &) const = default;
+  };
   struct NativeMachineInfo
   {
     NativeObjectFormat format;
@@ -26,6 +34,7 @@ namespace vix::engine::native
     // Observed LC_BUILD_VERSION / LC_VERSION_MIN_* facts. Multiple platforms
     // require the Mach-O MH_SIM_SUPPORT contract. Empty means unavailable.
     std::vector<NativeAppleBuildVersion> appleBuildVersions{};
+    std::vector<NativeAppleLibraryReference> appleLibraries{};
   };
   struct NativeArtifactInfo
   {
@@ -48,6 +57,7 @@ namespace vix::engine::native
   // 256 distinct machine variants, 32 Apple platform facts, 16 MiB read.
   // WebAssembly: 65,536 sections/imports/memories, 4,096 bytes/import name.
   // COFF short imports: 4,096 bytes/string, 256 distinct DLL names.
+  // Mach-O: 256 library/path commands per variant, 4,096 bytes/string.
   // The caller binds these observations to its existing content fingerprint.
   [[nodiscard]] NativeArtifactInfo inspect_native_artifact(const std::filesystem::path &path);
   // Rejects demonstrated format/architecture contradictions. Unknown bitcode

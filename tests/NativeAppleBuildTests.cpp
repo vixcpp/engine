@@ -55,6 +55,69 @@ namespace
     for (const auto &file : result.plan.artifacts) if (file.target == name) return file.path;
     throw std::runtime_error("native Apple artifact is missing");
   }
+  void sdk_fixture(NativeBuildRequest request, const fs::path &linker)
+  {
+    Root root, sdk;
+    fs::create_directories(sdk.path / "usr/lib");
+    write(root.path / "vix.toml", "format=2\n[project]\nname=\"synthetic-apple-sdk\"\n[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.c\"]\n");
+    write(root.path / "main.c", "int fixture(void);int framework_fixture(void);int main(void){return fixture()+framework_fixture();}\n");
+    // These are owned test declarations, not a redistributed Apple SDK or a
+    // claim that the declared functions have an installed runtime implementation.
+    const std::string prefix{"--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64-macos ]\n"};
+    const std::string top = prefix + "install-name: '/usr/lib/libSystem.dylib'\nreexported-libraries:\n"
+        "  - targets: [ x86_64-macos, arm64-macos ]\n    libraries: [ '/usr/lib/libfixture.dylib', '/usr/lib/libembedded.dylib' ]\n" +
+        prefix + "install-name: '/usr/lib/libembedded.dylib'\nexports:\n  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _embedded ]\n...\n";
+    const std::string child = prefix + "install-name: '/usr/lib/libfixture.dylib'\nexports:\n"
+        "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _fixture ]\n...\n";
+    const auto systemFile = sdk.path / "usr/lib/libSystem.tbd", childFile = sdk.path / "usr/lib/libfixture.tbd";
+    write(systemFile, top); write(childFile, child);
+    const auto frameworkFile = sdk.path / "System/Library/Frameworks/Fixture.framework/Fixture.tbd";
+    fs::create_directories(frameworkFile.parent_path());
+    const auto framework = prefix + "install-name: '/System/Library/Frameworks/Fixture.framework/Fixture'\nexports:\n"
+        "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _framework_fixture ]\n...\n";
+    write(frameworkFile, framework);
+    // Model an explicitly preconfigured compiler driver which selects a
+    // framework. The real printed linker command is analyzed as data.
+    write(fs::path{request.cCompiler}.parent_path() / "framework", "Fixture");
+    tests::EnvGuard flags("LDFLAGS"); flags.set("-Wl,-fixup_chains -fuse-ld=\"" + linker.string() + "\"");
+    request.projectRoot = root.path; request.sysroot = sdk.path; request.target = "app"; request.controls = {};
+    const auto built = Engine{}.build(request); check(built); const auto binary = artifact(built, "app");
+    const auto original = sha256_file(binary);
+    require(std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == childFile; }) &&
+        std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == systemFile; }) &&
+        std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == frameworkFile; }),
+        "the SDK root stub and external reexport were not retained as content inputs");
+    const auto warm = Engine{}.build(request); check(warm); require(warm.execution.tasksRun == 0, "unchanged SDK text stubs repeated native work");
+    const auto time = fs::last_write_time(childFile);
+    auto changed = child; changed.replace(changed.find("_fixture"), 8, "_missing");
+    write(childFile, changed); fs::last_write_time(childFile, time);
+    const auto failed = Engine{}.build(request);
+    require(!failed.success() && sha256_file(binary) == original &&
+        std::none_of(failed.plan.tasks.begin(), failed.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) &&
+        std::any_of(failed.execution.taskResults.begin(), failed.execution.taskResults.end(), [](const auto &task) {
+          return task.taskId == "link:app" && task.exitCode != 0 && task.output.find("fixture") != std::string::npos;
+        }), "changed SDK export bytes did not invalidate linkage or preserved a false success");
+    write(childFile, child); fs::last_write_time(childFile, time);
+    const auto recovered = Engine{}.build(request); check(recovered);
+    require(sha256_file(binary) == original, "return to SDK content A did not recover the valid executable");
+    const auto rejected = [&](std::string_view reason) {
+      const auto result = Engine{}.build(request);
+      if (result.success() || result.diagnostic.find(reason) == std::string::npos) std::cerr << result.diagnostic << '\n';
+      require(!result.success() && result.execution.tasksRun == 0 && result.diagnostic.find(reason) != std::string::npos &&
+          sha256_file(binary) == original, "invalid SDK dependency did not fail before execution/publication with the expected cause");
+    };
+    fs::remove(childFile); rejected("missing"); write(childFile, child);
+    fs::remove(frameworkFile); rejected("framework"); write(frameworkFile, framework);
+    write(childFile, "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\ninstall-name: '/usr/lib/libfixture.dylib'\n...\n");
+    rejected("architecture/platform"); write(childFile, child);
+    write(childFile, "interrupted stub"); rejected("text stub"); write(childFile, child);
+    write(childFile, prefix + "install-name: '/usr/lib/libfixture.dylib'\nreexported-libraries:\n"
+        "  - targets: [ x86_64-macos, arm64-macos ]\n    libraries: [ '/usr/lib/libSystem.dylib' ]\n...\n");
+    rejected("cyclic"); write(childFile, child);
+    fs::copy_file(binary, sdk.path / "usr/lib/libSystem.dylib"); rejected("ambiguous"); fs::remove(sdk.path / "usr/lib/libSystem.dylib");
+    const auto final = Engine{}.build(request); check(final);
+    require(sha256_file(binary) == original, "SDK rejection/recovery damaged the last successful artifact");
+  }
 }
 int main(int argc, char **argv)
 {
@@ -64,6 +127,7 @@ int main(int argc, char **argv)
     {
       process::Command command; command.mergeStdErr = false;
       command.argv = {VIX_ENGINE_TEST_APPLE_COMPILER, "--target=" + read(fs::absolute(argv[0]).parent_path() / "target")};
+      if (fs::path{argv[0]}.filename() == "selected-cc") command.argv.push_back("--driver-mode=gcc");
       bool linking = true;
       for (int index = 1; index < argc; ++index)
       {
@@ -74,6 +138,8 @@ int main(int argc, char **argv)
       // Select the modern Darwin link-command dialect supported by this LLD;
       // this declared driver option is not an observed Apple ld version.
       if (linking) command.argv.push_back("-mlinker-version=820");
+      const auto framework = fs::absolute(argv[0]).parent_path() / "framework";
+      if (linking && fs::is_regular_file(framework)) command.argv.insert(command.argv.end(), {"-framework", read(framework)});
       for (int index = 1; index < argc; ++index) command.argv.emplace_back(argv[index]);
       process::ObservationOptions options; options.retainedBytes = 1024 * 1024;
       const auto result = process::observe(command, options);
@@ -239,6 +305,7 @@ default-build=false
       const auto debugWarm = Engine{}.build(debug); check(debugWarm); require(debugWarm.execution.tasksRun == 0, "unchanged Apple Debug repeated work");
       const auto releaseAgain = Engine{}.build(request); check(releaseAgain);
       require(releaseAgain.execution.tasksRun == 0, "return to compatible Apple Release repeated work");
+      sdk_fixture(request, linker);
     }
     std::cout << "Real x86-64/ARM64 Mach-O graphs, C/C++ archives, A-B-A, failed-link recovery and emission passed; SDK and macOS execution NOT RUN\n";
     return 0;

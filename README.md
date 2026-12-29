@@ -311,10 +311,29 @@ The Linux-hosted x86-64 and ARM64 tests build runtime-free Mach-O graphs with
 Clang and Darwin LLD, including static/shared dependencies, intermediate outputs,
 profile isolation and failed-link recovery. These tests neither execute macOS
 programs nor qualify an Apple SDK. Default-library builds still require usable
-target headers and verified runtime inputs. SDK text stubs, frameworks and
-cross shared imports need their separate admission contracts; unsupported input
-formats fail explicitly. A compatible GNU-style macOS host compiler may also
+target headers and verified runtime inputs. Cross shared imports still need
+their separate runtime admission contract. A compatible GNU-style macOS host compiler may also
 build host generator tools; target architecture/data-model checks still apply.
+
+The driver-selected macOS SDK link closure accepts bounded TBD v4 metadata.
+Selected-target reexports, including embedded stub documents and SDK-relative
+external libraries, join the existing content and path observations. Framework
+lookups reported by the driver use its explicit search paths and the observed
+sysroot's framework directories. An absent provider never falls back to an
+unobserved host SDK. Competing image/stub providers are rejected rather than
+guessing version-dependent linker preferences. These observations do not add
+an unrestricted raw `-framework` flag or a new manifest framework declaration.
+
+Text-stub metadata is limited to 4 MiB, 128 documents, 64 target names per
+document and 256 reexport groups/libraries. Unsupported versions, YAML aliases,
+arbitrary tags, folded strings, flow maps and unknown schema extensions fail
+explicitly. Symbols remain data; the selected linker validates their semantics.
+Mach-O inspection also retains bounded loader identities, library references
+and runtime paths without opening the named files. SDK dependencies require
+explicit absolute install names resolved within the observed sysroot; implicit
+external `@rpath` SDK lookup is unsupported. Owned synthetic SDK fixtures test
+these contracts, including invalid inputs and failed-link recovery. They do not
+establish Apple SDK authenticity, runtime deployment or execution compatibility.
 
 `object,disassembly` explicitly inspects each selected compilation object and
 does not request linkage or archiving. Reports identify the published object,

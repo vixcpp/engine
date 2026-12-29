@@ -361,6 +361,11 @@ target_link_libraries(vix_engine_msvc_dependency_file_tests PRIVATE vix::engine 
 add_test(NAME vix_engine_msvc_dependency_file_tests COMMAND vix_engine_msvc_dependency_file_tests)
 set_tests_properties(vix_engine_msvc_dependency_file_tests PROPERTIES TIMEOUT 30)
 
+add_executable(vix_engine_apple_text_stub_tests AppleTextStubTests.cpp)
+target_link_libraries(vix_engine_apple_text_stub_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_apple_text_stub_tests COMMAND vix_engine_apple_text_stub_tests)
+set_tests_properties(vix_engine_apple_text_stub_tests PROPERTIES TIMEOUT 30)
+
 add_executable(vix_engine_native_artifact_info_tests NativeArtifactInfoTests.cpp)
 target_link_libraries(vix_engine_native_artifact_info_tests PRIVATE vix::engine vix::env)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
