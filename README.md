@@ -245,6 +245,12 @@ A frontend owning interruption handling throughout preparation can pass its
 `InterruptionScope` to the explicit borrowed-scope overload; that scope must
 remain alive through execution and publication.
 The process environment must remain stable throughout a build operation.
+`NativeBuildRequest::environment` optionally supplies a validated, closed target
+tool environment. Lookup, compiler observation, planning and child processes
+use the same values; all declared variables participate in the context and
+task identities. An absent environment preserves inherited behavior. The
+target environment is independent of `host.environment` and is never copied
+into host-tool builds. Untracked compiler/linker options are still rejected.
 Compiler selections are resolved from the invocation directory and bound to
 that selected absolute executable before tasks run in the project directory.
 The existing `execution.tasksRun` counter counts successful scheduled tasks;

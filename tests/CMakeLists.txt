@@ -99,6 +99,13 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
   else()
     find_program(VIX_ENGINE_TEST_C_COMPILER NAMES clang cc HINTS "${_native_compiler_directory}" REQUIRED)
   endif()
+  add_executable(vix_engine_native_target_environment_tests NativeTargetEnvironmentTests.cpp)
+  target_compile_definitions(vix_engine_native_target_environment_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_target_environment_tests PRIVATE vix::engine vix::env)
+  add_test(NAME vix_engine_native_target_environment_tests COMMAND vix_engine_native_target_environment_tests)
+  set_tests_properties(vix_engine_native_target_environment_tests PROPERTIES TIMEOUT 90)
   target_compile_definitions(vix_engine_native_features_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
     VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")

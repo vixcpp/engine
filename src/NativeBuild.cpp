@@ -14,7 +14,6 @@
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
-#include <vix/env/GetOr.hpp>
 #include <algorithm>
 #include <iterator>
 #include <map>
@@ -342,6 +341,9 @@ namespace vix::engine
         fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130); return true;
       };
       if (cancelled()) return result;
+      const auto *environment = request.environment ? &*request.environment : nullptr;
+      if (environment && !environment->issue().empty())
+      { fail(result, environment->issue(), ExecutionStatus::Unsupported, 2); return result; }
       if (const auto issue = native::native_build_controls_issue(request.controls); !issue.empty())
       { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (compileTestName && !request.controls.empty())
@@ -354,10 +356,10 @@ namespace vix::engine
       if (compileTestName && request.target)
       { fail(result, "compiler checks select their registered target; do not also select a build target", ExecutionStatus::Unsupported, 2); return result; }
       for (const char *name : {"CXXFLAGS", "CPPFLAGS"})
-        if (!vix::env::get_or(name).empty())
+        if (!native::native_environment_value(environment, name).value_or("").empty())
         { fail(result, std::string{name} + " is not supported by the native Engine planner because its effects cannot be validated",
             ExecutionStatus::Unsupported, 2); return result; }
-      if (const auto issue = validate_gnu_native_link_options(split_compile_command(vix::env::get_or("LDFLAGS"))))
+      if (const auto issue = validate_gnu_native_link_options(split_compile_command(native::native_environment_value(environment, "LDFLAGS").value_or(""))))
       { fail(result, "LDFLAGS: " + issue->message, ExecutionStatus::Unsupported, 2); return result; }
       if (request.profile != "debug" && request.profile != "release")
       { fail(result, "native profile must be debug or release", ExecutionStatus::Unsupported, 2); return result; }
@@ -486,7 +488,7 @@ namespace vix::engine
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       InputFingerprintSession compilerInputs;
       const auto tools = native::native_toolchain_identity(root,
-          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, nullptr, stateOwner, &compilerInputs, probeMode);
+          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode);
       if (cancelled()) return result;
       const auto platform = native::native_linux_host_toolchain_compatible(tools)
           ? native::native_platform_identity() : request.targetTriple.value_or(native::native_platform_identity());
@@ -499,7 +501,7 @@ namespace vix::engine
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
-            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner, &compilerInputs, probeMode);
+            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, environment, stateOwner, &compilerInputs, probeMode);
       if (cTools && (!cTools->dataLayout.valid() || cTools->dataLayout != tools.dataLayout))
       { fail(result, "native C and C++ compiler data layouts must match the selected build context", ExecutionStatus::Unsupported, 2); return result; }
       if (cTools && request.targetTriple && (cTools->compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))
@@ -507,7 +509,7 @@ namespace vix::engine
       const auto compiler = tools.compilerPath;
       const auto identity = native::native_toolchain_identity_material(tools);
       auto contextTools = tools;
-      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr, nullptr, &compilerInputs, nullptr, tools.compilerTarget));
+      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr, environment, &compilerInputs, nullptr, tools.compilerTarget));
       if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + root.generic_string());
       result.context = native::make_native_build_state_context(stateOwner, request.profile, platform, contextTools,
           "native-engine", request.diagnosticMode);
@@ -551,13 +553,13 @@ namespace vix::engine
       if (resolvedTargets->empty())
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
             identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr,
-            compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
+            compileTest ? &*compileTest : nullptr, generated, environment, native::NativeBuildRole::target,
             request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs, &tools);
       else
         result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
             requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets,
-            compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
+            compileTest ? &*compileTest : nullptr, generated, environment, native::NativeBuildRole::target,
             request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs, &tools);
       if (compilerInputs.file_content_identity(tools.compilerPath) != tools.executableContentIdentity ||
           (cTools && compilerInputs.file_content_identity(cTools->compilerPath) != cTools->executableContentIdentity))

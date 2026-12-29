@@ -51,6 +51,9 @@ namespace vix::engine
     // Explicit cross target; selected drivers must already report this exact
     // triple. Absence retains the host-only policy and never selects a runner.
     std::optional<std::string> targetTriple{};
+    // A closed target-tool environment, independent of host.environment. When
+    // absent, preserve inherited tool lookup and process environment behavior.
+    std::optional<native::NativeToolchainEnvironment> environment;
   };
   struct NativePlanExecution
   {
