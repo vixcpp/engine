@@ -2581,7 +2581,8 @@ namespace vix::engine::native
     if (!invalid.valid()) return invalid;
     std::set<std::string> roots;
     if (!defaultTargets.empty()) roots = defaultTargets;
-    else for (const auto &target : rootProject.targets) if (target.defaultBuild && !target.hostTool) roots.insert(target.name);
+    else for (const auto &target : rootProject.targets)
+      if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library) roots.insert(target.name);
     if (!requestedTarget && roots.empty())
     { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
     if (merged.format >= 2 && !legacyCTargets.empty())

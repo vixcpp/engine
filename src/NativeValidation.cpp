@@ -603,9 +603,27 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration names must be unique");
       if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
         add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");
-      if (project.format != 2 && (!test.arguments.empty() || !test.runner.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
+      if (project.format != 2 && (!test.arguments.empty() || !test.artifactArguments.empty() || !test.runner.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
           test.kind != NativeTestKind::run || !test.expectedDiagnostic.empty()))
         add(result, ProjectValidationCode::invalid_test, test.name, "test invocation properties require format 2");
+      if (!test.artifactArguments.empty())
+      {
+        const auto field = test.name + ".artifact-arguments";
+        if (test.kind != NativeTestKind::run || test.artifactArguments.size() > 256)
+          add(result, ProjectValidationCode::invalid_test, field, "artifact arguments require a run test and at most 256 references");
+        std::set<std::uint32_t> positions;
+        for (std::size_t index = 0; index < std::min<std::size_t>(test.artifactArguments.size(), 256); ++index)
+        {
+          const auto &reference = test.artifactArguments[index];
+          if (reference.position >= test.arguments.size() + test.artifactArguments.size() || !positions.insert(reference.position).second)
+            add(result, ProjectValidationCode::invalid_test, field + ".position", "artifact argument positions must be distinct and within the final program argument list");
+          const auto producer = targets.find(reference.target);
+          if (reference.target.empty() || reference.target.find('\0') != std::string::npos || producer == targets.end())
+            add(result, ProjectValidationCode::invalid_test, field + ".target", "artifact argument requires a declared target in the test's owning project");
+          else if (producer->second->kind == TargetKind::interface_library || producer->second->hostTool)
+            add(result, ProjectValidationCode::invalid_test, field + ".target", "artifact arguments require a target artifact, not an interface or host tool");
+        }
+      }
       if (test.expectedExitCode < 0 || test.expectedExitCode > 255)
         add(result, ProjectValidationCode::invalid_test, test.name + ".expected-exit-code", "expected exit code must be between 0 and 255");
       if (test.kind != NativeTestKind::run && test.kind != NativeTestKind::compile_fail && test.kind != NativeTestKind::compile_pass)

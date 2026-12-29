@@ -367,6 +367,12 @@ namespace vix::engine::native
     return target.interproceduralOptimization;
   }
 
+  struct NativeTestArtifactArgument
+  {
+    std::uint32_t position{0}; // Zero-based position in the final program argv, excluding its executable.
+    std::string target; // Artifact of a target in the test's owning source project.
+  };
+
   struct TestRegistration
   {
     std::string name;
@@ -381,6 +387,8 @@ namespace vix::engine::native
     std::string expectedDiagnostic{}; // Compile-fail: source diagnostic substring.
     // Run tests only: literal host-side prefix before the target executable.
     std::vector<std::string> runner{};
+    // Literal arguments fill the remaining positions, preserving their order.
+    std::vector<NativeTestArtifactArgument> artifactArguments{};
   };
 
   struct NativeProject

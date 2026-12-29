@@ -528,7 +528,7 @@ namespace vix::engine::native
                                                     [&](const Table &table, const std::string &path)
                                                     {
                                                       if (project.format == 1) strict_keys(table, {"name", "target"}, path);
-                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic", "runner"}, path);
+                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic", "runner", "artifact-arguments"}, path);
                                                       TestRegistration test{required_string(table, "name", path), required_string(table, "target", path)};
                                                       if (const auto kind = optional_string(table, "kind", path))
                                                       {
@@ -540,6 +540,17 @@ namespace vix::engine::native
                                                       if (const auto expected = optional_string(table, "expected-diagnostic", path)) test.expectedDiagnostic = *expected;
                                                       if (const auto *arguments = table.get("arguments"))
                                                         test.arguments = string_array(*arguments, path + ".arguments");
+                                                      if (const auto *references = table.get("artifact-arguments"))
+                                                        if (as_array(*references, path + ".artifact-arguments").size() > 256)
+                                                          fail(ParseErrorCode::invalid_value, path + ".artifact-arguments", "a test supports at most 256 artifact arguments", references);
+                                                      test.artifactArguments = table_array<NativeTestArtifactArgument>(table, "artifact-arguments", path, false,
+                                                          [](const Table &reference, const std::string &field) {
+                                                            strict_keys(reference, {"position", "target"}, field);
+                                                            const auto *position = reference.get("position");
+                                                            if (!position) fail(ParseErrorCode::missing_field, field + ".position", "artifact argument position is required", &reference);
+                                                            return NativeTestArtifactArgument{static_cast<std::uint32_t>(bounded_integer(*position, 0,
+                                                                std::numeric_limits<std::uint32_t>::max(), field + ".position")), required_string(reference, "target", field)};
+                                                          });
                                                       if (const auto *runner = table.get("runner"))
                                                       {
                                                         if (as_array(*runner, path + ".runner").size() > 256)

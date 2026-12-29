@@ -325,6 +325,42 @@ CMake script for exact nonzero expectations. The script observes the program
 directly; environment setup occurs outside that observation so a signal cannot
 be mistaken for an expected numeric failure.
 
+## Test Artifact Arguments
+
+Format 2 run registrations can reference already built target artifacts:
+
+```toml
+[[tests]]
+name = "fixture-consumer"
+target = "test-app"
+arguments = ["--fixture", "literal suffix"]
+artifact-arguments = [{ position = 1, target = "fixture" }]
+```
+
+Positions are zero-based in the final program argument list, excluding its
+executable and runner prefix. Each position is distinct; literal arguments fill
+the remaining positions in their declared order. The example passes
+`--fixture`, the produced fixture path, then `literal suffix`. At most 256
+artifact references are supported per registration. Interface targets and host
+tools cannot supply target artifacts. Compiler checks have no program argv.
+
+References name targets in the registration's owning source project. The native
+CLI test adapter constructs their combined build roots using Engine, binds the
+verified published paths, then schedules tests through the existing executor.
+No consumer runs after a failed preparation. Workspace references retain their
+owning member. Imported libraries can supply verified file paths; they do not
+become executable programs. A warm invocation still runs the selected tests,
+without unnecessary compilation or linkage.
+
+Independent frontends use `resolve_native_test_invocation(registration,
+executable, artifacts)` with a map of artifacts built through Engine. It returns
+owned literal argv or a binding issue, without filesystem reads or execution.
+Bound UTF-8 paths are limited to 64 KiB each and 1 MiB per artifact-argument set.
+No partial argv is returned when binding fails. The original `make_native_test_arguments` remains available for registrations
+without artifact references and explicitly rejects unresolved ones. External
+CMake projects are unchanged; the native-to-CMake compatibility projection
+rejects artifact arguments instead of silently discarding them.
+
 ## Native Features
 
 Format 2 supports a finite, explicitly selected feature graph:

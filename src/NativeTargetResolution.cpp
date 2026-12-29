@@ -25,7 +25,7 @@ namespace vix::engine::native
     const auto *targets = &project.targets;
     if (!resolved.empty())
     {
-      for (const auto &target : project.targets) if (target.defaultBuild && !target.hostTool) roots.insert(target.name);
+      for (const auto &target : project.targets) if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library) roots.insert(target.name);
       adapted.reserve(resolved.size());
       detail::NativePathDefinitionBindings artifactBindings(resolved);
       for (const auto &entry : resolved)
@@ -46,8 +46,12 @@ namespace vix::engine::native
     // Resolve that context's tool identities even when only compiling inputs.
     const bool artifactReferences = std::any_of(targets->begin(), targets->end(), [&](const auto &target) {
       return selection.selected.contains(target.name) && std::any_of(target.pathDefinitions.begin(), target.pathDefinitions.end(), [](const auto &reference) { return !reference.target.empty(); }); });
+    const bool artifactRoots = std::any_of(targets->begin(), targets->end(), [&](const auto &target) {
+      return target.artifact && selection.selected.contains(target.name) &&
+          ((requested && *requested == target.name) || defaultTargets.contains(target.name));
+    });
     std::optional<TargetSelection> linkInputs;
-    if (artifactReferences)
+    if (artifactReferences || artifactRoots)
     {
       std::vector<std::string> compiledRoots;
       for (const auto &target : *targets)
@@ -55,7 +59,7 @@ namespace vix::engine::native
           compiledRoots.push_back(target.name);
       linkInputs = resolve_target_closure(*targets, compiledRoots, false);
       if (!linkInputs->valid()) { languages.issues = linkInputs->issues; return languages; }
-      compileSelectedOnly = false;
+      if (artifactReferences) compileSelectedOnly = false;
     }
     if (compileSelectedOnly)
     {
@@ -180,10 +184,10 @@ namespace vix::engine::native
   {
     std::vector<std::string> roots;
     if (requested) roots.push_back(*requested);
+    else if (!defaultTargets.empty()) roots.assign(defaultTargets.begin(), defaultTargets.end());
     else
       for (const auto &target : targets)
-        if (target.kind != TargetKind::interface_library && !target.artifact &&
-            (defaultTargets.empty() ? target.defaultBuild && !target.hostTool : defaultTargets.contains(target.name)))
+        if (target.kind != TargetKind::interface_library && !target.artifact && target.defaultBuild && !target.hostTool)
           roots.push_back(target.name);
     auto result = resolve_target_closure(targets, roots, includeArtifactReferences);
     if (result.valid() && result.selected.empty())
