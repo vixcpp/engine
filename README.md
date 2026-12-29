@@ -180,6 +180,13 @@ new machine outputs before publication. An incompatible output cannot certify
 a successful receipt or replace an older valid artifact. The validation
 contract separates legacy cache keys once; unchanged qualified builds retain
 normal object and link reuse, without rescanning published archive headers.
+Compiler command construction separates logical output identities from physical
+operation-owned destinations; dependency targets remain stable through staging.
+Required compiler scratch outputs are limited to 64 ordinary files inside the
+primary output's owned temporary directory. They are validated before publication
+and retired after success, failure or cancellation. They are neither published
+as requested artifacts nor required to reuse a verified cached primary output.
+An incomplete scratch set cannot certify a successful publication.
 
 Explicit non-Linux triples can emit `preprocessed`, `assembly`, `object` and
 `dependencies` with a preconfigured GNU-compatible driver. The Linux-hosted

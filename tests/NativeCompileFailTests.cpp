@@ -248,7 +248,10 @@ expected-diagnostic="vix_compile_rejected_marker"
     write(root / "negative.cpp", rejected);
     request.compiler = self;
     const auto startup = engine.check_native_compile_test(request, "reject");
-    require(!startup.success() && startup.diagnostic.find("expected source diagnostic") != std::string::npos,
+    require(!startup.success() && startup.diagnostic.find("expected source diagnostic") != std::string::npos &&
+        std::any_of(startup.execution.taskResults.begin(), startup.execution.taskResults.end(), [](const auto &task) {
+          return task.started && task.output.find("from compiler startup") != std::string::npos;
+        }),
         "compiler startup text qualified as a source rejection");
     request.compiler = VIX_ENGINE_TEST_COMPILER;
     std::atomic<bool> stop{true}; request.stopRequested = &stop;
@@ -300,13 +303,18 @@ int main(int argc, char **argv)
     if (compiling && vix::env::has("VIX_FAKE_COMPILE_PASS")) return 0;
     process::Command command; command.argv = {VIX_ENGINE_TEST_COMPILER};
     command.argv.insert(command.argv.end(), arguments.begin(), arguments.end());
-    const auto result = process::execute(command);
-    if (compiling && result.exitCode == 0 && vix::env::has("VIX_MUTATE_POSITIVE_SOURCE"))
+    command.mergeStdErr = false;
+    process::ObservationOptions options; options.retainedBytes = 1024 * 1024;
+    const auto result = process::observe(command, options);
+    const bool complete = result.started && result.evidenceComplete && result.captureComplete && result.inputComplete &&
+        !result.interrupted && !result.timedOut;
+    if (compiling && complete && result.exitCode == 0 && vix::env::has("VIX_MUTATE_POSITIVE_SOURCE"))
     {
       const auto source = std::find(arguments.begin(), arguments.end(), "-c");
       if (source + 1 != arguments.end()) { std::ofstream output(*(source + 1), std::ios::app); output << "\n// changed during compilation\n"; }
     }
-    std::cout << result.output; return result.exitCode;
+    std::cout << result.stdoutEvidence; std::cerr << result.stderrEvidence;
+    return complete ? result.exitCode : 127;
   }
 #else
   (void)argc; (void)argv;

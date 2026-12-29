@@ -578,6 +578,45 @@ namespace vix::engine::native
       return record;
     }
 
+    bool owned_compile_auxiliary_output(const NativeBuildPlan::Publication &publication, const fs::path &path)
+    {
+      const auto directory = publication.temporaryPath.parent_path();
+      if (!publication.compileObject || directory.parent_path() != publication.finalPath.parent_path() ||
+          !directory.filename().string().starts_with(".vix-tmp-") ||
+          publication.temporaryPath.filename() != publication.finalPath.filename() ||
+          path.parent_path() != directory || path.filename().empty() || path.filename() == "." || path.filename() == ".." ||
+          path == publication.temporaryPath || path == publication.temporaryDependencyFile) return false;
+      std::error_code error;
+      const auto status = fs::symlink_status(directory, error);
+      // Compiler checks may already have retired their validated outputs when
+      // the final input gate rechecks this declaration. Absence grants no file
+      // access; an existing parent must still be an ordinary owned directory.
+      return (!error && fs::is_directory(status)) ||
+          (status.type() == fs::file_type::not_found && (!error || error == std::errc::no_such_file_or_directory));
+    }
+
+    bool validate_compile_auxiliary_outputs(const NativeBuildPlan &plan, std::string &diagnostic)
+    {
+      for (const auto &publication : plan.publications)
+      {
+        if (publication.temporaryAuxiliaryOutputs.size() > 64)
+        { diagnostic = "native compiler scratch outputs exceed 64 files"; return false; }
+        std::set<fs::path> unique;
+        for (const auto &path : publication.temporaryAuxiliaryOutputs)
+          if (!owned_compile_auxiliary_output(publication, path) || !unique.insert(path).second)
+          { diagnostic = "native compiler scratch output is not a unique operation-owned file"; return false; }
+      }
+      return true;
+    }
+
+    void discard_compile_auxiliary_outputs(const NativeBuildPlan::Publication &publication)
+    {
+      if (publication.temporaryAuxiliaryOutputs.size() > 64) return;
+      for (const auto &path : publication.temporaryAuxiliaryOutputs)
+        if (owned_compile_auxiliary_output(publication, path))
+        { std::error_code ignored; fs::remove(path, ignored); }
+    }
+
     void retire_temporary_directory(const NativeBuildPlan::Publication &publication)
     {
       std::error_code ignored;
@@ -611,6 +650,7 @@ namespace vix::engine::native
         fs::remove(publication.temporaryDependencyFile, ignored);
       for (const auto &output : publication.additionalOutputs)
         fs::remove(output.temporaryPath, ignored);
+      discard_compile_auxiliary_outputs(publication);
       retire_temporary_directory(publication);
     }
 
@@ -862,6 +902,7 @@ namespace vix::engine::native
   static bool native_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic, bool checkNamespaces,
       const process::ObservationOptions *observation = nullptr)
   {
+    if (!validate_compile_auxiliary_outputs(plan, diagnostic)) return false;
     InputFingerprintSession observations;
     if (!native_inputs_match(plan.configurationInputs, diagnostic, &observations)) return false;
     if (!namespace_observations_match(plan.compilerObservations, observations, diagnostic, "native compiler toolchain")) return false;
@@ -1810,7 +1851,7 @@ namespace vix::engine::native
           const auto directory = fs::absolute(sdkPrefix).lexically_normal() / "include";
           if (fs::is_directory(directory, includeError) && !includeError) sdkInclude = directory;
         }
-        auto command = detail::make_native_compile_command({
+        detail::NativeCompileCommandInput commandInput{
             .compiler = isC ? plan.cCompiler : plan.compiler,
             .language = language, .forceLanguage = target.language.has_value(),
             .cxxStandard = cxxStandard,
@@ -1820,8 +1861,9 @@ namespace vix::engine::native
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
             .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
             .interproceduralOptimization = ipo,
-            .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories},
-            targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"});
+            .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories};
+        const auto family = targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"};
+        auto command = detail::make_native_compile_command(commandInput, family);
         if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
@@ -2002,25 +2044,20 @@ namespace vix::engine::native
         { plan.issues.push_back("cannot create temporary native object directory: " + ec.message()); return false; }
         const fs::path temporaryDepfile =
             depfile.string() + ".vix-tmp-" + operation;
-        for (std::size_t arg = 0; arg + 1 < argv.size(); ++arg)
-        {
-          if (argv[arg] == "-MF")
-            argv[arg + 1] = temporaryDepfile.string();
-          else if (argv[arg] == "-MQ")
-            argv[arg + 1] = object.string();
-          else if (argv[arg] == "-o")
-            argv[arg + 1] = temporaryObject.string();
-        }
+        commandInput.destinations = detail::NativeCompileDestinations{temporaryObject, temporaryDepfile};
+        auto materialized = detail::make_native_compile_command(commandInput, family);
+        if (!materialized.valid()) { plan.issues.push_back(materialized.issue); return false; }
         const std::string taskId = cacheTask.id;
         vix::engine::BuildTask task;
         task.id = taskId;
         task.kind = vix::engine::BuildTaskKind::Compile;
-        task.command = std::move(argv);
+        task.command = std::move(materialized.arguments);
         task.commandHash = cmdHash;
         task.dependencyFormat = dependencyFormat;
         task.workingDirectory = plan.projectRoot;
         task.inputs = {source.string()};
         task.outputs = {temporaryObject.string()};
+        for (const auto &auxiliary : materialized.auxiliaryOutputs) task.outputs.push_back(auxiliary.string());
         if (compileProbe)
         {
           task.timeout = compileTest->timeout.value_or(std::chrono::milliseconds{});
@@ -2049,6 +2086,7 @@ namespace vix::engine::native
         publication.dependencyFormat = dependencyFormat;
         publication.machineOutput = machineObject;
         publication.machinePlatform = selectedPlatform;
+        publication.temporaryAuxiliaryOutputs = std::move(materialized.auxiliaryOutputs);
         plan.publications.push_back(std::move(publication));
         if (machineObject)
         {
@@ -2834,6 +2872,12 @@ namespace vix::engine::native
     for (const auto &publication : plan.publications)
     {
       std::error_code ec;
+      for (const auto &auxiliary : publication.temporaryAuxiliaryOutputs)
+        if (!fs::is_regular_file(fs::symlink_status(auxiliary, ec)) || ec)
+        {
+          diagnostic = "Engine task did not produce its required compiler scratch output: " + publication.taskId;
+          discard_unpublished(); return false;
+        }
       if (!fs::is_regular_file(publication.temporaryPath, ec) || ec)
       {
         diagnostic = "Engine task did not produce a publishable artifact: " +
@@ -3131,7 +3175,10 @@ namespace vix::engine::native
       { discard_unpublished(); return false; }
     }
     for (const auto &publication : plan.publications)
+    {
+      discard_compile_auxiliary_outputs(publication);
       retire_temporary_directory(publication);
+    }
     return true;
   }
 } // namespace vix::engine::native

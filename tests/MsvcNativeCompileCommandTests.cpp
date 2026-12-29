@@ -81,6 +81,31 @@ int main()
   command = d::make_native_compile_command(input, "msvc");
   require(command.valid() && contains(command.arguments, "/FA") && contains(command.arguments, "/Fa" + d::native_command_path(object)) &&
       command.auxiliaryOutputs.size() == 1 && command.auxiliaryOutputs.front() != object, "MSVC assembly listing collided with its necessary auxiliary object");
+  {
+    const auto physical = root / "owned stage output", evidence = root / "owned stage evidence.json";
+    input.destinations = d::NativeCompileDestinations{physical, evidence};
+    for (const auto stage : {n::NativeArtifactKind::object, n::NativeArtifactKind::preprocessed, n::NativeArtifactKind::assembly})
+    {
+      input.emission = stage;
+      const auto staged = d::make_native_compile_command(input, "msvc");
+      const auto flag = stage == n::NativeArtifactKind::object ? "/Fo" : stage == n::NativeArtifactKind::preprocessed ? "/Fi" : "/Fa";
+      require(staged.valid() && contains(staged.arguments, flag + d::native_command_path(physical)) &&
+          contains(staged.arguments, d::native_command_path(evidence)), "MSVC physical output/dependency destinations were not materialized");
+      require(std::none_of(staged.arguments.begin(), staged.arguments.end(), [&](const auto &value) {
+          return value.find(d::native_command_path(object)) != std::string::npos || value == d::native_command_path(depfile);
+        }), "MSVC command still writes a stable published output directly");
+      auto auxiliary = physical; auxiliary += ".obj";
+      require(stage == n::NativeArtifactKind::assembly ? staged.auxiliaryOutputs == std::vector<fs::path>{auxiliary} : staged.auxiliaryOutputs.empty(),
+          "MSVC compiler scratch object escaped its physical staging destination");
+    }
+    input.syntaxOnly = true;
+    require(d::make_native_compile_command(input, "msvc").issue.find("syntax-only") != std::string::npos,
+        "MSVC syntax-only analysis accepted output materialization");
+    input.syntaxOnly = false; input.destinations->dependencyFile.clear();
+    require(d::make_native_compile_command(input, "msvc").issue.find("both physical") != std::string::npos,
+        "MSVC accepted an incomplete staged output set");
+    input.destinations.reset(); input.emission = n::NativeArtifactKind::assembly;
+  }
   input.syntaxOnly = true;
   command = d::make_native_compile_command(input, "msvc");
   require(command.valid() && contains(command.arguments, "/Zs") && !contains(command.arguments, "/c") &&

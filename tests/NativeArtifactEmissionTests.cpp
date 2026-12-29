@@ -1,6 +1,8 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/ExecutableLookup.hpp>
+#include "EnvGuard.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -69,7 +71,8 @@ int main()
       "all includes inspections or duplicates were retained");
   for (const auto invalid : {"", ",object", "object,", "object,,assembly", " object", "ALL", "unknown"})
     require(!n::parse_native_artifact_selection(invalid).valid(), "malformed artifact selection was accepted");
-  Root root;
+  Root root, cache;
+  tests::EnvGuard home("HOME"); home.set(cache.path.string());
   write(root.path / "value.hpp", "inline constexpr int value=41;\n");
   write(root.path / "helper.cpp", "#include \"value.hpp\"\n#ifdef SELECTED_ONLY\n#error compiler argument leaked\n#endif\nint helper(){return value;}\n");
   write(root.path / "main.cpp", "#include \"value.hpp\"\nint helper();int other();int main(){return helper()+other()-value;}\n");
@@ -150,12 +153,28 @@ uses={private=["core"]}
   require(!archiveFlags.success() && archiveFlags.diagnostic.find("not an archive") != std::string::npos,
       "executable linker flags were passed to an archiver");
   request.controls.linkerArguments.clear();
-  for (const auto unsupported : {"disassembly"})
+  selection(request, "disassembly");
+  const auto archiveIdentity = sha256_file(output(archive, n::NativeArtifactKind::artifact).path);
+  const auto archiveInspection = engine.build(request);
+  if (resolve_executable_on_path("objdump", root.path))
   {
-    selection(request, unsupported); const auto invalid = engine.build(request);
-    require(!invalid.success() && invalid.execution.tasksRun == 0 && invalid.diagnostic.find("unsupported") != std::string::npos,
-        "an unavailable inspection category/target combination was silently accepted");
+    check(archiveInspection);
+    const auto &listing = output(archiveInspection, n::NativeArtifactKind::disassembly);
+    require(listing.producer.find("archive") != std::string::npos && read(listing.path).find("helper") != std::string::npos &&
+        sha256_file(output(archive, n::NativeArtifactKind::artifact).path) == archiveIdentity,
+        "archive disassembly lost its machine code, provenance or immutable input");
+    const auto inspectionWarm = engine.build(request); check(inspectionWarm);
+    require(inspectionWarm.execution.tasksRun == 0, "unchanged archive disassembly repeated work");
   }
+  else
+  {
+    require(!archiveInspection.success() && archiveInspection.execution.tasksRun == 0 && archiveInspection.diagnostic.find("compatible objdump") != std::string::npos,
+        "missing archive inspector was not diagnosed before execution");
+    std::cout << "NOT RUN archive disassembly: objdump is unavailable\n";
+  }
+  selection(request, "link-map"); const auto invalidMap = engine.build(request);
+  require(!invalidMap.success() && invalidMap.execution.tasksRun == 0 && invalidMap.diagnostic.find("not an archive") != std::string::npos,
+      "a static archive acquired a fake linker map");
   request.target = "app"; selection(request, "artifact");
   const auto validSource = read(root.path / "main.cpp");
   write(root.path / "main.cpp", "#error deliberate_emission_compilation_failure\n");

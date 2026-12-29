@@ -9,6 +9,10 @@ namespace vix::engine::native::detail
   inline NativeCompileCommand make_msvc_native_compile_command(const NativeCompileCommandInput &input)
   {
     NativeCompileCommand result;
+    if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
+    { result.issue = issue; return result; }
+    const auto &output = input.destinations ? input.destinations->output : input.object;
+    const auto &dependencyFile = input.destinations ? input.destinations->dependencyFile : input.depfile;
     result.dependencyFormat = CompilerDependencyFormat::msvc_source_dependencies;
     const bool isC = input.language == NativeLanguage::c;
     if ((isC && input.cStandard == CStandard::c99) || (!isC && input.cxxStandard == CxxStandard::cxx23 && !input.supportsCxx23))
@@ -57,16 +61,16 @@ namespace vix::engine::native::detail
     if (input.syntaxOnly) arguments.push_back("/Zs");
     else
     {
-      arguments.insert(arguments.end(), {"/sourceDependencies", native_command_path(input.depfile)});
+      arguments.insert(arguments.end(), {"/sourceDependencies", native_command_path(dependencyFile)});
       if (input.emission == NativeArtifactKind::preprocessed)
-        arguments.insert(arguments.end(), {"/P", "/Fi" + native_command_path(input.object)});
+        arguments.insert(arguments.end(), {"/P", "/Fi" + native_command_path(output)});
       else if (input.emission == NativeArtifactKind::assembly)
       {
-        auto auxiliary = input.object; auxiliary += ".obj";
-        arguments.insert(arguments.end(), {"/c", "/FA", "/Fa" + native_command_path(input.object), "/Fo" + native_command_path(auxiliary)});
+        auto auxiliary = output; auxiliary += ".obj";
+        arguments.insert(arguments.end(), {"/c", "/FA", "/Fa" + native_command_path(output), "/Fo" + native_command_path(auxiliary)});
         result.auxiliaryOutputs.push_back(auxiliary);
       }
-      else arguments.insert(arguments.end(), {"/c", "/Fo" + native_command_path(input.object)});
+      else arguments.insert(arguments.end(), {"/c", "/Fo" + native_command_path(output)});
     }
     arguments.push_back(native_command_path(input.source));
     return result;

@@ -13,6 +13,11 @@
 
 namespace vix::engine::native::detail
 {
+  struct NativeCompileDestinations
+  {
+    std::filesystem::path output;
+    std::filesystem::path dependencyFile;
+  };
   // Borrowed semantic inputs, consumed synchronously. These routines construct
   // individual arguments; they perform no I/O, process launch or publication.
   struct NativeCompileCommandInput
@@ -39,7 +44,19 @@ namespace vix::engine::native::detail
     const std::vector<std::string> *extraArguments{nullptr};
     const std::vector<std::filesystem::path> *extraIncludeDirectories{nullptr};
     bool supportsCxx23{false};
+    // Physical operation-owned destinations. The logical object identity above
+    // remains the dependency target and stable command/cache identity.
+    std::optional<NativeCompileDestinations> destinations{};
   };
+
+  inline std::string_view native_compile_destinations_issue(const NativeCompileCommandInput &input)
+  {
+    if (!input.destinations) return {};
+    if (input.syntaxOnly) return "syntax-only compilation cannot materialize output files";
+    if (input.destinations->output.empty() || input.destinations->dependencyFile.empty())
+      return "native compilation requires both physical output and dependency destinations";
+    return {};
+  }
 
   struct NativeCompileCommand
   {

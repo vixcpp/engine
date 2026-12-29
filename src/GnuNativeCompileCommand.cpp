@@ -6,6 +6,10 @@ namespace vix::engine::native::detail
   GnuNativeCompileCommand make_gnu_native_compile_command(const GnuNativeCompileInput &input)
   {
     GnuNativeCompileCommand result;
+    if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
+    { result.issue = issue; return result; }
+    const auto &output = input.destinations ? input.destinations->output : input.object;
+    const auto &dependencyFile = input.destinations ? input.destinations->dependencyFile : input.depfile;
     auto &argv = result.arguments;
     auto &directories = result.includeDirectories;
     const bool isC = input.language == NativeLanguage::c;
@@ -46,9 +50,9 @@ namespace vix::engine::native::detail
     if (input.extraArguments) argv.insert(argv.end(), input.extraArguments->begin(), input.extraArguments->end());
     if (input.extraIncludeDirectories) directories.insert(directories.end(), input.extraIncludeDirectories->begin(), input.extraIncludeDirectories->end());
     if (input.syntaxOnly) argv.insert(argv.end(), {"-fsyntax-only", input.source.string()});
-    else argv.insert(argv.end(), {"-MD", "-MP", "-MF", input.depfile.string(), "-MQ", input.object.string(),
+    else argv.insert(argv.end(), {"-MD", "-MP", "-MF", dependencyFile.string(), "-MQ", input.object.string(),
         input.emission == NativeArtifactKind::preprocessed ? "-E" : input.emission == NativeArtifactKind::assembly ? "-S" : "-c",
-        input.source.string(), "-o", input.object.string()});
+        input.source.string(), "-o", output.string()});
     return result;
   }
 }

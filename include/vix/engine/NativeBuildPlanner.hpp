@@ -164,6 +164,10 @@ namespace vix::engine::native
       bool archiveOutput{false};
       NativeSourcePlatform machinePlatform{};
       CompilerDependencyFormat dependencyFormat{CompilerDependencyFormat::make};
+      // Required compiler scratch files (for example MSVC's object produced
+      // beside an assembly listing). At most 64, inside the primary output's
+      // operation-owned directory. Validated, then retired; never published.
+      std::vector<std::filesystem::path> temporaryAuxiliaryOutputs{};
     };
     std::filesystem::path projectRoot;
     std::filesystem::path buildRoot;

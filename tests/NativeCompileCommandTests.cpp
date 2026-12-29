@@ -58,25 +58,49 @@ int main()
       "combined sanitizer policy was lost");
   require(command.includeDirectories.back() == root / "nonexistent provided SDK include", "pure command construction consulted the filesystem");
   command = n::detail::make_gnu_native_compile_command({
-      .compiler = "configured compiler", .language = n::NativeLanguage::cxx,
-      .cxxStandard = n::CxxStandard::cxx23, .policy = policy, .options = options,
+      .compiler = "configured compiler", .language = n::NativeLanguage::cxx, .forceLanguage = false,
+      .cxxStandard = n::CxxStandard::cxx23, .cStandard = n::CStandard::c17, .policy = policy, .options = options, .threads = false,
       .includes = includes, .definitions = definitions, .sdkOptions = sdkOptions,
       .projectRoot = root, .source = source, .object = object, .depfile = depfile,
-      .syntaxOnly = true});
+      .sdkInclude = std::nullopt, .syntaxOnly = true});
   require(std::find(command.arguments.begin(), command.arguments.end(), "-fsyntax-only") != command.arguments.end(),
       "negative compiler command did not request syntax analysis");
   for (const auto *flag : {"-o", "-c", "-MD", "-MP", "-MF", "-MQ"})
     require(std::find(command.arguments.begin(), command.arguments.end(), flag) == command.arguments.end(),
         "negative compiler command produced persistent build outputs");
 
+  {
+    const auto physical = root / "owned temporary output.o", evidence = root / "owned temporary evidence.d";
+    n::detail::NativeCompileCommandInput staged{
+        .compiler = "configured compiler", .language = n::NativeLanguage::cxx, .forceLanguage = false,
+        .cxxStandard = n::CxxStandard::cxx20, .cStandard = n::CStandard::c17, .policy = policy, .options = options, .threads = false,
+        .includes = includes, .definitions = definitions, .sdkOptions = sdkOptions,
+        .projectRoot = root, .source = source, .object = object, .depfile = depfile,
+        .sdkInclude = std::nullopt, .destinations = n::detail::NativeCompileDestinations{physical, evidence}};
+    const auto materialized = n::detail::make_gnu_native_compile_command(staged);
+    const auto argument = [&](const char *flag) {
+      const auto found = std::find(materialized.arguments.begin(), materialized.arguments.end(), flag);
+      require(found != materialized.arguments.end() && found + 1 != materialized.arguments.end(), "materialized GNU output option is missing");
+      return *(found + 1);
+    };
+    require(materialized.valid() && argument("-o") == physical.string() && argument("-MF") == evidence.string() &&
+        argument("-MQ") == object.string(), "GNU materialization changed its stable dependency target or physical destinations");
+    staged.destinations->output.clear();
+    require(n::detail::make_gnu_native_compile_command(staged).issue.find("both physical") != std::string::npos,
+        "incomplete GNU materialization destinations were accepted");
+    staged.destinations = n::detail::NativeCompileDestinations{physical, evidence}; staged.syntaxOnly = true;
+    require(n::detail::make_gnu_native_compile_command(staged).issue.find("syntax-only") != std::string::npos,
+        "syntax-only checking silently ignored explicit output destinations");
+  }
+
   for (const bool enabled : {true, false})
   {
     const auto ipo = n::detail::make_gnu_native_compile_command({
-        .compiler = "configured compiler", .language = n::NativeLanguage::cxx,
-        .cxxStandard = n::CxxStandard::cxx23, .policy = policy, .options = options,
+        .compiler = "configured compiler", .language = n::NativeLanguage::cxx, .forceLanguage = false,
+        .cxxStandard = n::CxxStandard::cxx23, .cStandard = n::CStandard::c17, .policy = policy, .options = options, .threads = false,
         .includes = includes, .definitions = definitions, .sdkOptions = sdkOptions,
         .projectRoot = root, .source = source, .object = object, .depfile = depfile,
-        .interproceduralOptimization = enabled});
+        .sdkInclude = std::nullopt, .interproceduralOptimization = enabled});
     require(std::find(ipo.arguments.begin(), ipo.arguments.end(), enabled ? "-flto" : "-fno-lto") != ipo.arguments.end(),
         "explicit IPO policy was lost during command construction");
   }

@@ -103,6 +103,11 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_link_libraries(vix_engine_native_archive_publication_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_archive_publication_tests COMMAND vix_engine_native_archive_publication_tests)
+  add_executable(vix_engine_native_compile_scratch_tests NativeCompileScratchTests.cpp)
+  target_compile_definitions(vix_engine_native_compile_scratch_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_link_libraries(vix_engine_native_compile_scratch_tests PRIVATE vix::engine vix::env)
+  add_test(NAME vix_engine_native_compile_scratch_tests COMMAND vix_engine_native_compile_scratch_tests)
+  set_tests_properties(vix_engine_native_compile_scratch_tests PROPERTIES TIMEOUT 60)
   add_executable(vix_engine_native_usage_propagation_tests NativeUsagePropagationTests.cpp)
   target_compile_definitions(vix_engine_native_usage_propagation_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
@@ -517,7 +522,7 @@ foreach(_generation_test vix_engine_generated_files_tests vix_engine_native_gene
 endforeach()
 
 add_executable(vix_engine_native_artifact_emission_tests NativeArtifactEmissionTests.cpp)
-target_link_libraries(vix_engine_native_artifact_emission_tests PRIVATE vix::engine)
+target_link_libraries(vix_engine_native_artifact_emission_tests PRIVATE vix::engine vix::env)
 target_compile_definitions(vix_engine_native_artifact_emission_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
 add_test(NAME vix_engine_native_artifact_emission_tests COMMAND vix_engine_native_artifact_emission_tests)
 set_tests_properties(vix_engine_native_artifact_emission_tests PROPERTIES TIMEOUT 120)
