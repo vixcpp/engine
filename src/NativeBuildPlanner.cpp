@@ -1412,6 +1412,7 @@ namespace vix::engine::native
     for (const auto &source : plan.configuredSources) generatedSourcePaths.insert(source.path);
     for (const auto &source : plan.generatedSources) generatedSourcePaths.insert(source.path);
     vix::engine::InputFingerprintSession inputFingerprints;
+    detail::NativeDriverLinkObservationSession runtimeObservations;
     auto &toolFingerprints = compilerInputs ? *compilerInputs : inputFingerprints;
     const auto compilerBefore = toolFingerprints.file_observation_identity(plan.compiler);
     const auto cCompilerBefore = plan.cCompiler.empty() ? compilerBefore : toolFingerprints.file_observation_identity(plan.cCompiler);
@@ -2473,7 +2474,7 @@ namespace vix::engine::native
           target.kind != TargetKind::static_library)
       {
         auto runtime = detail::observe_native_driver_link_inputs(linkArgv, linkInputs, plan.projectRoot, selectedPlatform,
-            toolFingerprints, observation, environment);
+            toolFingerprints, observation, environment, &runtimeObservations);
         if (!runtime.valid()) { plan.issues.push_back(runtime.issue); return false; }
         targetRuntimeIdentity = std::move(runtime.identity);
         for (const auto &input : runtime.files)

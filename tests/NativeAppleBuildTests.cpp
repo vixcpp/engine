@@ -5,6 +5,7 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/env/Get.hpp>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -103,6 +104,28 @@ namespace
       if (actualDynamic != dynamic || !inputMatches) std::cerr << "Darwin search mode " << mode << ": actual dynamic=" << actualDynamic << ", expected input=" << expectedInput << '\n';
       require(actualDynamic == dynamic && inputMatches, "driver runtime identity disagrees with the actual Darwin library-search result");
     }
+    const auto shared = root.path / "shared"; fs::create_directory(shared);
+    const auto sharedFile = shared / "libselection.so";
+    execute({VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
+        "-nostdlib", "-dynamiclib", "-fuse-ld=" + linker.string(), "-Wl,-fixup_chains,-install_name,/usr/lib/libselection-so.dylib",
+        libraryObject.string(), "-o", sharedFile.string()});
+    std::vector<std::string> command{VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
+        "-nostdlib", "-fuse-ld=" + linker.string(), "-Wl,-fixup_chains,-search_dylibs_first", object.string(),
+        "-L" + shared.string(), "-L" + stubs.string(), "-lselection", "-o", output.string()};
+    InputFingerprintSession inputs;
+    const auto observed = n::detail::observe_native_driver_link_inputs(command, {object}, root.path,
+        {n::NativeOperatingSystem::macos, n::NativeArchitecture::x86_64}, inputs, nullptr, nullptr);
+    if (!observed.valid()) std::cerr << observed.issue << '\n';
+    require(observed.valid() && std::any_of(observed.files.begin(), observed.files.end(), [&](const auto &input) {
+      return input.path == sharedFile;
+    }), "LLVM dylibs-first lookup skipped an earlier Mach-O .so provider");
+    execute(command);
+    const auto machine = n::inspect_native_artifact(output);
+    require(machine.valid() && std::any_of(machine.machines.begin(), machine.machines.end(), [](const auto &entry) {
+      return std::any_of(entry.appleLibraries.begin(), entry.appleLibraries.end(), [](const auto &reference) {
+        return reference.kind == n::NativeAppleLibraryKind::load && reference.name == "/usr/lib/libselection-so.dylib";
+      });
+    }), "the real LLVM linker disagreed with the observed .so-before-later-dylib lookup");
   }
   void sdk_fixture(NativeBuildRequest request, const fs::path &linker)
   {
@@ -110,7 +133,7 @@ namespace
     fs::create_directories(sdk.path / "usr/lib");
     write(root.path / "vix.toml", "format=2\n[project]\nname=\"synthetic-apple-sdk\"\n[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.c\"]\nuses={private=[\"core\"]}\n"
         "[[targets]]\nname=\"core\"\nkind=\"static\"\nsources=[\"core.c\"]\nsystem={private=[\"framework:Fixture\"]}\n");
-    write(root.path / "main.c", "int fixture(void);int core_value(void);int main(void){return fixture()+core_value();}\n");
+    write(root.path / "main.c", "int fixture(void);int embedded(void);int core_value(void);int main(void){return fixture()+embedded()+core_value();}\n");
     write(root.path / "core.c", "int framework_fixture(void);int core_value(void){return framework_fixture();}\n");
     // These are owned test declarations, not a redistributed Apple SDK or a
     // claim that the declared functions have an installed runtime implementation.
@@ -122,6 +145,10 @@ namespace
         "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _fixture ]\n...\n";
     const auto systemFile = sdk.path / "usr/lib/libSystem.tbd", childFile = sdk.path / "usr/lib/libfixture.tbd";
     write(systemFile, top); write(childFile, child);
+    const auto embeddedFile = sdk.path / "usr/lib/libembedded.tbd";
+    const auto externalEmbedded = prefix + "install-name: '/usr/lib/libembedded.dylib'\nexports:\n"
+        "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _embedded ]\n...\n";
+    write(embeddedFile, externalEmbedded);
     const auto frameworkFile = sdk.path / "System/Library/Frameworks/Fixture.framework/Fixture.tbd";
     fs::create_directories(frameworkFile.parent_path());
     const auto framework = prefix + "install-name: '/System/Library/Frameworks/Fixture.framework/Fixture'\nexports:\n"
@@ -147,9 +174,36 @@ namespace
     const auto original = sha256_file(binary);
     require(std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == childFile; }) &&
         std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == systemFile; }) &&
-        std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == frameworkFile; }),
-        "the SDK root stub and external reexport were not retained as content inputs");
+        std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == frameworkFile; }) &&
+        std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == embeddedFile; }),
+        "the SDK search-path provider overriding an embedded reexport was not retained as a content input");
     const auto warm = Engine{}.build(request); check(warm); require(warm.execution.tasksRun == 0, "unchanged SDK text stubs repeated native work");
+    const auto embeddedTime = fs::last_write_time(embeddedFile);
+    auto changedEmbedded = externalEmbedded;
+    changedEmbedded.replace(changedEmbedded.find("_embedded"), 9, "_missingx");
+    write(embeddedFile, changedEmbedded); fs::last_write_time(embeddedFile, embeddedTime);
+    const auto failedEmbedded = Engine{}.build(request);
+    require(!failedEmbedded.success() && sha256_file(binary) == original &&
+        std::none_of(failedEmbedded.plan.tasks.begin(), failedEmbedded.plan.tasks.end(), [](const auto &task) {
+          return task.kind == BuildTaskKind::Compile || task.kind == BuildTaskKind::Archive;
+        }) && std::any_of(failedEmbedded.execution.taskResults.begin(), failedEmbedded.execution.taskResults.end(), [](const auto &task) {
+          return task.taskId == "link:app" && task.exitCode != 0 && task.output.find("embedded") != std::string::npos;
+        }), "mutation of an external provider shadowing an embedded document did not invalidate its consumer link");
+    write(embeddedFile, externalEmbedded); fs::last_write_time(embeddedFile, embeddedTime);
+    const auto restoredEmbedded = Engine{}.build(request); check(restoredEmbedded);
+    require(sha256_file(binary) == original, "external reexport recovery did not preserve the correct executable");
+    fs::remove(embeddedFile);
+    const auto inlined = Engine{}.build(request); check(inlined);
+    require(std::none_of(inlined.plan.toolchainInputs.begin(), inlined.plan.toolchainInputs.end(), [&](const auto &input) {
+      return input.path == embeddedFile;
+    }), "a missing external reexport was retained instead of its embedded fallback");
+    const auto inlinedWarm = Engine{}.build(request); check(inlinedWarm);
+    require(inlinedWarm.execution.tasksRun == 0, "an unchanged embedded fallback repeated work");
+    write(embeddedFile, externalEmbedded);
+    const auto externalAgain = Engine{}.build(request); check(externalAgain);
+    require(sha256_file(binary) == original && std::any_of(externalAgain.plan.toolchainInputs.begin(), externalAgain.plan.toolchainInputs.end(), [&](const auto &input) {
+      return input.path == embeddedFile;
+    }), "recreating an external provider did not replace the embedded fallback in the observed closure");
     const auto manifest = read(root.path / "vix.toml");
     auto alternateManifest = manifest;
     alternateManifest.replace(alternateManifest.find("framework:Fixture"), std::string_view{"framework:Fixture"}.size(), "framework:Alternate");
@@ -204,6 +258,12 @@ int main(int argc, char **argv)
 {
   try
   {
+    std::string testCase;
+    if (argc == 1)
+      if (const auto selected = vix::env::get("VIX_ENGINE_TEST_APPLE_CASE")) testCase = selected.value();
+    if (!testCase.empty() && testCase != "all" && testCase != "sdk" && testCase != "driver-search")
+      throw std::runtime_error("unsupported native Apple regression case");
+    const bool sdkOnly = testCase == "sdk", searchOnly = testCase == "driver-search";
     if (argc > 1)
     {
       process::Command command; command.mergeStdErr = false;
@@ -235,7 +295,8 @@ int main(int argc, char **argv)
     // LLVM's installed multi-driver dispatches by argv[0]. Preserve its owned
     // Darwin role alias, even when the executable image itself is named lld.
     fs::create_symlink(VIX_ENGINE_TEST_APPLE_LINKER, linker);
-    driver_library_search(linker);
+    if (!sdkOnly) driver_library_search(linker);
+    if (searchOnly) { std::cout << "Darwin library-search cases passed; no target execution\n"; return 0; }
     ld.set("-nostdlib -Wl,-fixup_chains -fuse-ld=" + std::string{"\""} + linker.string() + "\"");
     write(root.path / "vix.toml", R"(format=2
 [project]
@@ -299,6 +360,7 @@ default-build=false
       auto triple = target.stdoutEvidence; while (!triple.empty() && (triple.back() == '\n' || triple.back() == '\r')) triple.pop_back();
       NativeBuildRequest request; request.projectRoot = root.path; request.compiler = compiler.string(); request.cCompiler = cCompiler.string();
       request.targetTriple = triple; request.target = "app"; request.profile = "release"; request.jobs = 2;
+      if (sdkOnly) { sdk_fixture(request, linker); continue; }
       const auto first = Engine{}.build(request); check(first); const auto output = artifact(first, "app");
       const auto expected = n::native_source_platform_from_compiler_target(triple);
       for (const auto &file : first.plan.artifacts)
@@ -387,7 +449,9 @@ default-build=false
       require(releaseAgain.execution.tasksRun == 0, "return to compatible Apple Release repeated work");
       sdk_fixture(request, linker);
     }
-    std::cout << "Real x86-64/ARM64 Mach-O graphs, C/C++ archives, A-B-A, failed-link recovery and emission passed; SDK and macOS execution NOT RUN\n";
+    std::cout << (sdkOnly ? "Synthetic x86-64/ARM64 SDK cases passed" :
+        "Real x86-64/ARM64 Mach-O graphs, C/C++ archives, A-B-A, failed-link recovery and emission passed")
+        << "; real Apple SDK and macOS execution NOT RUN\n";
     return 0;
   }
   catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

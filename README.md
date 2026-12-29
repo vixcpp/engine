@@ -327,6 +327,14 @@ restricted instead of introducing opaque file inputs.
 Darwin `-search_paths_first` and `-search_dylibs_first` linker arguments retain
 their global, last-occurrence-wins order. The observed library closure follows
 that choice across all search directories before certifying artifact reuse.
+The actual linker's bounded version evidence selects Apple ld or Mach-O LLD
+lookup semantics; unknown families fail explicitly. This distinction includes
+the placement of `.so` providers in dylibs-first searches. Absolute search paths
+are rebased through the selected SDK when the corresponding directory exists.
+Reexports search external providers before embedded stub documents, retaining
+both selected content and observed misses so provider creation/deletion also
+invalidates linkage. Multiple SDK overlays require a separate contract and are
+rejected rather than resolved by an unverified ordering.
 
 Text-stub metadata is limited to 4 MiB, 128 documents, 64 target names per
 document and 256 reexport groups/libraries. Unsupported versions, YAML aliases,

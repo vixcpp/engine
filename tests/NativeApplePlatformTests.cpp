@@ -1,5 +1,6 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/Process.hpp>
+#include "../src/NativeDriverLinkInputs.hpp"
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -59,6 +60,16 @@ int main()
 {
   try
   {
+    using Flavor = n::detail::DarwinLinkerFlavor;
+    const auto flavor = n::detail::darwin_linker_flavor_from_version;
+    require(flavor("Ubuntu LLD 18.1.3\n") == Flavor::llvm && flavor("LLD 19.1.0\r\n") == Flavor::llvm &&
+        flavor("@(#)PROGRAM:ld PROJECT:ld64-951.9\n") == Flavor::apple &&
+        flavor("@(#)PROGRAM:ld PROJECT:ld-1167.5\n") == Flavor::apple,
+        "recognized Darwin linker version evidence lost its search family");
+    for (const auto &invalid : {std::string{}, std::string{"LLD unknown"}, std::string{"notLLD 18.0"},
+        std::string{"@(#)PROGRAM:ld PROJECT:ld64-x"}, std::string{"LLD 18.0\n@(#)PROGRAM:ld PROJECT:ld64-951\n"},
+        std::string{"LLD 18.0\x1b"}, std::string(4097, 'x')})
+      require(!flavor(invalid), "malformed or contradictory Darwin linker version evidence was accepted");
     Root root;
     const auto file = root.path / "input.o";
     write(file, object(2));

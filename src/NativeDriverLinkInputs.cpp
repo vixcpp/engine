@@ -59,10 +59,44 @@ namespace vix::engine::native::detail
     }
   }
 
+  std::optional<DarwinLinkerFlavor> darwin_linker_flavor_from_version(std::string_view bytes)
+  {
+    if (bytes.empty() || bytes.size() > 4096 || std::any_of(bytes.begin(), bytes.end(), [](unsigned char value) {
+          return (value < 32 && value != '\n' && value != '\r' && value != '\t') || value == 127;
+        })) return std::nullopt;
+    std::optional<DarwinLinkerFlavor> found;
+    for (std::size_t offset = 0; offset < bytes.size();)
+    {
+      const auto end = bytes.find('\n', offset);
+      auto line = bytes.substr(offset, end == bytes.npos ? bytes.size() - offset : end - offset);
+      while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
+      std::optional<DarwinLinkerFlavor> flavor;
+      const auto llvm = line.find("LLD ");
+      if (llvm != line.npos && (!llvm || line[llvm - 1] == ' ' || line[llvm - 1] == '\t') &&
+          llvm + 4 < line.size() && line[llvm + 4] >= '0' && line[llvm + 4] <= '9') flavor = DarwinLinkerFlavor::llvm;
+      if (line.starts_with("@(#)PROGRAM:ld"))
+        for (const auto marker : {std::string_view{"PROJECT:ld64-"}, std::string_view{"PROJECT:ld-"}})
+          if (const auto project = line.find(marker); project != line.npos && project + marker.size() < line.size() &&
+              line[project + marker.size()] >= '0' && line[project + marker.size()] <= '9')
+          {
+            if (flavor && *flavor != DarwinLinkerFlavor::apple) return std::nullopt;
+            flavor = DarwinLinkerFlavor::apple;
+          }
+      if (flavor)
+      {
+        if (found && *found != *flavor) return std::nullopt;
+        found = flavor;
+      }
+      if (end == bytes.npos) break;
+      offset = end + 1;
+    }
+    return found;
+  }
+
   NativeDriverLinkInputs observe_native_driver_link_inputs(const std::vector<std::string> &command,
       const std::vector<fs::path> &trackedOperands, const fs::path &projectRoot, const NativeSourcePlatform &platform,
       InputFingerprintSession &fingerprints, const process::ObservationOptions *observation,
-      const NativeToolchainEnvironment *environment)
+      const NativeToolchainEnvironment *environment, NativeDriverLinkObservationSession *session)
   {
     NativeDriverLinkInputs result;
     if (command.empty()) { result.issue = "target runtime query requires a selected compiler"; return result; }
@@ -140,23 +174,88 @@ namespace vix::engine::native::detail
         else if (argument == "-search_paths_first") appleDylibsFirst = false;
     }
     for (std::size_t index = 1; index < arguments.size(); ++index)
-      if ((arguments[index] == "--sysroot" || arguments[index] == "-syslibroot") && index + 1 < arguments.size()) sysroot = absolute(arguments[++index]);
-      else if (arguments[index].starts_with("--sysroot=")) sysroot = absolute(fs::path{arguments[index].substr(10)});
+    {
+      std::optional<fs::path> root;
+      if ((arguments[index] == "--sysroot" || arguments[index] == "-syslibroot") && index + 1 < arguments.size()) root = absolute(arguments[++index]);
+      else if (arguments[index].starts_with("--sysroot=")) root = absolute(fs::path{arguments[index].substr(10)});
+      if (!root) continue;
+      if (platform.operatingSystem == NativeOperatingSystem::macos && *root == fs::path{"/"})
+      { sysroot.clear(); continue; }
+      if (platform.operatingSystem == NativeOperatingSystem::macos && !sysroot.empty() && sysroot != *root)
+      { result.issue = "multiple Darwin SDK roots require an explicit overlay contract; one native sysroot was requested"; return result; }
+      sysroot = *root;
+    }
     if (!fs::path{arguments.front()}.is_absolute())
     { result.issue = "target driver did not identify an absolute linker executable"; return result; }
     const auto linkerIdentity = executable_file_identity(arguments.front(), projectRoot, environment, &fingerprints, &result.observations);
     if (linkerIdentity.starts_with("unresolved:") || linkerIdentity.starts_with("unreadable:") || linkerIdentity.starts_with("unstable-or-unreadable-tool:"))
     { result.issue = "cannot verify the actual target linker reported by the driver"; return result; }
-    for (std::size_t index = 1; index < arguments.size(); ++index)
-      if (arguments[index] == "-L" && index + 1 < arguments.size()) roots.push_back(absolute(arguments[++index]));
-      else if (arguments[index].starts_with("-L") && arguments[index].size() > 2) roots.push_back(absolute(fs::path{arguments[index].substr(2)}));
-      else if (platform.operatingSystem == NativeOperatingSystem::macos && arguments[index] == "-F" && index + 1 < arguments.size()) frameworkRoots.push_back(absolute(arguments[++index]));
-      else if (platform.operatingSystem == NativeOperatingSystem::macos && arguments[index].starts_with("-F") && arguments[index].size() > 2) frameworkRoots.push_back(absolute(fs::path{arguments[index].substr(2)}));
-    if (platform.operatingSystem == NativeOperatingSystem::macos && !sysroot.empty())
+    std::optional<DarwinLinkerFlavor> darwin;
+    if (platform.operatingSystem == NativeOperatingSystem::macos)
     {
-      roots.push_back(sysroot / "usr/lib");
-      frameworkRoots.push_back(sysroot / "System/Library/Frameworks");
-      frameworkRoots.push_back(sysroot / "Library/Frameworks");
+      const auto key = utf8(projectRoot) + '\n' + linkerIdentity;
+      if (session)
+        if (const auto found = session->darwinLinkers.find(key); found != session->darwinLinkers.end()) darwin = found->second;
+      if (!darwin)
+      {
+        const auto deadline = std::chrono::steady_clock::now() + options.timeout;
+        for (const auto flag : {"--version", "-v"})
+        {
+          auto versionOptions = options;
+          versionOptions.retainedBytes = 4096;
+          versionOptions.timeout = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+          if (versionOptions.timeout <= std::chrono::milliseconds::zero()) break;
+          process::Command version; version.argv = {arguments.front(), flag};
+          version.workingDirectory = projectRoot; version.environment = query.environment; version.inheritEnvironment = query.inheritEnvironment;
+          const auto versionEvidence = process::observe(version, versionOptions);
+          if (complete(versionEvidence)) darwin = darwin_linker_flavor_from_version(versionEvidence.stdoutEvidence + versionEvidence.stderrEvidence);
+          if (darwin) break;
+        }
+        if (!darwin) { result.issue = "cannot establish Darwin linker search semantics from complete Apple ld or Mach-O LLD version evidence"; return result; }
+        if (session) session->darwinLinkers.emplace(key, *darwin);
+      }
+    }
+    const auto appleSearchRoot = [&](std::vector<fs::path> &paths, const fs::path &raw, bool standard) {
+      if (!sysroot.empty() && raw.is_absolute())
+      {
+        const auto rebased = absolute(sysroot / raw.relative_path());
+        if (!bindings(rebased) || !observe(rebased) || !parentObservation(rebased)) return false;
+        std::error_code error; const auto status = fs::status(rebased, error);
+        if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
+        if (!error && fs::is_directory(status)) { paths.push_back(rebased); return true; }
+      }
+      // One explicit SDK excludes absent standard directories rather than
+      // silently searching the host's libraries or frameworks.
+      if (standard && !sysroot.empty()) return true;
+      const auto path = absolute(raw);
+      if (!bindings(path) || !observe(path) || !parentObservation(path)) return false;
+      std::error_code error; const auto status = fs::status(path, error);
+      if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
+      if (!error && fs::is_directory(status)) paths.push_back(path);
+      return true;
+    };
+    for (std::size_t index = 1; index < arguments.size(); ++index)
+    {
+      std::optional<fs::path> libraryPath, frameworkPath;
+      if (arguments[index] == "-L" && index + 1 < arguments.size()) libraryPath = arguments[++index];
+      else if (arguments[index].starts_with("-L") && arguments[index].size() > 2) libraryPath = arguments[index].substr(2);
+      else if (platform.operatingSystem == NativeOperatingSystem::macos && arguments[index] == "-F" && index + 1 < arguments.size()) frameworkPath = arguments[++index];
+      else if (platform.operatingSystem == NativeOperatingSystem::macos && arguments[index].starts_with("-F") && arguments[index].size() > 2) frameworkPath = arguments[index].substr(2);
+      if (libraryPath)
+      {
+        if (darwin)
+        { if (!appleSearchRoot(roots, *libraryPath, false)) { result.issue = "cannot observe Darwin library search rebasing"; return result; } }
+        else roots.push_back(absolute(*libraryPath));
+      }
+      if (frameworkPath && !appleSearchRoot(frameworkRoots, *frameworkPath, false))
+      { result.issue = "cannot observe Darwin framework search rebasing"; return result; }
+    }
+    if (darwin && std::find(arguments.begin(), arguments.end(), "-Z") == arguments.end())
+    {
+      if (!appleSearchRoot(roots, fs::path{"/usr/lib"}, true) || !appleSearchRoot(roots, fs::path{"/usr/local/lib"}, true) ||
+          !appleSearchRoot(frameworkRoots, fs::path{"/Library/Frameworks"}, true) ||
+          !appleSearchRoot(frameworkRoots, fs::path{"/System/Library/Frameworks"}, true))
+      { result.issue = "cannot observe Darwin SDK standard search directories"; return result; }
     }
     if (roots.size() > 128) { result.issue = "target runtime library search exceeds 128 directories"; return result; }
     if (frameworkRoots.size() > 128) { result.issue = "target SDK framework search exceeds 128 directories"; return result; }
@@ -170,11 +269,11 @@ namespace vix::engine::native::detail
     // version-dependent preference. Both misses and path bindings are observed.
     const auto appleCandidate = [&](const fs::path &image) -> std::optional<fs::path> {
       auto stub = image;
-      if (stub.extension() == ".dylib") stub.replace_extension(".tbd");
-      else stub += ".tbd";
+      stub.replace_extension(".tbd");
       std::optional<fs::path> found;
-      for (const auto &path : {stub, image})
+      for (unsigned index = 0; index < (stub == image ? 1u : 2u); ++index)
       {
+        const auto &path = index == 0 ? stub : image;
         if (!bindings(path) || !observe(path) || !parentObservation(path.parent_path()))
         { result.issue = "cannot observe macOS SDK image/text-stub lookup: " + path.string(); return std::nullopt; }
         std::error_code error; const auto status = fs::status(path, error);
@@ -189,14 +288,68 @@ namespace vix::engine::native::detail
       }
       return found;
     };
+    const auto appleDependencyFile = [&](std::string_view name) -> std::optional<fs::path> {
+      // Install names use target POSIX syntax even when the observer is built
+      // for Windows. Do not let host path parsing reinterpret a target name.
+      if (name.empty() || name.size() > 4096 || name.front() != '/' || name.back() == '/' ||
+          name.find_first_of("\\:") != name.npos || std::any_of(name.begin(), name.end(), [](unsigned char value) {
+            return value < 32 || value == 127;
+          }))
+      { result.issue = "macOS SDK dependency requires an absolute POSIX install name: " + std::string{name}; return std::nullopt; }
+      for (std::size_t offset = 1; offset < name.size();)
+      {
+        const auto end = name.find('/', offset);
+        const auto part = name.substr(offset, end == name.npos ? name.size() - offset : end - offset);
+        if (part.empty() || part == "." || part == "..")
+        { result.issue = "macOS SDK dependency contains an invalid install-name component"; return std::nullopt; }
+        if (end == name.npos) break;
+        offset = end + 1;
+      }
+      const auto path = [](std::string_view value) { return fs::path{std::u8string{value.begin(), value.end()}}; };
+      const auto leaf = name.substr(name.rfind('/') + 1);
+      const auto dot = leaf.rfind('.');
+      const auto stem = dot == leaf.npos ? leaf : leaf.substr(0, dot);
+      const auto marker = name.rfind(".framework/");
+      const bool appleFramework = name.find("/" + std::string{leaf} + ".framework/") != name.npos;
+      const bool llvmFramework = name.ends_with(std::string{stem} + ".framework/" + std::string{stem});
+      if ((*darwin == DarwinLinkerFlavor::apple && appleFramework) ||
+          (*darwin == DarwinLinkerFlavor::llvm && llvmFramework))
+      {
+        const auto begin = name.rfind('/', marker);
+        const auto suffix = name.substr(begin + 1);
+        for (const auto &root : frameworkRoots)
+        {
+          const auto file = appleCandidate(root / path(suffix));
+          if (file || !result.issue.empty()) return file;
+        }
+      }
+      else if (!(*darwin == DarwinLinkerFlavor::apple && marker != name.npos && leaf.ends_with(".dylib")))
+        for (const auto &root : roots)
+        {
+          const auto file = appleCandidate(root / path(*darwin == DarwinLinkerFlavor::llvm ? std::string{stem} + ".dylib" : std::string{leaf}));
+          if (file || !result.issue.empty()) return file;
+          if (*darwin == DarwinLinkerFlavor::llvm)
+          {
+            const auto shared = root / path(std::string{stem} + ".so");
+            if (!bindings(shared) || !observe(shared) || !parentObservation(shared.parent_path()))
+            { result.issue = "cannot observe indirect Darwin shared-library lookup"; return std::nullopt; }
+            std::error_code error; const auto status = fs::status(shared, error);
+            if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory)
+            { result.issue = "cannot read indirect Darwin shared-library provider"; return std::nullopt; }
+            if (!error && fs::is_regular_file(status)) return shared;
+            if (!error && fs::exists(status))
+            { result.issue = "indirect Darwin shared-library provider is not a regular file"; return std::nullopt; }
+          }
+        }
+      // The embedded-document fallback precedes the final unrooted lookup in
+      // Mach-O LLD. With an explicit SDK, never certify a host file instead.
+      if (!sysroot.empty()) return appleCandidate(sysroot / path(name.substr(1)));
+      return std::nullopt;
+    };
     const auto appleInstallName = [&](std::string_view name) {
-      const fs::path logical{std::u8string{name.begin(), name.end()}};
-      if (sysroot.empty() || !logical.is_absolute() || !logical.has_filename() ||
-          std::any_of(logical.begin(), logical.end(), [](const auto &part) { return part == ".."; }))
-      { result.issue = "macOS SDK dependency requires an absolute install name within an observed sysroot: " + std::string{name}; return false; }
-      const auto selectedFile = appleCandidate(sysroot / logical.relative_path());
-      if (!selectedFile) { if (result.issue.empty()) result.issue = "macOS SDK dependency is missing or unreadable: " + std::string{name}; return false; }
-      return admit(*selectedFile, false);
+      const auto file = appleDependencyFile(name);
+      if (!file) { if (result.issue.empty()) result.issue = "macOS SDK dependency is missing or unreadable: " + std::string{name}; return false; }
+      return admit(*file, false);
     };
     const auto framework = [&](std::string_view name) {
       if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\\0", 0, 3) != name.npos) return false;
@@ -229,12 +382,14 @@ namespace vix::engine::native::detail
       }
       // Darwin's search mode is global and its last occurrence wins. In
       // dylibs-first mode, all dynamic candidates precede every archive path.
-      const auto passes = appleDylibsFirst && !staticOnly && name.front() != ':' && !name.ends_with(".o") ? 2u : 1u;
+      const auto passes = appleDylibsFirst && !staticOnly && name.front() != ':' && !name.ends_with(".o") ?
+          (*darwin == DarwinLinkerFlavor::apple ? 3u : 2u) : 1u;
       for (unsigned pass = 0; pass < passes; ++pass)
       for (const auto &root : roots) for (const auto &candidate : candidates)
       {
         const auto path = root / candidate;
         if (passes == 2 && ((pass == 0) == (path.extension() == ".a"))) continue;
+        if (passes == 3 && (path.extension() == ".a" ? pass != 2 : path.extension() == ".so" ? pass != 1 : pass != 0)) continue;
         if (platform.operatingSystem == NativeOperatingSystem::macos && path.extension() == ".dylib")
         {
           const auto selectedFile = appleCandidate(path);
@@ -312,9 +467,14 @@ namespace vix::engine::native::detail
             if (applicable(group.targets))
               for (const auto &name : group.libraries)
               {
-                if (const auto found = embedded.find(name); found != embedded.end())
+                // Both Apple ld and Mach-O LLD prefer external search-path/SDK
+                // providers to an embedded document. Observe their misses too.
+                const auto file = appleDependencyFile(name);
+                if (!result.issue.empty()) return false;
+                if (file) { if (!admit(*file, false)) return false; }
+                else if (const auto found = embedded.find(name); found != embedded.end())
                 { if (!inspect(*found->second, depth + 1)) return false; }
-                else if (!appleInstallName(name)) return false;
+                else { result.issue = "macOS SDK dependency is missing or unreadable: " + name; return false; }
               }
           active.erase(document.installName); completeDocuments.insert(document.installName); return true;
         };
@@ -458,6 +618,7 @@ namespace vix::engine::native::detail
     }
     if (!states.empty() || !fingerprints.valid()) { result.issue = "target runtime observations were incomplete or changed"; return result; }
     std::string material{"native-driver-link-inputs-v1\n"};
+    if (darwin) material += *darwin == DarwinLinkerFlavor::apple ? "apple-ld-lookup-v2\n" : "llvm-macho-lookup-v2\n";
     material += std::to_string(linkerIdentity.size()) + ":" + linkerIdentity + "\n";
     for (const auto &input : result.files) material += native_tool_input_identity(input) + "\n";
     result.identity = sha256_hex(material); return result;

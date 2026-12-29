@@ -2,8 +2,18 @@
 #define VIX_ENGINE_NATIVE_DRIVER_LINK_INPUTS_HPP
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include <vix/engine/ObjectCache.hpp>
+#include <optional>
+#include <string_view>
 namespace vix::engine::native::detail
 {
+  enum class DarwinLinkerFlavor { apple, llvm };
+  [[nodiscard]] std::optional<DarwinLinkerFlavor> darwin_linker_flavor_from_version(std::string_view bytes);
+  // Synchronous metadata reuse within one immutable planning context and
+  // environment. Never retain this session across builds or host/target plans.
+  struct NativeDriverLinkObservationSession
+  {
+    std::map<std::string, DarwinLinkerFlavor> darwinLinkers;
+  };
   struct NativeDriverLinkInputs
   {
     std::vector<NativeConfigurationInput> files;
@@ -25,6 +35,7 @@ namespace vix::engine::native::detail
       const std::vector<std::string> &command, const std::vector<std::filesystem::path> &trackedOperands,
       const std::filesystem::path &projectRoot, const NativeSourcePlatform &platform,
       InputFingerprintSession &fingerprints, const process::ObservationOptions *observation,
-      const NativeToolchainEnvironment *environment);
+      const NativeToolchainEnvironment *environment,
+      NativeDriverLinkObservationSession *session = nullptr);
 }
 #endif
