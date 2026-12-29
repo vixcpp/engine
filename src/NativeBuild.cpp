@@ -531,15 +531,15 @@ namespace vix::engine
             native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cancelled()) return result;
       if (cTools)
-        if (const auto issue = native::native_toolchain_instrumentation_issue(*cTools, request.diagnosticMode); !issue.empty())
-        { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
-      if (cTools)
         if (const auto finding = native::native_toolchain_observation_diagnostic(*cTools, native::NativeLanguage::c))
         {
           fail(result, finding->title, ExecutionStatus::Unsupported, 2);
           result.execution.diagnostics.back() = *finding;
           return result;
         }
+      if (cTools)
+        if (const auto issue = native::native_toolchain_instrumentation_issue(*cTools, request.diagnosticMode); !issue.empty())
+        { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (cTools && (!cTools->dataLayout.valid() || cTools->dataLayout != tools.dataLayout))
       { fail(result, "native C and C++ compiler data layouts must match the selected build context", ExecutionStatus::Unsupported, 2); return result; }
       if (cTools && request.targetTriple && (!native::native_compiler_targets_equivalent(*request.targetTriple, cTools->compilerTarget) || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))

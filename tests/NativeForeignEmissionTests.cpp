@@ -91,7 +91,7 @@ namespace
         "[[targets.source-groups]]\nsources=['host-only.cpp']\nwhen={os=['linux']}\n"
         "[[targets.platform-requirements]]\nwhen={os=['" + os + "']}\ndefinitions={private=['FOREIGN_GROUP=1']}\n"
         "[[targets]]\nname='c-core'\nkind='static'\nsources=['unit.c']\ndefault-build=false\n");
-    NativeBuildRequest request; request.projectRoot = project.path; request.target = "core";
+    NativeBuildRequest request; request.projectRoot = project.path; request.target = "core"; request.jobs = 2;
     request.compiler = cxx.string(); request.cCompiler = c.string(); request.targetTriple = triple;
     request.controls.emit = n::parse_native_artifact_selection("preprocessed,assembly,object,dependencies").kinds;
     Engine engine;
@@ -182,8 +182,18 @@ namespace
     withIpo.insert(withIpo.find("name='core'\n") + std::string{"name='core'\n"}.size(), "interprocedural-optimization=true\n");
     write(project.path / "vix.toml", withIpo);
     const auto typedIpo = engine.build(request);
-    require(!typedIpo.success() && typedIpo.diagnostic.find("interprocedural") != std::string::npos,
-        "unqualified foreign IPO inputs were accepted");
+    if (kind == 2)
+    {
+      check(typedIpo);
+      const auto bitcode = n::inspect_native_artifact(object(typedIpo).path);
+      require(bitcode.valid() && bitcode.machines.size() == 1 && bitcode.machines.front().format == n::NativeObjectFormat::llvm_bitcode &&
+          !bitcode.machineEvidenceComplete &&
+          !object(typedIpo).contentIdentity.empty(), "typed Android IPO did not publish identified LLVM bitcode");
+      require(engine.build(request).execution.tasksRun == 0, "unchanged Android IPO object emission repeated compilation");
+    }
+    else
+      require(!typedIpo.success() && typedIpo.diagnostic.find("interprocedural") != std::string::npos,
+          "unqualified foreign IPO inputs were accepted");
     write(project.path / "vix.toml", originalManifest);
     request.controls.emit = n::parse_native_artifact_selection("artifact").kinds;
     if (kind == 0)
@@ -314,9 +324,12 @@ namespace
       n::NativeTarget target; target.name = "app"; target.kind = n::TargetKind::executable; target.sources = {"unit.c"};
       executable.sourceProject->targets.push_back(target); executable.target = "app";
       const auto unavailable = engine.build(executable);
-      require(!unavailable.success() && unavailable.execution.tasksRun == 0 &&
-          (kind >= 2 ? unavailable.diagnostic.find("runtime") != std::string::npos || unavailable.diagnostic.find("SDK") != std::string::npos || unavailable.diagnostic.find("linker") != std::string::npos :
-            unavailable.diagnostic.find("intermediate-only") != std::string::npos),
+      const bool expectedCause = kind >= 1 ? unavailable.diagnostic.find("runtime") != std::string::npos ||
+          unavailable.diagnostic.find("SDK") != std::string::npos || unavailable.diagnostic.find("linker") != std::string::npos :
+          unavailable.diagnostic.find("intermediate-only") != std::string::npos;
+      if (unavailable.success() || unavailable.execution.tasksRun != 0 || !expectedCause)
+        std::cerr << triple << ": " << unavailable.diagnostic << '\n';
+      require(!unavailable.success() && unavailable.execution.tasksRun == 0 && expectedCause,
           "foreign executable was admitted without its required SDK/runtime or failed for an unrelated reason");
     }
     request.controls.emit = n::parse_native_artifact_selection("object").kinds;
