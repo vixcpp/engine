@@ -482,7 +482,7 @@ namespace vix::engine
       }
 
       if (!hasDependencyMode && !hasMMD)
-        out.push_back("-MMD");
+        out.push_back("-MD");
 
       if (!hasMP)
         out.push_back("-MP");
@@ -1675,7 +1675,7 @@ namespace vix::engine
 
     cmd.push_back(config_.compiler.empty() ? "c++" : config_.compiler);
     cmd.push_back("-std=c++20");
-    cmd.push_back("-MMD");
+    cmd.push_back("-MD");
     cmd.push_back("-MP");
     cmd.push_back("-MF");
     cmd.push_back(dependencyFile.string());

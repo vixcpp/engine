@@ -1,8 +1,10 @@
 #include <vix/engine.hpp>
 
 #include <cassert>
+#include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <string>
 
 namespace
@@ -93,6 +95,22 @@ int main()
 
   assert(graph.load_compile_commands(compileDb) == 1);
   assert(graph.compile_tasks().size() == 1);
+  const auto importedDefault = graph.compile_tasks().front().command;
+  assert(std::find(importedDefault.begin(), importedDefault.end(), "-MD") != importedDefault.end());
+  {
+    std::ifstream input(compileDb);
+    std::string providerCommand{std::istreambuf_iterator<char>{input}, {}};
+    const auto argument = providerCommand.find("\"-c\"");
+    assert(argument != std::string::npos);
+    providerCommand.insert(argument, "\"-MMD\",");
+    const auto providerDb = build / "provider_compile_commands.json";
+    write_file(providerDb, providerCommand);
+    BuildGraph provider(config);
+    assert(provider.load_compile_commands(providerDb) == 1);
+    const auto command = provider.compile_tasks().front().command;
+    assert(std::find(command.begin(), command.end(), "-MMD") != command.end());
+    assert(std::find(command.begin(), command.end(), "-MD") == command.end());
+  }
 
   const fs::path depFile = dependency_file_for_object(object);
   write_file(depFile, object.string() + ": " + (project / "src/main.cpp").string() +
