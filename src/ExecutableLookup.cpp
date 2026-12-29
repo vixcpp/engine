@@ -1,9 +1,9 @@
 #include <vix/engine/ExecutableLookup.hpp>
-#include <vix/env/Get.hpp>
-#include <vix/env/GetOr.hpp>
+#include "NativeEnvironmentValue.hpp"
 #include <algorithm>
 #include <string_view>
 #include <vector>
+#include <utility>
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -47,7 +47,8 @@ namespace vix::engine
         const auto end = extensions.find(';', start);
         const auto extension = extensions.substr(start, end == std::string::npos
             ? std::string::npos : end - start);
-        if (!extension.empty()) names.emplace_back(name.string() + extension);
+        if (!extension.empty())
+        { auto candidate = name; candidate += native::detail::native_environment_path(extension); names.push_back(std::move(candidate)); }
         if (end == std::string::npos) break;
         start = end + 1;
       }
@@ -63,8 +64,10 @@ namespace vix::engine
   std::optional<fs::path> resolve_executable_on_path(const fs::path &name, const fs::path &workingDirectory)
   {
     ExecutableSearchEnvironment environment;
-    if (const auto value = vix::env::get("PATH")) environment.path = value.value();
-    if (const auto value = vix::env::get("PATHEXT")) environment.pathExtensions = value.value();
+    environment.path = native::detail::inherited_environment_value("PATH");
+#ifdef _WIN32
+    environment.pathExtensions = native::detail::inherited_environment_value("PATHEXT");
+#endif
     return resolve_executable_on_path(name, workingDirectory, environment);
   }
 
@@ -126,7 +129,7 @@ namespace vix::engine
       const auto end = entries.find(separator, start);
       const auto part = entries.substr(start, end == std::string_view::npos
           ? std::string_view::npos : end - start);
-      if (auto found = selected(part.empty() ? fs::path{"."} : fs::path{part}))
+      if (auto found = selected(part.empty() ? fs::path{"."} : native::detail::native_environment_path(part)))
         return found;
       if (end == std::string_view::npos) break;
       start = end + 1;

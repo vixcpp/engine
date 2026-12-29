@@ -16,6 +16,10 @@ if (VIX_ENGINE_DIAGNOSTICS_ONLY)
   return()
 endif()
 
+add_executable(vix_engine_executable_environment_tests ExecutableEnvironmentTests.cpp)
+target_link_libraries(vix_engine_executable_environment_tests PRIVATE vix::engine vix::env)
+add_test(NAME vix_engine_executable_environment_tests COMMAND vix_engine_executable_environment_tests)
+
 add_executable(vix_engine_model_tests
   EngineModelTests.cpp
 )

@@ -5,6 +5,7 @@
 #include <string>
 namespace vix::engine
 {
+  // Explicit Windows values use UTF-8; POSIX values retain native bytes.
   struct ExecutableSearchEnvironment
   {
     std::optional<std::string> path;

@@ -1769,3 +1769,9 @@ Inherited `CC`, `CXX`, `AR` and relative `PATH` entries are resolved from the
 calling process directory before executing project-local commands. Explicit
 closed tool environments resolve these selections from the project directory.
 An explicitly supplied compiler path continues to belong to the project.
+
+Windows executable lookup reads the Unicode OS environment through
+`vix::env::get_native`, then decodes UTF-8 search entries as native paths. It
+preserves Unicode directories and does not rely on the CRT's narrow environment
+copy. Explicit Windows environment strings use UTF-8. This lookup contract does
+not establish complete Windows native-build or SDK support.

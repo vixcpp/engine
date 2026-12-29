@@ -5,7 +5,7 @@
 namespace vix::engine { struct BuildTask; }
 namespace vix::engine::native
 {
-  // An explicit, closed child environment. A null environment parameter on
+  // An explicit, closed child environment (UTF-8 on Windows; bytes on POSIX). A null environment parameter on
   // existing native APIs retains their ordinary inherited-environment policy.
   struct NativeToolchainEnvironment
   {

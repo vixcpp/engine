@@ -1,7 +1,7 @@
 #include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/BuildTask.hpp>
 #include <vix/engine/ContentHash.hpp>
-#include <vix/env/Get.hpp>
+#include "NativeEnvironmentValue.hpp"
 #include <algorithm>
 #include <map>
 namespace vix::engine::native
@@ -67,8 +67,7 @@ namespace vix::engine::native
   std::optional<std::string> native_environment_value(const NativeToolchainEnvironment *environment, std::string_view name)
   {
     if (environment) return environment->value(name);
-    const auto value = vix::env::get(name);
-    return value ? std::optional<std::string>{value.value()} : std::nullopt;
+    return detail::inherited_environment_value(name);
   }
   std::optional<std::filesystem::path> resolve_native_environment_tool(
       std::string_view variable, const std::filesystem::path &fallback,
@@ -76,7 +75,7 @@ namespace vix::engine::native
   {
     const auto configured = native_environment_value(environment, variable);
     const auto command = configured && !configured->empty()
-        ? std::filesystem::path{*configured} : fallback;
+        ? detail::native_environment_path(*configured) : fallback;
     std::error_code error;
     const auto origin = environment ? projectRoot : std::filesystem::current_path(error);
     if (error) return std::nullopt;
