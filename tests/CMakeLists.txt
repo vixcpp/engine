@@ -121,6 +121,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     foreach(_android_prefix aarch64-linux-android21 armv7a-linux-androideabi21 i686-linux-android21 x86_64-linux-android21)
       add_test(NAME vix_engine_native_android_${_android_prefix} COMMAND vix_engine_native_android_toolchain_tests "${VIX_ENGINE_TEST_ANDROID_TOOLCHAIN}" "${_android_prefix}")
       set_tests_properties(vix_engine_native_android_${_android_prefix} PROPERTIES TIMEOUT 180)
+      add_test(NAME vix_engine_native_android_ipo_${_android_prefix} COMMAND vix_engine_native_android_toolchain_tests "${VIX_ENGINE_TEST_ANDROID_TOOLCHAIN}" "${_android_prefix}" --ipo)
+      set_tests_properties(vix_engine_native_android_ipo_${_android_prefix} PROPERTIES TIMEOUT 180)
     endforeach()
   endif()
   add_executable(vix_engine_native_driver_link_inputs_tests NativeDriverLinkInputsTests.cpp)

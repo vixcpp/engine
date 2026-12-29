@@ -1621,7 +1621,7 @@ namespace vix::engine::native
       const auto extra = detail::resolve_gnu_native_compiler_arguments(
           exposed ? controls.compilerArguments : std::vector<std::string>{}, owner == argumentRoots.end() ? plan.projectRoot : owner->second);
       if (!extra.issue.empty()) { plan.issues.push_back(extra.issue); return false; }
-      if (foreignIntermediate && ipo.value_or(false))
+      if (foreignIntermediate && selectedPlatform.operatingSystem != NativeOperatingSystem::android && ipo.value_or(false))
       { plan.issues.push_back("non-Linux cross emission does not yet support interprocedural optimization"); return false; }
       const auto emit = [&](NativeArtifactKind category, const fs::path &path, const fs::path &source,
           const std::vector<std::string> &command, std::string producer) {

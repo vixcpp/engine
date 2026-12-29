@@ -51,7 +51,8 @@ int main(int argc, char **argv)
 {
   try
   {
-    require(argc == 3, "provide an installed NDK prebuilt toolchain directory and compiler prefix");
+    require(argc == 3 || (argc == 4 && std::string_view{argv[3]} == "--ipo"), "provide an installed NDK prebuilt toolchain directory and compiler prefix, optionally --ipo");
+    const bool ipo = argc == 4;
     Root root, home;
     tests::EnvGuard selectedHome("HOME"), cpp("CPPFLAGS"), cxx("CXXFLAGS"), c("CFLAGS"), ld("LDFLAGS"), cp("CPATH"), ci("C_INCLUDE_PATH"), cxxi("CPLUS_INCLUDE_PATH"), ar("AR");
     selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); ld.set(""); cp.set(""); ci.set(""); cxxi.set(""); ar.set((fs::path{argv[1]} / "bin/llvm-ar").string());
@@ -63,7 +64,7 @@ int main(int argc, char **argv)
     const auto platform = n::native_source_platform_from_compiler_target(triple);
     require(platform.operatingSystem == n::NativeOperatingSystem::android && platform.architecture,
         "NDK driver does not report a recognized Android target");
-    write(root.path / "vix.toml", R"(format=2
+    std::string manifest = R"(format=2
 [project]
 name="android-native"
 [[targets]]
@@ -85,7 +86,14 @@ name="app"
 kind="executable"
 sources=["main.cpp"]
 uses={private=["dynamic"]}
-)");
+)";
+    if (ipo)
+      for (std::size_t offset = 0; (offset = manifest.find("kind=\"static\"", offset)) != std::string::npos;)
+      {
+        const auto position = offset + std::string_view{"kind=\"static\""}.size();
+        manifest.insert(position, "\ninterprocedural-optimization=true"); offset = position + 1;
+      }
+    write(root.path / "vix.toml", manifest);
     write(root.path / "value.h", "#define VALUE 41\n");
     write(root.path / "base.c", "#include \"value.h\"\nint base(void){return VALUE;}\n");
     write(root.path / "middle.cpp", "#include <string>\nextern \"C\" int base(void);int middle(){std::string s=\"x\";return base()+int(s.size());}\n");
@@ -102,13 +110,30 @@ uses={private=["dynamic"]}
       const auto expectedMachine = platform.architecture == n::NativeArchitecture::aarch64 ? "AArch64" :
           platform.architecture == n::NativeArchitecture::arm32 ? "ARM" :
           platform.architecture == n::NativeArchitecture::x86_32 ? "Intel 80386" : "Advanced Micro Devices X86-64";
-      require(headers.success() && headers.output.find(expectedMachine) != std::string::npos,
-          "independent NDK reader did not observe the declared machine architecture");
+      if (!ipo || item.kind != n::TargetKind::static_library)
+        require(headers.success() && headers.output.find(expectedMachine) != std::string::npos,
+            "independent NDK reader did not observe the declared machine architecture");
       const auto machine = n::inspect_native_artifact(item.path);
       require(machine.valid() && !machine.machines.empty() && n::native_artifact_target_issue(machine, platform, item.kind == n::TargetKind::static_library).empty(),
           "published Android artifact has the wrong machine format or architecture");
+      if (ipo && item.kind == n::TargetKind::static_library)
+        require(machine.archive && !machine.machineEvidenceComplete && std::all_of(machine.machines.begin(), machine.machines.end(), [](const auto &member) {
+          return member.format == n::NativeObjectFormat::llvm_bitcode;
+        }), "Android IPO archive did not retain LLVM bitcode members");
     }
     require(initial.plan.artifacts.size() == 4, "transitive Android C/C++ graph was not built");
+    if (ipo)
+    {
+      require(std::count_if(initial.plan.tasks.begin(), initial.plan.tasks.end(), [](const auto &task) {
+        return task.kind == BuildTaskKind::Compile && std::find(task.command.begin(), task.command.end(), "-flto") != task.command.end();
+      }) == 2, "Android IPO policy was not applied to both C and C++ static producers");
+      require(std::any_of(initial.plan.tasks.begin(), initial.plan.tasks.end(), [](const auto &task) {
+        return task.id == "link:dynamic" && std::find(task.command.begin(), task.command.end(), "-flto") != task.command.end();
+      }), "Android transitive LTO archive requirements were lost at the shared-library link");
+      require(std::any_of(initial.plan.toolchainInputs.begin(), initial.plan.toolchainInputs.end(), [](const auto &input) {
+        return input.path.filename() == "llvm-ar";
+      }), "Android LTO archiver identity was not bound to publication");
+    }
     const auto app = artifact(initial, "app"), dynamic = artifact(initial, "dynamic");
     const auto oldApp = sha256_file(app), oldDynamic = sha256_file(dynamic);
     std::string diagnostic; const auto actualDynamic = inspect_elf_dynamic(dynamic, platform, diagnostic);
@@ -139,7 +164,7 @@ uses={private=["dynamic"]}
     request.targetTriple = "x86_64-unknown-linux-gnu";
     const auto mismatch = Engine{}.build(request); require(!mismatch.success() && mismatch.execution.tasksRun == 0 &&
         mismatch.diagnostic.find("targetTriple") != std::string::npos, "a mismatched target request became a false success");
-    std::cout << triple << ": real Android executable, static/shared libraries, mixed C/C++, transitive closure, A/B/A and profile reuse passed; target execution NOT RUN\n";
+    std::cout << triple << (ipo ? " IPO/LTO" : "") << ": real Android executable, static/shared libraries, mixed C/C++, transitive closure, A/B/A and profile reuse passed; target execution NOT RUN\n";
   }
   catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
 }

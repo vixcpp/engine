@@ -230,8 +230,11 @@ scripts or missing/incompatible libraries fail explicitly. Limits are 512 files,
 observations and 16 KiB per supported linker script. It does not execute printed
 commands, enumerate a whole SDK, promise a hermetic compiler closure, deploy
 Android runtime libraries or execute target programs. Android shared imports use
-the explicit runtime-closure contract below. Other cross-target shared imports,
-sanitizers and IPO still require their separate backend capability contracts.
+the explicit runtime-closure contract below. Android IPO/LTO reuses the existing
+compiler/backend and archiver observations. LLVM bitcode archives do not certify
+a machine ABI by themselves; the selected linker and published ELF machine facts
+remain required. Other cross-target shared imports, sanitizers and non-Android
+cross IPO still require their separate backend capability contracts.
 
 WASI core modules use the same native graph, archive tasks, scheduler and
 transactional artifact publisher. Executable targets produce `.wasm` files;
