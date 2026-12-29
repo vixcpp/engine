@@ -266,6 +266,13 @@ use the same values; all declared variables participate in the context and
 task identities. An absent environment preserves inherited behavior. The
 target environment is independent of `host.environment` and is never copied
 into host-tool builds. Untracked compiler/linker options are still rejected.
+Windows explicit process environments use validated UTF-8 names and values,
+ordinal Unicode case-insensitive overrides and name ordering, and a double-NUL
+terminated UTF-16 block. The resulting block is bounded to 1 Mi UTF-16 code units;
+invalid encoding or oversized blocks fail before process creation. Closed native
+environments reject Unicode-equivalent duplicate names on Windows. POSIX names
+retain their case-sensitive byte semantics. Unicode key spelling may conservatively
+affect an explicit environment's identity even when Windows considers two keys equal.
 Compiler selections are resolved from the invocation directory and bound to
 that selected absolute executable before tasks run in the project directory.
 The existing `execution.tasksRun` counter counts successful scheduled tasks;

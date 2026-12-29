@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "ProcessSignals.hpp"
+#include "WindowsEnvironment.hpp"
 
 namespace vix::engine::process
 {
@@ -175,53 +176,6 @@ namespace vix::engine::process
       return out.str();
     }
 
-    static std::wstring build_environment_block(const Command &command)
-    {
-      if (command.environment.empty())
-        return {};
-
-      std::vector<std::wstring> entries;
-
-      if (command.inheritEnvironment)
-      {
-        LPWCH env = GetEnvironmentStringsW();
-        if (env)
-        {
-          for (LPWCH it = env; *it; it += wcslen(it) + 1)
-            entries.emplace_back(it);
-          FreeEnvironmentStringsW(env);
-        }
-      }
-
-      for (const auto &kv : command.environment)
-      {
-        const std::wstring key = widen(kv.first);
-        const std::wstring prefix = key + L"=";
-
-        entries.erase(
-            std::remove_if(
-                entries.begin(),
-                entries.end(),
-                [&](const std::wstring &entry)
-                {
-                  return _wcsnicmp(entry.c_str(), prefix.c_str(), prefix.size()) == 0;
-                }),
-            entries.end());
-
-        entries.push_back(prefix + widen(kv.second));
-      }
-
-      std::sort(entries.begin(), entries.end());
-
-      std::wstring block;
-      for (const auto &entry : entries)
-      {
-        block += entry;
-        block.push_back(L'\0');
-      }
-      block.push_back(L'\0');
-      return block;
-    }
   } // namespace
 
   int normalize_exit_code(int raw) noexcept
@@ -241,6 +195,13 @@ namespace vix::engine::process
       return result;
     }
 
+    auto environment = vix::engine::detail::make_windows_environment_block(command.environment, command.inheritEnvironment);
+    if (!environment.issue.empty())
+    {
+      result.exitCode = 127;
+      result.errorMessage = std::move(environment.issue);
+      return result;
+    }
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
     sa.bInheritHandle = TRUE;
@@ -269,7 +230,7 @@ namespace vix::engine::process
     std::wstring cwd = command.workingDirectory.empty()
                            ? std::wstring()
                            : command.workingDirectory.wstring();
-    std::wstring envBlock = build_environment_block(command);
+    std::wstring &envBlock = environment.text;
     const bool customEnvironment = !command.inheritEnvironment || !command.environment.empty();
     // A null environment means inheritance to CreateProcessW. An explicitly
     // empty environment is a double-NUL block, not a null pointer.
@@ -339,6 +300,12 @@ namespace vix::engine::process
     if (!command.valid())
     {
       result.errorMessage = "Empty process command.";
+      return result;
+    }
+    auto environment = vix::engine::detail::make_windows_environment_block(command.environment, command.inheritEnvironment);
+    if (!environment.issue.empty())
+    {
+      result.errorMessage = std::move(environment.issue);
       return result;
     }
     SECURITY_ATTRIBUTES sa{};
@@ -427,7 +394,7 @@ namespace vix::engine::process
     PROCESS_INFORMATION info{};
     std::wstring line = command_line(command.argv);
     std::wstring cwd = command.workingDirectory.empty() ? std::wstring() : command.workingDirectory.wstring();
-    std::wstring env = build_environment_block(command);
+    std::wstring &env = environment.text;
     const bool customEnvironment = !command.inheritEnvironment || !command.environment.empty();
     if (customEnvironment && env.empty()) env.assign(2, L'\0');
     const BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,

@@ -2,6 +2,7 @@
 #include <vix/engine/BuildTask.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include "NativeEnvironmentValue.hpp"
+#include "WindowsEnvironment.hpp"
 #include <algorithm>
 #include <map>
 namespace vix::engine::native
@@ -16,6 +17,14 @@ namespace vix::engine::native
 #endif
       return result;
     }
+    bool same_name(std::string_view left, std::string_view right)
+    {
+#ifdef _WIN32
+      return vix::engine::detail::windows_environment_name_equal(left, right);
+#else
+      return left == right;
+#endif
+    }
     template<class Command> void apply_environment(Command &command,
         const std::vector<std::pair<std::string, std::string>> &environment)
     {
@@ -23,7 +32,7 @@ namespace vix::engine::native
       command.environment = environment; command.inheritEnvironment = false;
       for (const auto &[name, value] : overrides)
       {
-        const auto found = std::find_if(command.environment.begin(), command.environment.end(), [&](const auto &entry) { return key(entry.first) == key(name); });
+        const auto found = std::find_if(command.environment.begin(), command.environment.end(), [&](const auto &entry) { return same_name(entry.first, name); });
         if (found != command.environment.end()) found->second = value;
         else command.environment.emplace_back(name, value);
       }
@@ -31,7 +40,7 @@ namespace vix::engine::native
   }
   std::optional<std::string> NativeToolchainEnvironment::value(std::string_view name) const
   {
-    const auto found = std::find_if(variables.begin(), variables.end(), [&](const auto &entry) { return key(entry.first) == key(name); });
+    const auto found = std::find_if(variables.begin(), variables.end(), [&](const auto &entry) { return same_name(entry.first, name); });
     return found == variables.end() ? std::nullopt : std::optional{found->second};
   }
   ExecutableSearchEnvironment NativeToolchainEnvironment::search() const
@@ -39,12 +48,26 @@ namespace vix::engine::native
   std::string NativeToolchainEnvironment::issue() const
   {
     if (variables.size() > 256) return "native toolchain environment exceeds 256 entries";
-    std::map<std::string, std::string_view> names; std::size_t bytes = 0;
+#ifdef _WIN32
+    std::map<std::wstring, std::string_view, vix::engine::detail::WindowsEnvironmentNameLess> names;
+#else
+    std::map<std::string_view, std::string_view> names;
+#endif
+    std::size_t bytes = 0;
     for (const auto &[name, value] : variables)
     {
       if (name.empty() || name.size() > 1024 || name.find('=') != std::string::npos ||
-          name.find('\0') != std::string::npos || value.find('\0') != std::string::npos || !names.emplace(key(name), value).second)
-        return "native toolchain environment contains an invalid or duplicate variable";
+          name.find('\0') != std::string::npos || value.find('\0') != std::string::npos)
+        return "native toolchain environment contains an invalid variable";
+#ifdef _WIN32
+      const auto nativeName = vix::engine::detail::windows_environment_text(name);
+      if (!nativeName || !vix::engine::detail::windows_environment_text(value))
+        return "native toolchain environment requires valid UTF-8";
+      if (!names.emplace(*nativeName, value).second)
+#else
+      if (!names.emplace(name, value).second)
+#endif
+        return "native toolchain environment contains a duplicate variable";
       if (name.size() > 1024 * 1024 - bytes) return "native toolchain environment exceeds 1 MiB";
       bytes += name.size();
       if (value.size() > 1024 * 1024 - bytes) return "native toolchain environment exceeds 1 MiB";

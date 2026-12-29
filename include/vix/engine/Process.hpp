@@ -37,6 +37,9 @@ namespace vix::engine::process
      * Values replace existing variables with the same name. They do not mutate
      * the parent process environment.
      */
+    // Windows explicit blocks require UTF-8 keys/values without NULs, names
+    // without '=' and at most 32767 bytes, and at most 1 Mi UTF-16 code units
+    // for the resulting block. Equivalent Unicode names override without locale.
     std::vector<std::pair<std::string, std::string>> environment;
 
     bool inheritEnvironment{true}; ///< Include the parent environment

@@ -16,9 +16,20 @@ if (VIX_ENGINE_DIAGNOSTICS_ONLY)
   return()
 endif()
 
+if (WIN32)
+  add_executable(vix_engine_windows_environment_tests WindowsEnvironmentTests.cpp)
+  target_compile_features(vix_engine_windows_environment_tests PRIVATE cxx_std_20)
+  add_test(NAME vix_engine_windows_environment_tests COMMAND vix_engine_windows_environment_tests)
+  set_tests_properties(vix_engine_windows_environment_tests PROPERTIES TIMEOUT 30)
+endif()
+
 add_executable(vix_engine_executable_environment_tests ExecutableEnvironmentTests.cpp)
 target_link_libraries(vix_engine_executable_environment_tests PRIVATE vix::engine vix::env)
 add_test(NAME vix_engine_executable_environment_tests COMMAND vix_engine_executable_environment_tests)
+
+add_executable(vix_engine_native_environment_contract_tests NativeEnvironmentContractTests.cpp)
+target_link_libraries(vix_engine_native_environment_contract_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_environment_contract_tests COMMAND vix_engine_native_environment_contract_tests)
 
 add_executable(vix_engine_model_tests
   EngineModelTests.cpp

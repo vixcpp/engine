@@ -1,6 +1,7 @@
 #include <vix/engine/Process.hpp>
 
 #include <cstdlib>
+#include <chrono>
 #include <exception>
 #include <filesystem>
 #include <future>
@@ -15,6 +16,10 @@
 #else
 #include <fcntl.h>
 #include <io.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 using namespace vix::engine::process;
@@ -31,10 +36,14 @@ namespace
 
     TempDir()
     {
-      path = fs::temp_directory_path() /
-             ("vix-engine-process-test-" + std::to_string(std::rand()));
-      fs::remove_all(path);
-      fs::create_directories(path);
+      for (unsigned attempt = 0; attempt < 100; ++attempt)
+      {
+        const auto candidate = fs::temp_directory_path() /
+            ("vix-engine-process-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+             "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate)) { path = fs::canonical(candidate); return; }
+      }
+      throw std::runtime_error("cannot create isolated process fixture");
     }
 
     ~TempDir()
@@ -42,6 +51,8 @@ namespace
       std::error_code ec;
       fs::remove_all(path, ec);
     }
+    TempDir(const TempDir &) = delete;
+    TempDir &operator=(const TempDir &) = delete;
   };
 
   static void require(bool condition, const std::string &message)
@@ -119,7 +130,7 @@ namespace
 #endif
       const std::string expected = "out1" + newline + "err1" + newline + "out2" + newline + "err2" + newline;
       std::ostringstream bytes;
-      for (const unsigned char byte : result.output) bytes << static_cast<unsigned>(byte) << ' ';
+      for (const char byte : result.output) bytes << static_cast<unsigned>(static_cast<unsigned char>(byte)) << ' ';
       require(result.output == expected, "merged output order (binary=" + std::to_string(binary) +
           ", status=" + std::to_string(result.exitCode) + ", bytes=" + bytes.str() + ")");
     }
@@ -176,6 +187,22 @@ namespace
     const auto observedValue = vix::engine::process::observe(disabled);
     require(observedValue.started && observedValue.exitCode == 0 &&
         observedValue.stdoutEvidence == "isolated value", "observed isolated override visible");
+#ifdef _WIN32
+    Command unicode = self_command({"--child-native-env"});
+    unicode.inheritEnvironment = false;
+    unicode.environment = {{"VIX_ENV_\xce\xbb", "old"}, {"VIX_ENV_\xce\x9b", "SDK \xe4\xb8\xad"}};
+    const auto native = execute(unicode);
+    require(native.started && native.exitCode == 41, "Unicode process environment override lost its native value");
+    const auto nativeObserved = observe(unicode);
+    require(nativeObserved.started && nativeObserved.exitCode == 41, "observed process lost its Unicode environment");
+    unicode.environment = {{"VALID_KEY", "invalid_\xff"}};
+    const auto invalid = execute(unicode);
+    require(!invalid.started && invalid.errorMessage.find("UTF-8") != std::string::npos,
+            "execute launched a process with an invalid Windows environment");
+    const auto invalidObserved = observe(unicode);
+    require(!invalidObserved.started && invalidObserved.errorMessage.find("UTF-8") != std::string::npos,
+            "observe launched a process with an invalid Windows environment");
+#endif
   }
 
   static void test_large_output()
@@ -282,6 +309,15 @@ namespace
         std::cout << "[" << argv[i] << "]";
       return 0;
     }
+
+#ifdef _WIN32
+    if (mode == "--child-native-env")
+    {
+      wchar_t value[128]{};
+      const auto size = GetEnvironmentVariableW(L"VIX_ENV_\u039b", value, 128);
+      return size && size < 128 && std::wstring_view{value, size} == L"SDK \u4e2d" ? 41 : 42;
+    }
+#endif
 
     if (mode == "--child-print-env")
     {
