@@ -1,4 +1,5 @@
 #include "IncludeNamespace.hpp"
+#include "NativePathBindings.hpp"
 #include <vix/engine/ContentHash.hpp>
 #include <algorithm>
 #include <system_error>
@@ -93,32 +94,12 @@ namespace vix::engine::native::detail
 
   bool IncludeNamespaceSession::observe_binding(const fs::path &path)
   {
-    std::vector<fs::path> pending{path};
-    std::set<fs::path> aliases;
-    while (!pending.empty())
-    {
-      auto locator = std::move(pending.back()); pending.pop_back();
-      fs::path prefix;
-      for (const auto &component : locator)
-      {
-        if (++visits_ > limits_.visits) { issue_ = "native include namespace exceeds its traversal budget"; return false; }
-        prefix /= component;
-        std::error_code error;
-        const auto status = fs::symlink_status(prefix, error);
-        if (missing(error) || (!error && !fs::exists(status)))
-        { if (!prefix.parent_path().empty() && !record_directory(prefix.parent_path())) return false; break; }
-        if (error) { issue_ = "cannot observe native include search-path binding"; return false; }
-        if (!fs::is_symlink(status) || !aliases.insert(prefix).second) continue;
-        if (aliases.size() > 256) { issue_ = "native include search path exceeds its alias observation budget"; return false; }
-        // A link binding is distinct from its target's file contents. Unused
-        // symlinked log files must not become compiler byte dependencies.
-        if (!record_directory(prefix, false) || !record_directory(prefix.parent_path())) return false;
-        const auto target = fs::read_symlink(prefix, error);
-        if (error) { issue_ = "cannot read native include search-path binding"; return false; }
-        pending.push_back(target.is_absolute() ? target : prefix.parent_path() / target);
-      }
-    }
-    return true;
+    return observe_native_path_bindings(path,
+        [&](const fs::path &directory, bool follow) { return record_directory(directory, follow); },
+        [&] {
+          if (++visits_ <= limits_.visits) return true;
+          issue_ = "native include namespace exceeds its traversal budget"; return false;
+        }, issue_);
   }
 
   bool IncludeNamespaceSession::load(const fs::path &directory)

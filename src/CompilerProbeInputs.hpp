@@ -3,6 +3,7 @@
 #include <vix/engine/DependencyFile.hpp>
 #include <vix/engine/NativeBuildState.hpp>
 #include <vix/engine/ObjectCache.hpp>
+#include "NativePathBindings.hpp"
 #include <map>
 #include <set>
 #include <string>
@@ -31,7 +32,7 @@ namespace vix::engine::native::detail
         if (inputs.sha256_file_identity_bounded(file, fileBytes) != hash) return false;
       }
       for (const auto &[path, expected] : observations)
-        if (inputs.file_observation_identity(path) != expected) return false;
+        if (inputs.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected) return false;
       return inputs.valid();
     }
 
@@ -41,7 +42,7 @@ namespace vix::engine::native::detail
       namespace fs = std::filesystem;
       const auto parsed = read_dependency_file(report);
       if (!parsed || parsed->target != "vix-toolchain-probe" || parsed->dependencies.size() > fileLimit) return false;
-      std::vector<fs::path> roots{workingDirectory};
+      std::vector<fs::path> roots{normalize_dependency_path(workingDirectory)};
       bool includes = false, searchComplete = false;
       for (std::size_t begin = 0; begin < output.size();)
       {
@@ -56,7 +57,7 @@ namespace vix::engine::native::detail
           if (line.ends_with(" (framework directory)")) line.remove_suffix(std::string_view{" (framework directory)"}.size());
           if (line.size() > pathLimit || roots.size() >= 64) return false;
           const fs::path directory{std::u8string{line.begin(), line.end()}};
-          auto root = (directory.is_absolute() ? directory : workingDirectory / directory).lexically_normal();
+          auto root = normalize_dependency_path(directory.is_absolute() ? directory : workingDirectory / directory);
           // `.` and a trailing slash must denote the same directory while
           // walking candidate parents; neither is a distinct lookup scope.
           if (!root.has_filename() && root != root.root_path()) root = root.parent_path();
@@ -66,12 +67,31 @@ namespace vix::engine::native::detail
         begin = end + 1;
       }
       if (!searchComplete || includes) return false;
-      const auto observe = [&](const fs::path &path) {
-        if (path.native().size() > pathLimit || observations.size() >= observationLimit) return false;
-        const auto value = inputs.file_observation_identity(path);
+      std::size_t visits = 0;
+      const auto visit = [&] { return ++visits <= 131072; };
+      const auto observe = [&](const fs::path &path, bool follow = true) {
+        if (!visit() || path.native().size() > pathLimit ||
+            (!observations.contains(path) && observations.size() >= observationLimit)) return false;
+        const auto value = inputs.file_observation_identity(path, follow);
         if (!value) return false;
         const auto [old, inserted] = observations.emplace(path, *value);
+        if (!inserted && follow != !old->second.starts_with("native-file-binding-v1:"))
+        {
+          if (inputs.file_observation_identity(path, !old->second.starts_with("native-file-binding-v1:")) != old->second) return false;
+          // A full observation already includes the link binding. Prefer it
+          // if both contracts are requested for the same logical locator.
+          if (follow) old->second = *value;
+          return true;
+        }
         return inserted || old->second == *value;
+      };
+      std::string bindingIssue;
+      const auto bindings = [&](const fs::path &path) {
+        return observe_native_path_bindings(path, [&](const fs::path &directory, bool follow) {
+          std::error_code error;
+          const auto selected = follow ? fs::weakly_canonical(directory, error) : directory;
+          return !error && observe(selected, follow);
+        }, visit, bindingIssue);
       };
       const auto observeDirectory = [&](fs::path directory) {
         // Missing search roots need the nearest existing ancestor too, so
@@ -87,18 +107,18 @@ namespace vix::engine::native::detail
           directory = parent;
         }
       };
-      for (const auto &root : roots) if (!observeDirectory(root)) return false;
+      for (const auto &root : roots) if (!bindings(root) || !observeDirectory(root)) return false;
       std::uintmax_t bytes = 0;
       for (const auto &dependency : parsed->dependencies)
       {
-        const auto file = dependency.is_absolute() ? dependency : workingDirectory / dependency;
+        const auto file = normalize_dependency_path(dependency.is_absolute() ? dependency : workingDirectory / dependency);
         std::error_code error;
         if (!fs::is_regular_file(file, error) || error) return false;
         const auto size = fs::file_size(file, error);
         if (error || size > fileBytes || size > totalBytes - bytes) return false;
         bytes += size;
         const auto hash = inputs.sha256_file_identity_bounded(file, fileBytes);
-        if (!hash || !observe(file) || !observeDirectory(file.parent_path())) return false;
+        if (!hash || !bindings(file) || !observe(file) || !observeDirectory(file.parent_path())) return false;
         files.emplace(file, *hash);
         // Observe candidate parent directories for shadowing in earlier
         // search roots. This visits declared paths, never a recursive SDK tree.

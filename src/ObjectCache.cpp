@@ -156,7 +156,7 @@ namespace vix::engine
 
     static std::string normalize_path_string(const fs::path &path)
     {
-      return path.lexically_normal().generic_string();
+      return normalize_dependency_path(path).generic_string();
     }
 
     static std::string json_escape(const std::string &value)
@@ -1065,7 +1065,7 @@ namespace vix::engine
 
     ObjectCacheEntry entry;
     entry.key = key;
-    entry.source = source.lexically_normal();
+    entry.source = normalize_dependency_path(source);
     entry.object = cachedObject.lexically_normal();
     entry.dependencyFile = hasDependencyFile ? cachedDep.lexically_normal() : fs::path{};
     entry.commandHash = commandHash;
@@ -1151,8 +1151,8 @@ namespace vix::engine
 
     result.hit = true;
     result.entry = *entry;
-    result.materializedObject = destinationObject.lexically_normal();
-    result.materializedDependencyFile = destinationDependencyFile.lexically_normal();
+    result.materializedObject = normalize_dependency_path(destinationObject);
+    result.materializedDependencyFile = normalize_dependency_path(destinationDependencyFile);
 
     return result;
   }

@@ -70,12 +70,21 @@ int main(int argc, char **argv)
       const auto bytes = read(dependency);
       std::ofstream changed(dependency); changed << bytes << 'x';
     }
+    if (mode == "rebind-input")
+    {
+      const auto parent = fs::absolute(argv[0]).parent_path() / "sdk-view";
+      const auto original = fs::read_symlink(parent / "alias");
+      fs::remove(parent / "alias"); fs::create_directory_symlink("other", parent / "alias");
+      if (read(parent / "alias/headers/probe-input") != "transient") return 19;
+      fs::remove(parent / "alias"); fs::create_directory_symlink(original, parent / "alias");
+    }
     for (int index = 1; index + 1 < argc; ++index)
       if (std::string_view{argv[index]} == "-MF" && mode != "missing-report")
       {
         std::ofstream report(argv[index + 1]);
         report << "vix-toolchain-probe: ";
-        for (const auto c : (fs::absolute(argv[0]).parent_path() / "probe-input").generic_string())
+        const auto file = fs::absolute(argv[0]).parent_path() / (mode == "rebind-input" ? "sdk-view/alias/headers/probe-input" : "probe-input");
+        for (const auto c : file.generic_string())
         { if (c == '$') report << '$'; else if (c == ' ' || c == '#' || c == ':' || c == '\\') report << '\\'; report << c; }
         report << '\n';
       }
@@ -85,7 +94,8 @@ int main(int argc, char **argv)
               << "\n#define __SIZEOF_LONG__ " << sizeof(long) << "\n#define __CHAR_BIT__ " << CHAR_BIT
               << "\n#define __BYTE_ORDER__ " << (std::endian::native == std::endian::little ? "__ORDER_LITTLE_ENDIAN__" : "__ORDER_BIG_ENDIAN__") << '\n';
     if (mode == "layout-malformed") std::cout << "#define __SIZEOF_POINTER__ 9999999999999999999999999999\n";
-    std::cerr << "#include <...> search starts here:\n " << fs::absolute(argv[0]).parent_path().generic_string()
+    const auto includeRoot = fs::absolute(argv[0]).parent_path() / (mode == "rebind-input" ? "sdk-view/alias/headers" : ".");
+    std::cerr << "#include <...> search starts here:\n " << includeRoot.generic_string()
               << "\nEnd of search list.\n";
 
     return 0;
@@ -101,6 +111,11 @@ int main(int argc, char **argv)
   const auto compiler = tools.path / "compiler with spaces";
   fs::copy_file(fs::absolute(argv[0]), compiler);
   { std::ofstream input(tools.path / "probe-input"); input << "compiler-owned probe input\n"; }
+  fs::create_directories(tools.path / "sdk-view/original/headers");
+  fs::create_directories(tools.path / "sdk-view/other/headers");
+  { std::ofstream input(tools.path / "sdk-view/original/headers/probe-input"); input << "original"; }
+  { std::ofstream input(tools.path / "sdk-view/other/headers/probe-input"); input << "transient"; }
+  fs::create_directory_symlink("original", tools.path / "sdk-view/alias");
   vix::engine::process::ObservationOptions observation;
   observation.standardInput = "unrelated caller input";
   std::atomic<unsigned> leaked{0};
@@ -200,7 +215,7 @@ int main(int argc, char **argv)
       n::NativeLanguage::cxx, nullptr, state.path, nullptr, n::NativeToolchainProbeMode::compiler_only);
   require(compilerOnly.dataLayout == identity.dataLayout && compilerOnly.cxxStandardLibrary == "unknown" &&
       compilerOnly.libstdcxxAbi == "unknown", "compiler-only probing confused data-layout facts with standard-library ABI");
-  for (const auto *modeName : {"missing-report", "mutate-input"})
+  for (const auto *modeName : {"missing-report", "mutate-input", "rebind-input"})
   {
     Root inputState;
     { std::ofstream mode(tools.path / "mode"); mode << modeName; }
@@ -340,6 +355,22 @@ int main(int argc, char **argv)
     const auto afterShadow = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
         n::NativeLanguage::cxx, nullptr, abiState.path);
     require(afterShadow.libstdcxxAbi == "0", "a new higher-priority nested SDK header did not invalidate cached compiler facts");
+    Root logicalSdk, logicalState;
+    fs::create_directories(logicalSdk.path / "real/child");
+    fs::create_directories(logicalSdk.path / "real/headers");
+    fs::create_directories(logicalSdk.path / "headers");
+    fs::create_directory_symlink("real/child", logicalSdk.path / "alias");
+    writeAbi(logicalSdk.path / "real/headers", '1'); writeAbi(logicalSdk.path / "headers", '1');
+    searchHeaders.set((logicalSdk.path / "alias/../headers").string());
+    const auto logicalBefore = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
+        n::NativeLanguage::cxx, nullptr, logicalState.path);
+    require(logicalBefore.libstdcxxAbi == "1", "logical SDK probe did not use its selected header");
+    const auto logicalStamp = fs::last_write_time(logicalSdk.path / "real/headers/string");
+    writeAbi(logicalSdk.path / "real/headers", '0');
+    fs::last_write_time(logicalSdk.path / "real/headers/string", logicalStamp);
+    const auto logicalAfter = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
+        n::NativeLanguage::cxx, nullptr, logicalState.path);
+    require(logicalAfter.libstdcxxAbi == "0", "SDK probe cached a lexical sibling instead of its compiler-observed input");
   }
   std::cout << "native toolchain probe tests passed\n";
 }

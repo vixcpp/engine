@@ -327,6 +327,16 @@ namespace
     require(throughLinkHash &&
                 *throughLinkHash == ObjectCache::compute_input_hash(source, {throughLink}),
             "input observation preserves symlink and parent traversal semantics");
+    const auto lexicalOther = linkedParent / "value.hpp";
+    const auto both = session.compute_input_hash(source, {throughLink, lexicalOther});
+    write_file(lexicalOther, "constexpr int value = 8;\n");
+    const auto changedOther = session.compute_input_hash(source, {throughLink, lexicalOther});
+    require(both && changedOther && both != changedOther,
+        "logical dependencies with equal lexical cancellation lost a distinct input");
+    write_file(resolvedParent / "value.hpp", "constexpr int value = 9;\n");
+    const auto changedLink = session.compute_input_hash(source, {throughLink, lexicalOther});
+    require(changedLink && changedLink != changedOther,
+        "symlink/.. dependency content was replaced by a lexical sibling");
 
     const fs::path hardlink = temp.path / "hardlink.hpp";
     fs::create_hard_link(alternative, hardlink);

@@ -207,7 +207,7 @@ namespace vix::engine
       if (escaped)
         out.push_back('\\');
 
-      return fs::path(out);
+      return fs::path{std::u8string{out.begin(), out.end()}};
     }
   } // namespace
 
@@ -247,7 +247,10 @@ namespace vix::engine
     if (path.empty())
       return {};
 
-    return path.lexically_normal();
+    fs::path result = path.root_path();
+    for (const auto &component : path.relative_path())
+      if (!component.empty() && component != ".") result /= component;
+    return result.empty() ? fs::path{"."} : result;
   }
 
   std::optional<DependencyFile> parse_dependency_file_text(
@@ -338,11 +341,11 @@ namespace vix::engine
       const fs::path candidate = value.is_absolute() ? value : base / value;
       if (candidate.is_absolute())
       {
-        resolved = candidate.lexically_normal();
+        resolved = normalize_dependency_path(candidate);
         return true;
       }
       std::error_code ec;
-      resolved = fs::absolute(candidate, ec).lexically_normal();
+      resolved = normalize_dependency_path(fs::absolute(candidate, ec));
       return !ec;
     };
     fs::path expectedObject;
@@ -350,20 +353,32 @@ namespace vix::engine
     fs::path reportedObject;
     if (!absolute(object, {}, expectedObject) ||
         !absolute(source, {}, expectedSource) ||
-        !absolute(parsed->target, path.parent_path(), reportedObject) ||
-        reportedObject != expectedObject)
+        !absolute(parsed->target, path.parent_path(), reportedObject))
       return false;
+    if (reportedObject != expectedObject)
+    {
+      std::error_code leftError, rightError;
+      const auto left = fs::weakly_canonical(reportedObject, leftError);
+      const auto right = fs::weakly_canonical(expectedObject, rightError);
+      if (leftError || rightError || left != right) return false;
+    }
 
     bool foundSource = false;
     std::vector<fs::path> verified;
     verified.reserve(parsed->dependencies.size());
+    bool firstDependency = true;
     for (const auto &dependency : parsed->dependencies)
     {
       fs::path resolved;
       if (!absolute(dependency, path.parent_path(), resolved)) return false;
-      if (resolved == expectedSource)
+      std::error_code sourceError;
+      const bool reportedSourceAlias = firstDependency && resolved != expectedSource &&
+          fs::equivalent(resolved, expectedSource, sourceError) && !sourceError;
+      firstDependency = false;
+      if (resolved == expectedSource || reportedSourceAlias)
       {
         foundSource = true;
+        if (reportedSourceAlias) verified.push_back(resolved);
         continue;
       }
       std::error_code ec;

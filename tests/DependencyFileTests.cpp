@@ -96,7 +96,8 @@ int main()
     std::vector<fs::path> relativeDependencies;
     assert(vix::engine::dependency_file_matches(
         depfile, relativeSource, relativeObject, relativeDependencies));
-    assert((relativeDependencies == std::vector<fs::path>{header}));
+    assert((relativeDependencies == std::vector<fs::path>{source, header}));
+    assert(fs::equivalent(relativeDependencies.front(), relativeSource));
   }
 
   const std::vector<fs::path> sentinel{temporary.path / "previous.hpp"};

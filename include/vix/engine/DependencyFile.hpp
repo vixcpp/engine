@@ -76,8 +76,9 @@ namespace vix::engine
   /**
    * @brief Normalize a dependency path for stable comparison.
    *
-   * This keeps paths deterministic across parser calls by applying
-   * lexically_normal() and generic_string() style normalization.
+   * Remove redundant separators and dot components, preserving parent
+   * components: resolving symlink/.. requires filesystem lookup and must not
+   * be replaced by lexical cancellation. This function performs no I/O.
    *
    * @param path Path to normalize
    * @return Normalized path
@@ -112,8 +113,9 @@ namespace vix::engine
   // Validate a compiler-produced dependency file against the expected object.
   // The source must appear in the rule, and every other dependency must be a
   // regular file. Source and dependency content are checked separately.
-  // On success, dependencies excludes source. On failure, the caller's vector
-  // is unchanged.
+  // On success, dependencies excludes the exact source spelling. A distinct
+  // reported source alias is retained as a logical input. On failure, the
+  // caller's vector is unchanged.
   bool dependency_file_matches(const fs::path &path, const fs::path &source,
                                const fs::path &object,
                                std::vector<fs::path> &dependencies);

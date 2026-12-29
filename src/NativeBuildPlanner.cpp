@@ -1358,7 +1358,7 @@ namespace vix::engine::native
       }
       for (const auto &[path, expected] : toolchain->probeObservations)
       {
-        if (toolFingerprints.file_observation_identity(path) != expected) return false;
+        if (toolFingerprints.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected) return false;
         const auto [previous, inserted] = compilerObservations->emplace(path, expected);
         if (!inserted && previous->second != expected) return false;
       }

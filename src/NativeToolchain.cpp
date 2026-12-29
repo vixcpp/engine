@@ -386,7 +386,7 @@ namespace vix::engine::native
           {
             const auto cached = input ? nlohmann::json::parse(*input, nullptr, false, true) : nlohmann::json{};
             if (cached.is_object() && !cached.is_discarded() &&
-                cached.value("schema", std::string{}) == "native-toolchain-identity-v5" &&
+                cached.value("schema", std::string{}) == "native-toolchain-identity-v6" &&
                 cached.value("probe_environment", std::string{}) == probeEnvironmentIdentity &&
                 cached.value("compiler_path", std::string{}) == identity.compilerPath &&
                 cached.value("executable_size", std::uintmax_t{}) == identity.executableSize &&
@@ -566,7 +566,7 @@ namespace vix::engine::native
         try
         {
           nlohmann::json cached{
-            {"schema", "native-toolchain-identity-v5"},
+            {"schema", "native-toolchain-identity-v6"},
             {"probe_environment", probeEnvironmentIdentity},
             {"compiler_path", identity.compilerPath},
             {"executable_size", identity.executableSize},

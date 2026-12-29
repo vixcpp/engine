@@ -287,6 +287,14 @@ reported files, 4 MiB per file, 32 MiB of header bytes, 64 search roots and 2,04
 path observations. Candidate lookup parents are observed without recursively
 enumerating an SDK. These facts cover this probe's finite include closure,
 not every compiler internal, SDK file or runtime library.
+Compiler-reported paths and input fingerprint keys preserve `..` components:
+`link/../header` must resolve through the link, not a lexical sibling. Redundant
+dot components are removed without filesystem access. Distinct logical inputs
+remain distinct even when lexical cancellation would give the same spelling.
+Reported source aliases remain dependencies in addition to the selected source.
+Probe and compiler include lookup reuse one bounded symlink-binding traversal;
+rebinding an alias A-B-A cannot certify an unchanged in-flight observation.
+Older compiler probe records are reprobed once to establish this contract.
 Optional `InputFingerprintSession` arguments share tool byte observations within
 one planning phase. Engine starts fresh phases after producer execution and at
 publication; no persistent metadata-only shortcut is introduced.
