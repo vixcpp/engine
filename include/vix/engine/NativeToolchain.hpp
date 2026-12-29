@@ -17,6 +17,10 @@ namespace vix::engine::native
   [[nodiscard]] std::string native_platform_identity();
   // Compiler triples are distinct from Engine's architecture-OS platform IDs.
   [[nodiscard]] NativeSourcePlatform native_source_platform_from_compiler_target(std::string_view triple);
+  // Compare known target spellings, allowing only an optional vendor field to
+  // differ. Architecture, OS version, ABI, Android API and WASI environment
+  // remain significant. This does not establish binary/runtime compatibility.
+  [[nodiscard]] bool native_compiler_targets_equivalent(std::string_view declared, std::string_view observed);
   [[nodiscard]] bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity,
       const NativeSourcePlatform &platform);
   // One compiler identity representation for native planners and frontends.

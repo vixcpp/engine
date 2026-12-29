@@ -142,7 +142,9 @@ namespace vix::engine::native
         std::optional<NativeOperatingSystem> os;
         if (token == "linux") os = NativeOperatingSystem::linux_;
         else if (token == "android" || (token.size() > 7 && token.starts_with("android") &&
-            std::all_of(token.begin() + 7, token.end(), [](char value) { return value >= '0' && value <= '9'; }))) os = NativeOperatingSystem::android;
+            std::all_of(token.begin() + 7, token.end(), [](char value) { return value >= '0' && value <= '9'; })) ||
+            (result.architecture == NativeArchitecture::arm32 && token.starts_with("androideabi") &&
+             (token.size() == 11 || std::all_of(token.begin() + 11, token.end(), [](char value) { return value >= '0' && value <= '9'; })))) os = NativeOperatingSystem::android;
         else if (token == "wasi" || token == "wasip1" || token == "wasip2") os = NativeOperatingSystem::wasi;
         else if (token == "darwin" || token == "macosx" ||
             ((token.starts_with("darwin") || token.starts_with("macosx")) && token.size() > 6 && token[6] >= '0' && token[6] <= '9' &&
@@ -161,6 +163,27 @@ namespace vix::engine::native
       }
       if (conflict) result.operatingSystem.reset();
       return result;
+    }
+
+    bool native_compiler_targets_equivalent(std::string_view declared, std::string_view observed)
+    {
+      const auto left = native_source_platform_from_compiler_target(declared);
+      const auto right = native_source_platform_from_compiler_target(observed);
+      if (!left.operatingSystem || !left.architecture || left.operatingSystem != right.operatingSystem ||
+          left.architecture != right.architecture) return false;
+      const auto normalized = [](std::string_view triple) {
+        const auto first = triple.find('-');
+        const auto remaining = triple.substr(first + 1);
+        const auto next = remaining.find('-');
+        if (next == remaining.npos) return std::string{triple};
+        const auto token = remaining.substr(0, next);
+        // Only syntactically conventional vendor positions are omitted. Do
+        // not normalize CPU variants or infer equivalence between runtimes.
+        if (token == "unknown" || token == "none" || token == "pc" || token == "apple" || token == "w64")
+          return std::string{triple.substr(0, first + 1)} + std::string{remaining.substr(next + 1)};
+        return std::string{triple};
+      };
+      return normalized(declared) == normalized(observed);
     }
 
     bool native_gnu_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)

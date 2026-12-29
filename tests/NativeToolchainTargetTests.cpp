@@ -27,17 +27,28 @@ int main()
   target("i386-pc-linux-gnu", O::linux_, A::x86_32);
   target("riscv64-unknown-linux-gnu", O::linux_, A::riscv64);
   target("aarch64-linux-android35", O::android, A::aarch64);
+  target("armv7-none-linux-androideabi21", O::android, A::arm32);
   target("arm64-apple-darwin24.0.0", O::macos, A::aarch64);
   target("x86_64-apple-macosx14.0", O::macos, A::x86_64);
   target("x86_64-pc-windows-msvc", O::windows, A::x86_64);
   target("x86_64-w64-mingw32", O::windows, A::x86_64);
   target("wasm32-wasip1", O::wasi, A::wasm32);
   target("wasm64-unknown-wasi", O::wasi, A::wasm64);
+  require(n::native_compiler_targets_equivalent("aarch64-unknown-linux-android21", "aarch64-none-linux-android21") &&
+      n::native_compiler_targets_equivalent("x86_64-linux-gnu", "x86_64-pc-linux-gnu"), "conventional target vendor spellings were treated as an ABI difference");
+  for (const auto *different : {"aarch64-linux-android24", "aarch64-linux-gnu", "armv7a-linux-android21", "aarch64-linux-android"})
+    require(!n::native_compiler_targets_equivalent("aarch64-linux-android21", different), "an API, ABI or architecture contradiction was normalized away");
+  require(!n::native_compiler_targets_equivalent("wasm32-wasip1", "wasm32-wasip2") &&
+      !n::native_compiler_targets_equivalent("x86_64-linux-gnux32", "x86_64-linux-gnu") &&
+      !n::native_compiler_targets_equivalent("invalid", "invalid"), "unknown or incompatible targets were declared equivalent");
   for (const auto *invalid : {"", "x86_64", "x86_64/linux/gnu", "x86_64-linux\ngnu"})
   { const auto platform = n::native_source_platform_from_compiler_target(invalid); require(!platform.operatingSystem && !platform.architecture, "malformed triple was accepted"); }
   require(!n::native_source_platform_from_compiler_target("armvfoo-linux-gnu").architecture, "an unknown architecture was invented");
   require(!n::native_source_platform_from_compiler_target("x86_64-linux-windows").operatingSystem, "conflicting operating systems were guessed");
   require(n::native_source_platform_from_compiler_target("x86_64-linux-androidfoo").operatingSystem != O::android, "an unknown runtime suffix was classified as Android");
+  require(n::native_source_platform_from_compiler_target("armv7-linux-androideabifoo").operatingSystem != O::android &&
+      n::native_source_platform_from_compiler_target("x86_64-linux-androideabi21").operatingSystem != O::android,
+      "invalid ARM Android ABI suffix was accepted");
   require(!n::native_source_platform_from_compiler_target(std::string(257, 'a')).architecture, "triple length limit was ignored");
   n::NativeToolchainIdentity compiler; compiler.compilerFamily = "gcc"; compiler.compilerTarget = "aarch64-linux-gnu";
   compiler.dataLayout = {8, 8, 8, "little", "unknown"};
