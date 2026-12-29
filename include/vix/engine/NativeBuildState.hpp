@@ -57,6 +57,13 @@ namespace vix::engine::native
     // present for a preconfigured wrapper without an explicit request sysroot.
     std::optional<std::filesystem::path> observedSysroot{};
     std::optional<std::filesystem::path> resolvedSysroot{};
+    // Finite frontend choices printed by the driver for metadata preprocessing.
+    // Stage-specific execution tools are bound by the native planner. Neither
+    // observation claims a hermetic
+    // closure of plugins, dynamically loaded libraries or undeclared wrappers.
+    std::string compilerProgramsIdentity{};
+    // Bounded setup/observation failure; empty after a successful observation.
+    std::string compilerProgramsIssue{};
   };
 
   struct NativeBuildStateContext

@@ -1214,10 +1214,19 @@ commands. It verifies the selected frontend, reported LTO plugins/backends,
 linker and IPO archiver as file inputs, binding their exact bytes and resolved
 locations into the affected compilation/link identities. These observations
 share a bounded fingerprint session only within planning, then use fresh
-observations after execution before output publication. Ordinary non-LTO
-builds do not perform this additional tool scan. The contract covers observed
+observations after execution before output publication. Ordinary non-LTO builds
+also observe driver-reported frontend choices before reusing compiler metadata,
+and bind stage-specific execution tools to compilation cache keys. Preprocessing
+and compiler assembly do not require an object-stage assembler. Reported GCC
+specs and Clang configuration files are bounded to 4 MiB each, 32 MiB together,
+and 64 files; execution-tool observations are bounded to 64 selected paths per
+query. Program identities reuse the existing executable content fingerprint and
+planning session, rather than adding a second persistent tool cache. Failed
+or incomplete tool observation produces an explicit toolchain diagnostic.
+The contract covers observed
 tool files; it does not claim an exhaustive closure of every dynamically loaded
-system library or an arbitrary wrapper's hidden dependencies. Missing,
+system library, source-dependent custom driver dispatch, transient search-path
+choices, or an arbitrary wrapper's hidden dependencies. Missing,
 incomplete, malformed, interrupted or excessive tool evidence fails explicitly.
 Query outputs use an operation-owned temporary directory, and no compiler
 query is allowed to publish an artifact into the project.

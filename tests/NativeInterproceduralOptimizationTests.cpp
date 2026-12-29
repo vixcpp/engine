@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <source_location>
 #include <optional>
 #include <stdexcept>
 namespace fs = std::filesystem;
@@ -58,16 +59,22 @@ namespace
   };
   void write(const fs::path &path, std::string_view value)
   { fs::create_directories(path.parent_path()); std::ofstream out(path, std::ios::binary); out << value; require(out.good(), "fixture write failed"); }
-  void check(const NativeBuildResult &result)
+  void check(const NativeBuildResult &result, const std::source_location location = std::source_location::current())
   {
     if (!result.success())
-    { std::cerr << result.diagnostic << '\n'; for (const auto &task : result.execution.taskResults) std::cerr << task.output; }
+    { std::cerr << location.file_name() << ':' << location.line() << ": " << result.diagnostic << '\n'; for (const auto &task : result.execution.taskResults) std::cerr << task.output; }
     require(result.success(), "native interprocedural optimization build failed");
   }
   bool flag(const BuildTask &task, std::string_view value)
   { return std::find(task.command.begin(), task.command.end(), value) != task.command.end(); }
   bool compilation(const NativeBuildResult &result)
   { return std::any_of(result.plan.tasks.begin(), result.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }); }
+  bool observed_lto_driver(const NativeBuildResult &result)
+  {
+    return std::any_of(result.plan.toolchainInputs.begin(), result.plan.toolchainInputs.end(), [&](const auto &input) {
+      return input.path == result.context.toolchain.compilerPath;
+    });
+  }
   fs::path artifact(const NativeBuildResult &result, std::string_view name)
   {
     for (const auto &item : result.plan.artifacts) if (item.target == name) return item.path;
@@ -287,11 +294,11 @@ uses={private=["core"]}
     ordinary.erase(ordinary.find("interprocedural-optimization=true\n"), std::string{"interprocedural-optimization=true\n"}.size());
     write(root / "vix.toml", ordinary);
     const auto normal = engine.build(request); check(normal); run(artifact(normal, "app"), 41);
-    require(normal.plan.toolchainInputs.empty(), "ordinary builds acquired LTO-only tool observations");
+    require(!observed_lto_driver(normal), "ordinary builds acquired LTO-only driver configuration inputs");
     {
       Environment flags("LDFLAGS", "-flto -fno-use-linker-plugin");
       const auto raw = engine.build(request); check(raw); run(artifact(raw, "app"), 41);
-      require(!raw.plan.toolchainInputs.empty(), "explicit raw LTO linkage bypassed backend identification");
+      require(observed_lto_driver(raw), "explicit raw LTO linkage bypassed backend identification");
     }
   }
   void sdk_link_options(const fs::path &root)
@@ -315,12 +322,18 @@ uses={private=["core"]}
     write(root / "vix.toml", declaration);
     request.usage->components.at("Foreign").linkOptions = {"-flto"};
     const auto accepted = Engine{}.build(request); check(accepted); run(artifact(accepted, "app"), 41);
-    require(!accepted.plan.toolchainInputs.empty(), "SDK-selected LTO linkage bypassed actual tool verification");
+    require(observed_lto_driver(accepted), "SDK-selected LTO linkage bypassed actual tool verification");
     const auto warm = Engine{}.build(request); check(warm); require(warm.plan.tasks.empty(), "unchanged SDK IPO build started work");
     {
       Environment overridden("LDFLAGS", "-fno-lto");
       const auto finalOverride = Engine{}.build(request); check(finalOverride); run(artifact(finalOverride, "app"), 41);
-      require(finalOverride.plan.toolchainInputs.empty(), "a superseded SDK raw LTO flag overrode the final caller options");
+      require(!observed_lto_driver(finalOverride), "a superseded SDK raw LTO flag overrode the final caller options");
+      const auto link = std::find_if(finalOverride.plan.tasks.begin(), finalOverride.plan.tasks.end(), [](const auto &task) { return task.id == "link:app"; });
+      require(link != finalOverride.plan.tasks.end(), "effective SDK link option override did not produce its required link task");
+      std::vector<std::string> effective;
+      for (const auto &argument : link->command)
+        if (argument == "-flto" || argument.starts_with("-flto=") || argument == "-fno-lto") effective.push_back(argument);
+      require(!effective.empty() && effective.back() == "-fno-lto", "caller LTO disable lost its significant argument order");
     }
     const auto selectedLinker = resolve_executable_on_path("ld");
     require(selectedLinker.has_value(), "fixture cannot resolve the actual GNU linker");
@@ -470,8 +483,16 @@ int main(int argc, char **argv)
       if (mode == "execute") delegated.erase(trace);
     }
     process::Command command; command.argv = {VIX_ENGINE_TEST_COMPILER};
+    // Preserve the driver's evidence channels. Predefines belong to stdout;
+    // verbose include-search/tool evidence must remain on stderr.
+    command.mergeStdErr = false;
     command.argv.insert(command.argv.end(), delegated.begin(), delegated.end());
-    const auto result = process::execute(command); std::cout << result.output; return result.exitCode;
+    process::ObservationOptions options; options.retainedBytes = 16 * 1024 * 1024;
+    const auto result = process::observe(command, options);
+    std::cout << result.stdoutEvidence; std::cerr << result.stderrEvidence;
+    const bool complete = result.started && result.evidenceComplete && result.captureComplete && result.inputComplete &&
+        !result.interrupted && !result.timedOut && result.errorMessage.empty();
+    return complete ? result.exitCode : 127;
   }
   Environment compilerFlags("CXXFLAGS", ""), cFlags("CFLAGS", ""), preprocessorFlags("CPPFLAGS", ""),
       linkerFlags("LDFLAGS", ""), archiver("AR", VIX_ENGINE_TEST_ARCHIVER), failLink("VIX_LTO_FAIL_LINK", "0");

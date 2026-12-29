@@ -42,6 +42,8 @@ namespace vix::engine::native
         append_field(canonical, "compiler-predefines-v1");
         append_field(canonical, toolchain.predefinedMacrosIdentity);
       }
+      if (!toolchain.compilerProgramsIdentity.empty())
+      { append_field(canonical, "compiler-programs-v1"); append_field(canonical, toolchain.compilerProgramsIdentity); }
       if (!toolchain.sysroot.empty())
       { append_field(canonical, "explicit-sysroot-v1"); append_field(canonical, toolchain.sysroot.generic_string()); }
       if (toolchain.observedSysroot)
@@ -229,6 +231,8 @@ namespace vix::engine::native
         << "libstdcxx_abi = " << toml_string(context.toolchain.libstdcxxAbi) << "\n"
         << "compiler_data_layout = " << toml_string(context.toolchain.dataLayout.identity()) << "\n"
         << "compiler_predefines_identity = " << toml_string(context.toolchain.predefinedMacrosIdentity) << "\n"
+        << (context.toolchain.compilerProgramsIdentity.empty() ? std::string{} :
+            "compiler_programs_identity = " + toml_string(context.toolchain.compilerProgramsIdentity) + "\n")
         << "build_environment_identity = " << toml_string(context.toolchain.buildEnvironmentIdentity) << "\n"
         << "compiler_executable_stat_available = " << (context.toolchain.executableStatAvailable ? "true" : "false") << "\n"
         << "compiler_executable_content_identity = " << toml_string(context.toolchain.executableContentIdentity) << "\n"

@@ -1511,19 +1511,25 @@ namespace vix::engine::native
     if (!plan.issues.empty()) return plan;
     const auto compilationPolicy =
         vix::engine::resolve_gnu_compilation_policy(profile, diagnostics);
-    std::optional<vix::engine::InputFingerprintSession> ltoFingerprints;
-    std::map<std::tuple<std::string, NativeLanguage, bool, std::vector<std::string>>, detail::NativeLtoTools> ltoTools;
+    std::map<std::tuple<std::string, NativeLanguage, bool, std::vector<std::string>, NativeArtifactKind>, detail::NativeLtoTools> ltoTools;
     const auto observeLto = [&](NativeLanguage language, bool linking,
-        const std::vector<std::string> &toolOptions) -> const detail::NativeLtoTools & {
+        const std::vector<std::string> &toolOptions,
+        NativeArtifactKind emission = NativeArtifactKind::object) -> const detail::NativeLtoTools & {
       const auto &compilerPath = language == NativeLanguage::c ? plan.cCompiler : plan.compiler;
-      const auto key = std::tuple{compilerPath, language, linking, toolOptions};
+      const auto key = std::tuple{compilerPath, language, linking, toolOptions, emission};
       auto found = ltoTools.find(key);
       if (found == ltoTools.end())
       {
-        if (!ltoFingerprints) ltoFingerprints.emplace();
-        auto tools = detail::observe_native_lto_tools(compilerPath, language, plan.projectRoot,
-            toolOptions, linking, observation, &*ltoFingerprints, environment, plan.buildRoot,
-            targetToolchain ? targetToolchain->sysroot : fs::path{});
+        // Metadata and tool choices belong to this same planning phase. Reuse
+        // its fingerprint session, then retain fresh publication-time checks.
+        const auto *known = language == NativeLanguage::c ? cToolchain : targetToolchain;
+        auto tools = known && known->compilerPath == compilerPath ?
+            detail::observe_native_driver_tools(compilerPath, language, plan.projectRoot,
+                toolOptions, linking, true, known->compilerFamily, known->compilerTarget,
+                observation, &toolFingerprints, environment, known->sysroot, emission) :
+            detail::observe_native_lto_tools(compilerPath, language, plan.projectRoot,
+                toolOptions, linking, observation, &toolFingerprints, environment, plan.buildRoot,
+                targetToolchain ? targetToolchain->sysroot : fs::path{}, emission);
         if (!tools.valid()) plan.issues.push_back(tools.issue);
         else for (const auto &input : tools.inputs)
         {
@@ -1537,6 +1543,35 @@ namespace vix::engine::native
           else previous->resolvedPathAtLoad = input.resolvedPathAtLoad;
         }
         found = ltoTools.emplace(key, std::move(tools)).first;
+      }
+      return found->second;
+    };
+    std::map<std::tuple<std::string, NativeLanguage, NativeArtifactKind>, detail::NativeLtoTools> compilerStages;
+    const auto observeCompilerStage = [&](NativeLanguage language, NativeArtifactKind emission) -> const detail::NativeLtoTools & {
+      const auto &compilerPath = language == NativeLanguage::c ? plan.cCompiler : plan.compiler;
+      const auto key = std::tuple{compilerPath, language, emission};
+      auto found = compilerStages.find(key);
+      if (found == compilerStages.end())
+      {
+        detail::NativeLtoTools tools;
+        const auto *known = language == NativeLanguage::c ? cToolchain : targetToolchain;
+        if (emission == NativeArtifactKind::preprocessed && known && known->compilerPath == compilerPath &&
+            !known->compilerProgramsIdentity.empty())
+        {
+          tools.identity = known->compilerProgramsIdentity;
+          tools.observations = known->probeObservations;
+        }
+        else tools = detail::observe_native_driver_tools(compilerPath, language, plan.projectRoot, {}, false, false,
+            known ? known->compilerFamily : "gcc", known ? known->compilerTarget : "",
+            observation, &toolFingerprints, environment, known ? known->sysroot : fs::path{}, emission);
+        if (!tools.valid()) plan.issues.push_back(tools.issue);
+        else for (const auto &[path, expected] : tools.observations)
+        {
+          const auto [previous, inserted] = compilerObservations->emplace(path, expected);
+          if ((!inserted && previous->second != expected) || compilerObservations->size() > detail::CompilerProbeInputs::observationLimit)
+            plan.issues.push_back("compiler execution tool changed during planning or exceeded its observation limit");
+        }
+        found = compilerStages.emplace(key, std::move(tools)).first;
       }
       return found->second;
     };
@@ -1932,11 +1967,13 @@ namespace vix::engine::native
         std::string ltoIdentity;
         if (ipo.value_or(false) && stage != NativeArtifactKind::preprocessed)
         {
-          const auto &tools = observeLto(language, false, {});
+          const auto &tools = observeLto(language, false, {}, commandInput.syntaxOnly ? NativeArtifactKind::preprocessed : stage);
           if (!plan.issues.empty()) return false;
           ltoIdentity = tools.identity;
         }
-        const std::string cmdHash = sha256_hex(command_hash(argv) + includeIdentity + ltoIdentity);
+        const auto &executionTools = observeCompilerStage(language, commandInput.syntaxOnly ? NativeArtifactKind::preprocessed : stage);
+        if (!plan.issues.empty()) return false;
+        const std::string cmdHash = sha256_hex(command_hash(argv) + includeIdentity + ltoIdentity + executionTools.identity);
         emit(stage, object, source, argv, stage == NativeArtifactKind::assembly ?
             "compiler assembly/listing; not a disassembly of the linked artifact" : machineObject ?
             "compiler native object; may contain toolchain-specific LTO representation" : "compiler preprocessor");
@@ -2336,8 +2373,7 @@ namespace vix::engine::native
         if (!archiver) return false;
         if (ipo.value_or(false))
         {
-          if (!ltoFingerprints) ltoFingerprints.emplace();
-          const auto input = detail::observe_native_tool_file(*archiver, *ltoFingerprints);
+          const auto input = detail::observe_native_tool_file(*archiver, toolFingerprints);
           if (!input) { plan.issues.push_back("cannot verify the selected LTO archiver"); return false; }
           const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(), [&](const auto &item) { return item.path == input->path; });
           if (previous == plan.toolchainInputs.end()) plan.toolchainInputs.push_back(*input);

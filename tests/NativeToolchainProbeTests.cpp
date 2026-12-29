@@ -1,4 +1,5 @@
 #include "EnvGuard.hpp"
+#include "../src/NativeLtoTools.hpp"
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -46,6 +47,27 @@ int main(int argc, char **argv)
 {
   if (argc > 1)
   {
+    for (int index = 1; index < argc; ++index)
+      if (std::string_view{argv[index]} == "-###")
+      {
+        const auto self = fs::absolute(argv[0]);
+        auto frontend = read(self.parent_path() / "frontend-selection");
+        if (frontend.empty()) frontend = self.string();
+        const auto configuration = read(self.parent_path() / "configuration-selection");
+        if (!configuration.empty()) std::cerr << "Configuration file: " << configuration << '\n';
+        const auto quote = [](std::string_view value) {
+          std::string result{"\""};
+          for (const char byte : value) { if (byte == '\\' || byte == '"') result += '\\'; result += byte; }
+          return result + '"';
+        };
+        std::cerr << " " << quote(frontend) << " \"-cc1\" \"-emit-obj\"\n";
+        const auto assembler = read(self.parent_path() / "assembler-selection");
+        bool object = false;
+        for (int argument = 1; argument < argc; ++argument)
+          object = object || std::string_view{argv[argument]} == "-c";
+        if (object && !assembler.empty()) std::cerr << " " << quote(assembler) << " \"-o\" \"probe.o\"\n";
+        return 0;
+      }
     const auto mode = read(fs::path{argv[0]}.parent_path() / "mode");
     if (mode == "timeout") std::this_thread::sleep_for(std::chrono::seconds{3});
     if (mode == "replace")
@@ -425,6 +447,94 @@ int main(int argc, char **argv)
     require(changed.libstdcxxAbi == "0" && changed.predefinedMacrosIdentity != first.predefinedMacrosIdentity,
         "compiler facts ignored a changed developer-toolchain selector");
     fs::remove(tools.path / "mode");
+  }
+  {
+    Root selectedState;
+    const auto frontend = tools.path / "selected frontend";
+    fs::copy_file(compiler, frontend);
+    { std::ofstream selection(tools.path / "frontend-selection"); selection << frontend.string(); }
+    const auto initial = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(initial.compilerFamily == "clang" && !initial.compilerProgramsIdentity.empty(),
+        "driver-reported compiler programs were not bound to metadata");
+    const auto originalTime = fs::last_write_time(frontend);
+    char original = 0;
+    { std::fstream binary(frontend, std::ios::binary | std::ios::in | std::ios::out);
+      binary.seekg(-1, std::ios::end); binary.get(original);
+      binary.seekp(-1, std::ios::end); binary.put(static_cast<char>(static_cast<unsigned char>(original) ^ 1u));
+      require(binary.good(), "cannot mutate the owned frontend image fixture"); }
+    fs::last_write_time(frontend, originalTime);
+    const auto changed = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(changed.compilerFamily == "clang" && changed.compilerProgramsIdentity != initial.compilerProgramsIdentity &&
+        changed.predefinedMacrosIdentity == initial.predefinedMacrosIdentity &&
+        n::native_toolchain_identity_material(changed) != n::native_toolchain_identity_material(initial),
+        "same-size frontend replacement with restored time retained the old compiler identity");
+    const auto initialContext = n::make_native_build_state_context(project.path, "release", "fixture", initial,
+        "native-engine", vix::engine::SanitizerMode::None);
+    require(n::make_native_build_state_context(project.path, "release", "fixture", changed, "native-engine", vix::engine::SanitizerMode::None).id != initialContext.id &&
+        n::native_build_context_metadata(initialContext, "").find(initial.compilerProgramsIdentity) != std::string::npos,
+        "compiler program identity was omitted from persistent context identity or metadata");
+    n::NativeBuildPlan observedPlan;
+    observedPlan.compilerObservations = std::make_shared<const std::map<fs::path, std::string>>(initial.probeObservations);
+    std::string changedDiagnostic;
+    require(!n::native_plan_configuration_matches(observedPlan, changedDiagnostic),
+        "a compiler program changed after observation passed the publication configuration gate");
+    { std::fstream binary(frontend, std::ios::binary | std::ios::in | std::ios::out);
+      binary.seekp(-1, std::ios::end); binary.put(original); require(binary.good(), "cannot restore frontend fixture"); }
+    fs::last_write_time(frontend, originalTime);
+    const auto restored = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(restored.compilerProgramsIdentity == initial.compilerProgramsIdentity,
+        "restoring compiler program contents lost a compatible identity");
+    fs::remove(tools.path / "frontend-selection");
+    const auto assembler = tools.path / "selected assembler";
+    { std::ofstream selection(tools.path / "assembler-selection"); selection << assembler.string(); }
+    const auto stage = [&](n::NativeArtifactKind emission) {
+      return n::detail::observe_native_driver_tools(compiler.string(), n::NativeLanguage::cxx,
+          project.path, {}, false, false, "clang", "x86_64-unknown-linux-gnu", nullptr,
+          nullptr, nullptr, {}, emission);
+    };
+    const auto preprocessed = stage(n::NativeArtifactKind::preprocessed);
+    require(preprocessed.valid() && stage(n::NativeArtifactKind::assembly).valid() &&
+        !stage(n::NativeArtifactKind::object).valid(),
+        "compiler stage observation required an assembler for preprocessing or accepted a missing object-stage tool");
+    const auto withoutAssembler = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(withoutAssembler.compilerFamily == "clang",
+        "compiler metadata unnecessarily required the object-stage assembler");
+    fs::copy_file(compiler, assembler);
+    const auto objectStage = stage(n::NativeArtifactKind::object);
+    require(objectStage.valid(), "object-stage assembler fixture was not admitted");
+    const auto assemblerTime = fs::last_write_time(assembler);
+    { std::fstream binary(assembler, std::ios::binary | std::ios::in | std::ios::out);
+      binary.seekg(-1, std::ios::end); char byte = 0; binary.get(byte);
+      binary.seekp(-1, std::ios::end); binary.put(static_cast<char>(static_cast<unsigned char>(byte) ^ 1u));
+      require(binary.good(), "cannot mutate the owned assembler image fixture"); }
+    fs::last_write_time(assembler, assemblerTime);
+    const auto changedObjectStage = stage(n::NativeArtifactKind::object);
+    require(changedObjectStage.valid() && changedObjectStage.identity != objectStage.identity &&
+        stage(n::NativeArtifactKind::preprocessed).identity == preprocessed.identity,
+        "assembler replacement failed to invalidate its stage or invalidated preprocessing");
+    fs::remove(tools.path / "assembler-selection");
+    const auto configuration = tools.path / "compiler settings.cfg";
+    { std::ofstream content(configuration); content << "-DVALUE=1\n"; }
+    { std::ofstream selection(tools.path / "configuration-selection"); selection << configuration.string(); }
+    const auto configured = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    const auto configurationTime = fs::last_write_time(configuration);
+    { std::ofstream content(configuration); content << "-DVALUE=2\n"; }
+    fs::last_write_time(configuration, configurationTime);
+    const auto configuredAgain = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(configured.compilerFamily == "clang" && configuredAgain.compilerFamily == "clang" &&
+        configured.compilerProgramsIdentity != configuredAgain.compilerProgramsIdentity,
+        "compiler-reported configuration changes with restored time retained old facts");
+    { std::ofstream content(configuration); content << std::string(4 * 1024 * 1024 + 1, ' '); }
+    const auto oversized = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(oversized.compilerFamily == "unknown", "oversized compiler configuration was silently admitted");
+    fs::remove(tools.path / "configuration-selection");
   }
   std::cout << "native toolchain probe tests passed\n";
 }

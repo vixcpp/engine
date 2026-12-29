@@ -493,6 +493,13 @@ namespace vix::engine
       const auto tools = native::native_toolchain_identity(root,
           languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cancelled()) return result;
+      if (!tools.compilerProgramsIssue.empty())
+      {
+        fail(result, "cannot observe selected native compiler programs: " + tools.compilerProgramsIssue, ExecutionStatus::Unsupported, 2);
+        result.execution.diagnostics.back().category = vix::diagnostics::Category::toolchain;
+        result.execution.diagnostics.back().domainCode = "compiler_program_observation";
+        return result;
+      }
       if (!request.sysroot.empty() && tools.compilerFamily == "unknown")
       {
         fail(result, "cannot qualify the selected native sysroot, compiler or target headers", ExecutionStatus::Unsupported, 2);

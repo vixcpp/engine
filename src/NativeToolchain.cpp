@@ -4,6 +4,7 @@
 #include "CompilerDriverCommand.hpp"
 #include "AndroidSdkLayout.hpp"
 #include "NativePlatformEnvironment.hpp"
+#include "NativeLtoTools.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -415,7 +416,8 @@ namespace vix::engine::native
       if (!identity.compilerPath.starts_with("unresolved-sha256:"))
       {
         compilerObservation = inputs.file_observation_identity(identity.compilerPath);
-        const auto content = inputs.file_content_identity(identity.compilerPath);
+        const auto canonicalCompiler = fs::canonical(identity.compilerPath, ec);
+        const auto content = ec ? std::optional<std::string>{} : inputs.file_content_identity(canonicalCompiler);
         if (!content || !inputs.valid())
         { identity.compilerFamily = "unknown"; return identity; }
         identity.executableContentIdentity = *content;
@@ -451,6 +453,14 @@ namespace vix::engine::native
       for (const auto name : detail::apple_tool_environment)
         if (name != "SDKROOT" && name != "MACOSX_DEPLOYMENT_TARGET") appendProbeEnvironment(name);
       for (const auto name : detail::windows_tool_environment) appendProbeEnvironment(name);
+      detail::NativeLtoTools compilerPrograms;
+#ifndef _WIN32
+      compilerPrograms = detail::observe_native_driver_tools(identity.compilerPath, language, workingRoot, {}, false, false,
+          {}, {}, observation, &inputs, environment, identity.sysroot, NativeArtifactKind::preprocessed);
+      if (!compilerPrograms.valid()) { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = compilerPrograms.issue; return identity; }
+      identity.compilerProgramsIdentity = compilerPrograms.identity;
+      probeEnvironment += "compiler-programs-v1:" + compilerPrograms.identity + '\n';
+#endif
       const auto probeEnvironmentIdentity = sha256_hex(probeEnvironment);
       // A script may select its real compiler or flags from the environment
       // without changing its own file. Reprobe it before using SDK ABI data.
@@ -707,6 +717,26 @@ namespace vix::engine::native
       {
         identity.probeInputHashes = probeInputs.files;
         identity.probeObservations = probeInputs.observations;
+        for (const auto &[path, expected] : compilerPrograms.observations)
+        {
+          const auto [previous, inserted] = identity.probeObservations.emplace(path, expected);
+          if ((!inserted && previous->second != expected) || identity.probeObservations.size() > detail::CompilerProbeInputs::observationLimit)
+          { identity.compilerFamily = "unknown"; return identity; }
+        }
+        InputFingerprintSession finalPrograms;
+        for (const auto &[path, expected] : compilerPrograms.observations)
+          if (finalPrograms.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected)
+          { identity.compilerFamily = "unknown"; return identity; }
+        if (!compilerPrograms.inputs.empty())
+        {
+          const auto verified = detail::observe_native_driver_tools(identity.compilerPath, language, workingRoot, {}, false, false,
+              {}, {}, observation, &inputs, environment, identity.sysroot, NativeArtifactKind::preprocessed);
+          if (!verified.valid() || verified.identity != compilerPrograms.identity)
+          { identity.compilerFamily = "unknown"; return identity; }
+          for (const auto &[path, expected] : compilerPrograms.observations)
+            if (finalPrograms.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected)
+            { identity.compilerFamily = "unknown"; return identity; }
+        }
       }
       if (identity.compilerVersion.empty()) identity.compilerVersion = "unknown";
       if (identity.compilerTarget.empty()) identity.compilerTarget = "unknown";
@@ -760,6 +790,7 @@ namespace vix::engine::native
     if (!tool.executableContentIdentity.empty()) result += "\ncompiler-content-v1:" + tool.executableContentIdentity;
     result += "\n" + tool.dataLayout.identity();
     if (!tool.predefinedMacrosIdentity.empty()) result += "\ncompiler-predefines-v1:" + tool.predefinedMacrosIdentity;
+    if (!tool.compilerProgramsIdentity.empty()) result += "\ncompiler-programs-v1:" + tool.compilerProgramsIdentity;
     if (!tool.sysroot.empty()) result += "\nexplicit-sysroot-v1:" + tool.sysroot.generic_string();
     if (tool.observedSysroot) result += "\nreported-sysroot-v1:" + tool.observedSysroot->generic_string();
     if (tool.resolvedSysroot) result += "\nobserved-sysroot-v1:" + tool.resolvedSysroot->generic_string();

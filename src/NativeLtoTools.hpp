@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_NATIVE_LTO_TOOLS_HPP
 #define VIX_ENGINE_NATIVE_LTO_TOOLS_HPP
 #include <vix/engine/NativeBuildPlanner.hpp>
+#include <map>
 namespace vix::engine { class InputFingerprintSession; }
 namespace vix::engine::native::detail
 {
@@ -13,8 +14,21 @@ namespace vix::engine::native::detail
     std::vector<NativeConfigurationInput> inputs;
     std::string identity;
     std::string issue;
+    std::map<std::filesystem::path, std::string> observations;
     [[nodiscard]] bool valid() const noexcept { return issue.empty() && !identity.empty(); }
   };
+  // Shared driver-command observation. Ordinary compiler probes bind executable
+  // identities through ToolIdentity and the caller's fingerprint session; LTO
+  // additionally retains configuration-file SHA identities for publication.
+  // Printed commands remain evidence and are never executed.
+  [[nodiscard]] NativeLtoTools observe_native_driver_tools(std::string_view compiler,
+      NativeLanguage language, const std::filesystem::path &projectRoot,
+      const std::vector<std::string> &linkOptions, bool linking, bool interprocedural,
+      std::string_view compilerFamily, std::string_view compilerTarget,
+      const process::ObservationOptions *observation, InputFingerprintSession *fingerprints = nullptr,
+      const NativeToolchainEnvironment *environment = nullptr,
+      const std::filesystem::path &sysroot = {},
+      NativeArtifactKind emission = NativeArtifactKind::object);
   // Observe compiler-owned commands without compiling a user source. Printed
   // commands are data, never executed. Input bytes bind the actual selected
   // frontend and, for linking, its LTO plugin/backend to the native plan.
@@ -23,6 +37,7 @@ namespace vix::engine::native::detail
       const std::vector<std::string> &linkOptions, bool linking,
       const process::ObservationOptions *observation, InputFingerprintSession *fingerprints = nullptr,
       const NativeToolchainEnvironment *environment = nullptr,
-      const std::filesystem::path &stateDirectory = {}, const std::filesystem::path &sysroot = {});
+      const std::filesystem::path &stateDirectory = {}, const std::filesystem::path &sysroot = {},
+      NativeArtifactKind emission = NativeArtifactKind::object);
 }
 #endif
