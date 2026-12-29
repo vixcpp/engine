@@ -50,7 +50,7 @@ namespace vix::engine::native
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
   enum class NativeTestKind { run, compile_fail, compile_pass };
-  enum class SystemRequirementKind { threads, math, windows_sockets, windows_crypto, windows_advapi };
+  enum class SystemRequirementKind { threads, math, windows_sockets, windows_crypto, windows_advapi, apple_framework };
   enum class NativeWarningMode { default_, strict, omit };
   [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept
   {
@@ -61,6 +61,7 @@ namespace vix::engine::native
     case SystemRequirementKind::windows_sockets: return "ws2_32";
     case SystemRequirementKind::windows_crypto: return "crypt32";
     case SystemRequirementKind::windows_advapi: return "advapi32";
+    case SystemRequirementKind::apple_framework: return "framework";
     }
     return "unknown";
   }
@@ -157,7 +158,15 @@ namespace vix::engine::native
   {
     UsageVisibility visibility{UsageVisibility::private_};
     SystemRequirementKind kind{SystemRequirementKind::threads};
+    // A named SDK framework; other system capabilities do not take a name.
+    std::string name{};
   };
+
+  [[nodiscard]] inline std::string to_string(const SystemRequirement &requirement)
+  {
+    return requirement.kind == SystemRequirementKind::apple_framework ?
+        "framework:" + requirement.name : std::string{to_string(requirement.kind)};
+  }
 
   struct NativeCompileOptions
   {

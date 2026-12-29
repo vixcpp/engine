@@ -8,6 +8,8 @@
 #include <vector>
 namespace vix::engine::native
 {
+  // A portable single bundle name, independent of SDK availability or file I/O.
+  [[nodiscard]] bool is_valid_framework_name(std::string_view name) noexcept;
   // Domain constraint violations, adapted to Diagnostics by the consumer.
   enum class ProjectValidationCode
   {

@@ -1,5 +1,6 @@
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <cassert>
 #include <chrono>
 #include <fstream>
@@ -30,6 +31,33 @@ namespace
     const auto &requirement = parsed.value->targets.front().systemRequirements.front();
     assert(requirement.kind == n::SystemRequirementKind::threads && requirement.visibility == n::UsageVisibility::private_);
     assert(n::to_string(requirement.kind) == "threads");
+    const auto framework = n::parse_native_manifest_text(prefix + "system={private=[\"framework:CoreFoundation\"]}\n");
+    assert(framework.valid() && n::validate_native_project(*framework.value).valid());
+    const auto &frameworkRequirement = framework.value->targets.front().systemRequirements.front();
+    assert(frameworkRequirement.kind == n::SystemRequirementKind::apple_framework && frameworkRequirement.name == "CoreFoundation" &&
+        n::to_string(frameworkRequirement) == "framework:CoreFoundation");
+    for (const auto &bundle : {std::string{}, std::string{"-option"}, std::string{"../outside"}, std::string{"with space"},
+        std::string{"@response"}, std::string{"/absolute"}, std::string{"bad;command"}, std::string{"bad\\path"}, std::string(129, 'x')})
+    {
+      const auto badFramework = n::parse_native_manifest_text(prefix + "system={private=['framework:" + bundle + "']}\n");
+      assert(!badFramework.valid() && badFramework.issues.front().code == n::ParseErrorCode::invalid_value &&
+          badFramework.issues.front().fieldPath == "targets[0].system.private[0]");
+    }
+    auto invalidFramework = *framework.value;
+    invalidFramework.targets.front().systemRequirements.front().name = "../outside";
+    assert(!n::validate_native_project(invalidFramework).valid());
+    auto unexpectedName = *parsed.value; unexpectedName.targets.front().systemRequirements.front().name = "CoreFoundation";
+    assert(!n::validate_native_project(unexpectedName).valid());
+    const auto conditionalFramework = n::parse_native_manifest_text(prefix +
+        "[[targets.platform-requirements]]\nwhen={os=['macos']}\nsystem={private=['framework:Foundation']}\n");
+    assert(conditionalFramework.valid());
+    const auto macFramework = n::select_native_requirements(conditionalFramework.value->targets.front(),
+        {n::NativeOperatingSystem::macos, n::NativeArchitecture::aarch64});
+    const auto linuxFramework = n::select_native_requirements(conditionalFramework.value->targets.front(),
+        {n::NativeOperatingSystem::linux_, n::NativeArchitecture::x86_64});
+    assert(macFramework.valid() && macFramework.target->systemRequirements.size() == 1 &&
+        macFramework.target->systemRequirements.front().name == "Foundation" &&
+        linuxFramework.valid() && linuxFramework.target->systemRequirements.empty());
     const auto ipo = n::parse_native_manifest_text(prefix + "interprocedural-optimization=true\n");
     assert(ipo.valid() && n::validate_native_project(*ipo.value).valid());
     assert(ipo.value->targets.front().interproceduralOptimization == true);

@@ -62,15 +62,15 @@ namespace vix::engine::native
   {
     std::atomic<unsigned long long> operationCounter{0};
 
-    void append_system_link_option(SystemRequirementKind kind, std::vector<std::string> &options)
+    void append_system_link_option(const SystemRequirement &requirement, std::vector<std::string> &options)
     {
-      // This planner is currently qualified for the GNU-compatible Linux
-      // backend. These names refer to toolchain-owned platform capabilities,
+      // These names refer to toolchain-owned platform capabilities,
       // never a search for undeclared package providers.
-      switch (kind)
+      switch (requirement.kind)
       {
       case SystemRequirementKind::threads: options.push_back("-pthread"); break;
       case SystemRequirementKind::math: options.push_back("-lm"); break;
+      case SystemRequirementKind::apple_framework: options.insert(options.end(), {"-framework", requirement.name}); break;
       case SystemRequirementKind::windows_sockets:
       case SystemRequirementKind::windows_crypto:
       case SystemRequirementKind::windows_advapi: break; // Rejected before Linux planning. Other backends own their mappings.
@@ -1132,8 +1132,11 @@ namespace vix::engine::native
       }
     for (const auto &name : selected)
       for (const auto &requirement : targets.at(name)->systemRequirements)
-        if (requirement.kind != SystemRequirementKind::threads && requirement.kind != SystemRequirementKind::math)
-        { plan.issues.push_back("system requirement is unsupported by this Linux native backend: " + name + ".system: " + std::string{to_string(requirement.kind)}); return plan; }
+        if (requirement.kind == SystemRequirementKind::apple_framework && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
+        { plan.issues.push_back("framework system requirement requires a macOS target: " + name + ".system: " + to_string(requirement)); return plan; }
+        else if (requirement.kind != SystemRequirementKind::threads && requirement.kind != SystemRequirementKind::math &&
+            requirement.kind != SystemRequirementKind::apple_framework)
+        { plan.issues.push_back("system requirement is unsupported by this selected native backend: " + name + ".system: " + to_string(requirement)); return plan; }
     std::map<std::string, std::vector<std::string>> conditionalSources;
     std::optional<NativeSourcePlatform> sourcePlatform;
     for (const auto &name : selected)
@@ -2273,7 +2276,7 @@ namespace vix::engine::native
                 appendSdkLink(requirement.component);
             for (const auto &requirement : dependency.systemRequirements)
               if (requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library)
-                append_system_link_option(requirement.kind, linkLibraries);
+                append_system_link_option(requirement, linkLibraries);
             continue;
           }
           if (!withinLinkBudget()) return;
@@ -2298,7 +2301,7 @@ namespace vix::engine::native
           if (requirement.visibility != UsageVisibility::interface_) appendSdkLink(requirement.component);
         for (const auto &requirement : target.systemRequirements)
           if (requirement.visibility != UsageVisibility::interface_)
-            append_system_link_option(requirement.kind, linkLibraries);
+            append_system_link_option(requirement, linkLibraries);
       }
       if (!plan.issues.empty())
         return false;

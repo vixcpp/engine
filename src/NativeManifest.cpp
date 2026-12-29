@@ -1,5 +1,6 @@
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
+#include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/detail/ManifestReader.hpp>
 #include <limits>
 namespace vix::engine::native
@@ -147,10 +148,14 @@ namespace vix::engine::native
               const auto name = string_value(value, field);
               const auto kind = name == "threads" ? SystemRequirementKind::threads : name == "math" ? SystemRequirementKind::math :
                   name == "ws2_32" ? SystemRequirementKind::windows_sockets : name == "crypt32" ? SystemRequirementKind::windows_crypto :
-                  name == "advapi32" ? SystemRequirementKind::windows_advapi : static_cast<SystemRequirementKind>(-1);
+                  name == "advapi32" ? SystemRequirementKind::windows_advapi : name.starts_with("framework:") ?
+                  SystemRequirementKind::apple_framework : static_cast<SystemRequirementKind>(-1);
               if (to_string(kind) == "unknown")
-                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads, math, ws2_32, crypt32 or advapi32", &value);
-              result.push_back({visibility, kind});
+                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads, math, ws2_32, crypt32, advapi32 or framework:<bundle-name>", &value);
+              const auto framework = kind == SystemRequirementKind::apple_framework ? name.substr(10) : std::string{};
+              if (kind == SystemRequirementKind::apple_framework && !is_valid_framework_name(framework))
+                fail(ParseErrorCode::invalid_value, field, "framework requires a portable bundle name of at most 128 characters, without paths or options", &value);
+              result.push_back({visibility, kind, framework});
             }
           }
       }

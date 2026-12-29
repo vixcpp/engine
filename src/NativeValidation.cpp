@@ -19,6 +19,18 @@
 #include <utility>
 namespace vix::engine::native
 {
+  bool is_valid_framework_name(std::string_view name) noexcept
+  {
+    if (name.empty() || name.size() > 128) return false;
+    const auto alphanumeric = [](char value) {
+      return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z') ||
+          (value >= '0' && value <= '9') || value == '_';
+    };
+    if (!alphanumeric(name.front())) return false;
+    return std::all_of(name.begin(), name.end(), [&](char value) {
+      return alphanumeric(value) || value == '.' || value == '+' || value == '-';
+    });
+  }
   namespace
   {
     void add(ProjectValidationResult &result, ProjectValidationCode code,
@@ -70,6 +82,9 @@ namespace vix::engine::native
         if (format != 2 || to_string(requirement.kind) == "unknown")
           add(result, ProjectValidationCode::invalid_system_requirement, subject + ".system",
               "system requirements need format 2 and a supported system capability");
+        if (requirement.kind == SystemRequirementKind::apple_framework ? !is_valid_framework_name(requirement.name) : !requirement.name.empty())
+          add(result, ProjectValidationCode::invalid_system_requirement, subject + ".system",
+              "framework requirements need a portable bundle name; other system capabilities do not accept names");
         if (!valid_visibility(requirement.visibility) || !visibility_allowed(kind, requirement.visibility))
           add(result, ProjectValidationCode::invalid_visibility, subject + ".system",
               "system requirement visibility is invalid for this target kind");

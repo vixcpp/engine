@@ -59,8 +59,10 @@ namespace
   {
     Root root, sdk;
     fs::create_directories(sdk.path / "usr/lib");
-    write(root.path / "vix.toml", "format=2\n[project]\nname=\"synthetic-apple-sdk\"\n[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.c\"]\n");
-    write(root.path / "main.c", "int fixture(void);int framework_fixture(void);int main(void){return fixture()+framework_fixture();}\n");
+    write(root.path / "vix.toml", "format=2\n[project]\nname=\"synthetic-apple-sdk\"\n[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.c\"]\nuses={private=[\"core\"]}\n"
+        "[[targets]]\nname=\"core\"\nkind=\"static\"\nsources=[\"core.c\"]\nsystem={private=[\"framework:Fixture\"]}\n");
+    write(root.path / "main.c", "int fixture(void);int core_value(void);int main(void){return fixture()+core_value();}\n");
+    write(root.path / "core.c", "int framework_fixture(void);int core_value(void){return framework_fixture();}\n");
     // These are owned test declarations, not a redistributed Apple SDK or a
     // claim that the declared functions have an installed runtime implementation.
     const std::string prefix{"--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64-macos ]\n"};
@@ -76,18 +78,42 @@ namespace
     const auto framework = prefix + "install-name: '/System/Library/Frameworks/Fixture.framework/Fixture'\nexports:\n"
         "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _framework_fixture ]\n...\n";
     write(frameworkFile, framework);
-    // Model an explicitly preconfigured compiler driver which selects a
-    // framework. The real printed linker command is analyzed as data.
-    write(fs::path{request.cCompiler}.parent_path() / "framework", "Fixture");
+    const auto alternateFile = sdk.path / "System/Library/Frameworks/Alternate.framework/Alternate.tbd";
+    fs::create_directories(alternateFile.parent_path());
+    auto alternateFramework = framework;
+    alternateFramework.replace(alternateFramework.find("Fixture.framework/Fixture"), std::string_view{"Fixture.framework/Fixture"}.size(),
+        "Alternate.framework/Alternate");
+    write(alternateFile, alternateFramework);
     tests::EnvGuard flags("LDFLAGS"); flags.set("-Wl,-fixup_chains -fuse-ld=\"" + linker.string() + "\"");
     request.projectRoot = root.path; request.sysroot = sdk.path; request.target = "app"; request.controls = {};
     const auto built = Engine{}.build(request); check(built); const auto binary = artifact(built, "app");
+    for (const auto &task : built.plan.tasks)
+      if (task.kind == BuildTaskKind::Archive)
+        require(std::find(task.command.begin(), task.command.end(), "-framework") == task.command.end(),
+            "a static library's private framework was passed to its archiver");
+      else if (task.id == "link:app")
+        require(std::count(task.command.begin(), task.command.end(), "-framework") == 1 &&
+            std::find(task.command.begin(), task.command.end(), "Fixture") != task.command.end(),
+            "a static library's private framework was lost or duplicated in its consumer link");
     const auto original = sha256_file(binary);
     require(std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == childFile; }) &&
         std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == systemFile; }) &&
         std::any_of(built.plan.toolchainInputs.begin(), built.plan.toolchainInputs.end(), [&](const auto &input) { return input.path == frameworkFile; }),
         "the SDK root stub and external reexport were not retained as content inputs");
     const auto warm = Engine{}.build(request); check(warm); require(warm.execution.tasksRun == 0, "unchanged SDK text stubs repeated native work");
+    const auto manifest = read(root.path / "vix.toml");
+    auto alternateManifest = manifest;
+    alternateManifest.replace(alternateManifest.find("framework:Fixture"), std::string_view{"framework:Fixture"}.size(), "framework:Alternate");
+    write(root.path / "vix.toml", alternateManifest);
+    const auto alternate = Engine{}.build(request); check(alternate);
+    require(sha256_file(binary) != original && std::none_of(alternate.plan.tasks.begin(), alternate.plan.tasks.end(), [](const auto &task) {
+      return task.kind == BuildTaskKind::Compile || task.kind == BuildTaskKind::Archive;
+    }), "changing a private static framework did not relink its consumer alone");
+    write(root.path / "vix.toml", manifest);
+    const auto restoredFramework = Engine{}.build(request); check(restoredFramework);
+    require(sha256_file(binary) == original && std::none_of(restoredFramework.plan.tasks.begin(), restoredFramework.plan.tasks.end(), [](const auto &task) {
+      return task.kind == BuildTaskKind::Compile || task.kind == BuildTaskKind::Archive;
+    }), "returning to a framework provider recompiled or archived unchanged native inputs");
     const auto time = fs::last_write_time(childFile);
     auto changed = child; changed.replace(changed.find("_fixture"), 8, "_missing");
     write(childFile, changed); fs::last_write_time(childFile, time);
@@ -107,7 +133,13 @@ namespace
           sha256_file(binary) == original, "invalid SDK dependency did not fail before execution/publication with the expected cause");
     };
     fs::remove(childFile); rejected("missing"); write(childFile, child);
-    fs::remove(frameworkFile); rejected("framework"); write(frameworkFile, framework);
+    fs::remove(frameworkFile); rejected("framework");
+    auto objects = request; objects.controls.emit = std::vector{n::NativeArtifactKind::object};
+    const auto intermediate = Engine{}.build(objects); check(intermediate);
+    require(std::none_of(intermediate.plan.tasks.begin(), intermediate.plan.tasks.end(), [](const auto &task) {
+      return task.kind == BuildTaskKind::Archive || task.kind == BuildTaskKind::Link;
+    }), "object-only emission required an unneeded framework or library link");
+    write(frameworkFile, framework);
     write(childFile, "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-ios ]\ninstall-name: '/usr/lib/libfixture.dylib'\n...\n");
     rejected("architecture/platform"); write(childFile, child);
     write(childFile, "interrupted stub"); rejected("text stub"); write(childFile, child);
@@ -138,8 +170,6 @@ int main(int argc, char **argv)
       // Select the modern Darwin link-command dialect supported by this LLD;
       // this declared driver option is not an observed Apple ld version.
       if (linking) command.argv.push_back("-mlinker-version=820");
-      const auto framework = fs::absolute(argv[0]).parent_path() / "framework";
-      if (linking && fs::is_regular_file(framework)) command.argv.insert(command.argv.end(), {"-framework", read(framework)});
       for (int index = 1; index < argc; ++index) command.argv.emplace_back(argv[index]);
       process::ObservationOptions options; options.retainedBytes = 1024 * 1024;
       const auto result = process::observe(command, options);

@@ -321,8 +321,9 @@ external libraries, join the existing content and path observations. Framework
 lookups reported by the driver use its explicit search paths and the observed
 sysroot's framework directories. An absent provider never falls back to an
 unobserved host SDK. Competing image/stub providers are rejected rather than
-guessing version-dependent linker preferences. These observations do not add
-an unrestricted raw `-framework` flag or a new manifest framework declaration.
+guessing version-dependent linker preferences. Named framework system
+requirements use this same observation path; raw `-framework` arguments remain
+restricted instead of introducing opaque file inputs.
 
 Text-stub metadata is limited to 4 MiB, 128 documents, 64 target names per
 document and 256 reexport groups/libraries. Unsupported versions, YAML aliases,
@@ -1569,8 +1570,8 @@ sources = ["worker.cpp"]
 system = { private = ["threads"] }
 ```
 
-The declared capabilities are `threads`, `math`, `ws2_32`, `crypt32` and
-`advapi32`. The last three name Windows platform libraries; they do not select
+The declared capabilities are `threads`, `math`, `ws2_32`, `crypt32`,
+`advapi32` and `framework:<bundle-name>`. The three Windows names refer to platform libraries; they do not select
 user-installed providers. These are neither package identities nor CMake targets. Unknown names and invalid visibility scopes are
 rejected. The native Linux GCC/Clang backend supplies `-pthread` to compilation
 and linkage for `threads`, and `-lm` only to linkage for `math`. It explicitly
@@ -1581,6 +1582,25 @@ consumers; private requirements affect their owner. A static library's private
 link requirements also reach its consumers because archiving cannot satisfy
 them. Private shared-library requirements do not leak to consumers. Archive
 commands never receive these compiler or linker options.
+
+Frameworks require a macOS target and an available provider in the selected SDK
+or the driver's observed framework search paths. Declare them with the same
+visibility and platform conditions, for example on the `worker` target above:
+
+```toml
+[[targets.platform-requirements]]
+when = { os = ["macos"] }
+system = { private = ["framework:CoreFoundation"] }
+```
+
+Bundle names contain at most 128 ASCII letters, digits, underscores, dots,
+pluses or hyphens, beginning with a letter, digit or underscore. They are
+names, not paths or raw compiler arguments. Native commands retain separate
+`-framework` and name arguments. The selected provider and its SDK reexports
+participate in the existing content identity and transactional publication
+checks. A change to a static library's private framework relinks its consumer
+without recompiling or archiving unchanged inputs. Object-only emission does
+not require resolving unused linkage providers.
 
 These declarations do not acquire packages or require an installed Vix SDK.
 The CLI's CMake compatibility bridge delegates to `Threads::Threads` from

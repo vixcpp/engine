@@ -161,4 +161,11 @@ local-uses=[{member="lib",target="core",visibility="private"}]
   const auto rejected = engine.build(request);
   require(!rejected.success() && rejected.execution.tasksRun == 0 && rejected.diagnostic.find("unsupported") != std::string::npos,
       "unsupported platform system capability was silently ignored");
+  model.targets.front().systemRequirements = {{n::UsageVisibility::interface_, n::SystemRequirementKind::apple_framework, "Foundation"}};
+  request.sourceProject = model;
+  const auto wrongFrameworkPlatform = engine.build(request);
+  require(!wrongFrameworkPlatform.success() && wrongFrameworkPlatform.execution.tasksRun == 0 &&
+      wrongFrameworkPlatform.diagnostic.find("framework:Foundation") != std::string::npos &&
+      wrongFrameworkPlatform.diagnostic.find("macOS") != std::string::npos,
+      "a framework requirement on a Linux target was silently ignored or failed for an unrelated reason");
 }
