@@ -147,7 +147,7 @@ an explicit backend contract and are not admitted as ordinary 64-bit targets.
 
 The existing `AR` selection controls target archives; `HOST_AR` independently
 controls host archives. Cross SDK requirements, imported shared-library runtime
-metadata, explicit sysroot overrides and cross disassembly are not implemented
+metadata, explicit sysroot overrides and cross final-artifact disassembly are not implemented
 by this API yet. Unsupported combinations fail explicitly. The CLI forwards
 `-p`/`--platform` assertions to this same native model; standalone cross builds
 require explicit emission. External CMake toolchain options are unchanged.
@@ -177,10 +177,17 @@ Android and WebAssembly for WASI. These are cross compilation tests, without
 execution or SDK/runtime qualification. Windows object filenames use `.obj`.
 The compiler-only probe has separate records and leaves standard-library/ABI
 fields unknown; it never substitutes a host SDK. Foreign final artifacts,
-`all`, link maps, disassembly, sanitizers and IPO remain unsupported. Explicit
+`all`, link maps, final-artifact disassembly, sanitizers and IPO remain unsupported. Explicit
 PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly.
 This capability uses the existing native task, dependency and artifact pipeline;
 it does not implement the MSVC `cl` backend.
+
+`object,disassembly` explicitly inspects each selected compilation object and
+does not request linkage or archiving. Reports identify the published object,
+its content and the inspection tool; they do not describe a final executable.
+Cross-format inspection requires a compatible `llvm-objdump` next to the
+compiler or on its selected PATH. A missing tool or failed inspection is an
+error. `disassembly` alone retains final-artifact inspection semantics.
 
 `DependencyFile.hpp` also exposes explicitly selected MSVC
 `/sourceDependencies` Version 1.2 parsing and file-input validation. These
@@ -1668,8 +1675,11 @@ concurrent filesystem writers.
 
 `disassembly` inspects a successfully published executable or shared library
 using `objdump -d` from the selected tool environment. It executes no user
-program. Static archives, interface libraries and imported artifacts are
-currently rejected by this inspection backend. Its ordinary generated-file task
+program. An explicit `object,disassembly` selection instead inspects each
+selected compilation object without linking or archiving. Cross objects use
+a compatible `llvm-objdump` from the compiler directory or selected PATH.
+Static archive inspection, interface libraries and imported artifacts remain
+unsupported. Its ordinary generated-file task
 binds the actual tool and machine-input SHA-256 identities, ordered arguments,
 environment and configuration; verified reports are reused without another
 inspection. The returned `sourceContentIdentity` identifies those machine bytes.

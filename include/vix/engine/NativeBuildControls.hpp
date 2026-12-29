@@ -58,6 +58,9 @@ namespace vix::engine::native
 
   [[nodiscard]] bool requests_native_artifact(const NativeBuildControls &controls, NativeArtifactKind kind) noexcept;
   [[nodiscard]] bool native_emission_requires_final_artifact(const NativeBuildControls &controls) noexcept;
+  // Explicit object+disassembly inspects each selected object's machine code,
+  // without implying linkage. Disassembly alone retains final-artifact semantics.
+  [[nodiscard]] bool native_disassembly_uses_objects(const NativeBuildControls &controls) noexcept;
   [[nodiscard]] std::string native_build_controls_issue(const NativeBuildControls &controls);
   // Pure capability validation of the current GCC/Clang backend, before
   // starting host tools or generators. Target-specific requirements follow

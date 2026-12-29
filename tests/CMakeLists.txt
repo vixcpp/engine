@@ -500,6 +500,14 @@ target_compile_definitions(vix_engine_native_disassembly_tests PRIVATE VIX_ENGIN
 add_test(NAME vix_engine_native_disassembly_tests COMMAND vix_engine_native_disassembly_tests)
 set_tests_properties(vix_engine_native_disassembly_tests PROPERTIES TIMEOUT 120)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_executable(vix_engine_native_object_disassembly_tests NativeObjectDisassemblyTests.cpp)
+  target_link_libraries(vix_engine_native_object_disassembly_tests PRIVATE vix::engine vix::env)
+  target_compile_definitions(vix_engine_native_object_disassembly_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  add_test(NAME vix_engine_native_object_disassembly_tests COMMAND vix_engine_native_object_disassembly_tests)
+  set_tests_properties(vix_engine_native_object_disassembly_tests PROPERTIES TIMEOUT 60)
+endif()
+
 add_executable(vix_engine_native_platform_requirements_tests NativePlatformRequirementsTests.cpp)
 target_link_libraries(vix_engine_native_platform_requirements_tests PRIVATE vix::engine)
 target_compile_definitions(vix_engine_native_platform_requirements_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")

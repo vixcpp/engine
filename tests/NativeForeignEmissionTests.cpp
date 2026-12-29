@@ -123,6 +123,38 @@ namespace
     request.target = "c-core"; request.compiler = "unused unavailable C++ compiler";
     (void)build(); require(build().execution.tasksRun == 0, "C-only foreign emission required C++ or repeated work");
     request.target = "core"; request.compiler = cxx.string();
+    {
+      const auto selection = request.controls.emit;
+      request.controls.emit = n::parse_native_artifact_selection("object,disassembly").kinds;
+      const auto inspected = engine.build(request);
+      if (resolve_executable_on_path("llvm-objdump", project.path))
+      {
+        check(inspected);
+        require(inspected.emittedArtifacts.size() == 2 && inspected.plan.artifacts.empty() &&
+            std::none_of(inspected.plan.tasks.begin(), inspected.plan.tasks.end(),
+                [](const auto &task) { return task.kind == BuildTaskKind::Link || task.kind == BuildTaskKind::Archive; }),
+            "cross-object inspection linked an artifact or omitted its requested object");
+        const auto report = std::find_if(inspected.emittedArtifacts.begin(), inspected.emittedArtifacts.end(),
+            [](const auto &artifact) { return artifact.category == n::NativeArtifactKind::disassembly; });
+        require(report != inspected.emittedArtifacts.end() && report->source == object(inspected).path &&
+            report->producer.find("llvm-objdump") != std::string::npos && !report->sourceContentIdentity.empty(),
+            "cross-object inspection lost machine-input identity or inspector provenance");
+        std::ifstream disassembly(report->path);
+        const std::string text{std::istreambuf_iterator<char>{disassembly}, {}};
+        require(text.find("Disassembly of section") != std::string::npos &&
+            (kind == 3 ? text.find("i32.const") != std::string::npos : text.find("\tret") != std::string::npos) &&
+            (text.find("41") != std::string::npos || text.find("0x29") != std::string::npos),
+            "cross-object report did not contain the compiled constant-return instructions");
+        require(engine.build(request).execution.tasksRun == 0, "warm cross-object inspection repeated compiler or inspector work");
+      }
+      else require(!inspected.success() && inspected.diagnostic.find("llvm-objdump") != std::string::npos,
+          "missing cross-format inspector did not produce an explicit tool diagnostic");
+      request.environment = n::NativeToolchainEnvironment{{{"PATH", ""}}};
+      const auto missingInspector = engine.build(request);
+      require(!missingInspector.success() && missingInspector.diagnostic.find("llvm-objdump") != std::string::npos,
+          "cross inspection silently substituted a host objdump or claimed an unavailable output");
+      request.environment.reset(); request.controls.emit = selection;
+    }
     if (kind == 0 || kind == 3)
     {
       request.controls.compilerArguments = {"-fPIC"};

@@ -954,7 +954,8 @@ namespace vix::engine::native
     if (role == NativeBuildRole::host && cross)
     { plan.issues.push_back("native host tools must match the supported host platform"); return plan; }
     const bool foreignIntermediate = selectedPlatform.operatingSystem != NativeOperatingSystem::linux_;
-    if (cross && requests_native_artifact(controls, NativeArtifactKind::disassembly))
+    const bool objectDisassembly = native_disassembly_uses_objects(controls);
+    if (cross && requests_native_artifact(controls, NativeArtifactKind::disassembly) && !objectDisassembly)
     { plan.issues.push_back("cross-target disassembly requires an explicit target inspector, which is not yet supported"); return plan; }
     const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
@@ -1052,7 +1053,7 @@ namespace vix::engine::native
         if (!controls.compilerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library))
         { plan.issues.push_back("compiler arguments require a locally compiled selected target: " + name); return plan; }
         if (requests_native_artifact(controls, NativeArtifactKind::disassembly) &&
-            (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
+            (target.artifact || target.kind == TargetKind::interface_library || (target.kind == TargetKind::static_library && !objectDisassembly)))
         { plan.issues.push_back("disassembly currently requires a locally linked executable or shared library; archives, interfaces and imports are unsupported by this inspection backend: " + name); return plan; }
         if (requests_native_artifact(controls, NativeArtifactKind::link_map) &&
             (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
@@ -2501,19 +2502,49 @@ namespace vix::engine::native
         break;
     if (plan.valid() && requests_native_artifact(controls, NativeArtifactKind::disassembly))
     {
-      const auto inspector = resolve_native_executable("objdump", plan.projectRoot, environment);
-      if (!inspector) plan.issues.push_back("disassembly requires a compatible objdump executable in the selected tool environment");
-      else for (const auto &artifact : plan.artifacts)
+      // GNU objdump retains the ordinary host ELF contract. Cross-format
+      // inspection uses LLVM's format-aware reader, never a host-only fallback.
+      std::optional<fs::path> inspector;
+      if (cross)
+      {
+#ifdef _WIN32
+        constexpr auto llvmName = "llvm-objdump.exe";
+#else
+        constexpr auto llvmName = "llvm-objdump";
+#endif
+        inspector = resolve_native_executable(fs::path{plan.compiler}.parent_path() / llvmName, plan.projectRoot, environment);
+        if (!inspector) inspector = resolve_native_executable(llvmName, plan.projectRoot, environment);
+      }
+      else inspector = resolve_native_executable("objdump", plan.projectRoot, environment);
+      struct MachineInput { std::string target; fs::path path; };
+      std::vector<MachineInput> machineInputs;
+      if (objectDisassembly)
+      {
+        for (const auto &artifact : plan.emittedArtifacts)
+          if (artifact.category == NativeArtifactKind::object) machineInputs.push_back({artifact.target, artifact.path});
+      }
+      else for (const auto &artifact : plan.artifacts) machineInputs.push_back({artifact.target, artifact.path});
+      if (!inspector) plan.issues.push_back(cross ?
+          "cross-target object disassembly requires a compatible llvm-objdump in the compiler directory or selected PATH" :
+          "disassembly requires a compatible objdump executable in the selected tool environment");
+      else for (std::size_t inputIndex = 0; inputIndex < machineInputs.size(); ++inputIndex)
+      {
+        const auto &artifact = machineInputs[inputIndex];
         if (exposedTargets.contains(artifact.target))
         {
           if (plan.inspections.size() + plan.emittedArtifacts.size() >= 16384)
           { plan.issues.push_back("native emission exceeds 16384 output records"); break; }
           BuildTask task; task.id = taskPrefix + "inspect:disassembly:" + artifact.target;
+          if (objectDisassembly) task.id += ":object:" + std::to_string(inputIndex);
           task.kind = BuildTaskKind::Generate; task.workingDirectory = plan.projectRoot;
           task.inheritEnvironment = false; task.environment = {{"LC_ALL", "C"}};
           if (const auto selectedPath = native_environment_value(environment, "PATH")) task.environment.emplace_back("PATH", *selectedPath);
-          task.command = {inspector->string(), "-d", "--", "{input:0}"};
-          task.commandHash = sha256_hex("native-disassembly-v1\n" + plan.configurationIdentity);
+          task.command = {inspector->string(), "-d"};
+          // LLVM objdump releases do not all accept GNU's `--`. The input
+          // is an Engine-owned absolute path, never an option or shell text.
+          if (!cross) task.command.push_back("--");
+          task.command.push_back("{input:0}");
+          task.commandHash = sha256_hex(std::string{objectDisassembly ? "native-object-disassembly-v1\n" : "native-disassembly-v1\n"} + plan.configurationIdentity);
           auto recipe = std::make_shared<GeneratedFilesTask>();
           recipe->stateRoot = plan.buildRoot / ".vix-generators" / "inspections";
           recipe->isolatedWorkingDirectory = true;
@@ -2521,7 +2552,8 @@ namespace vix::engine::native
           recipe->outputs = {"disassembly.txt"}; recipe->stdoutOutput = recipe->outputs.front();
           task.generation = std::move(recipe);
           NativeEmittedArtifact emitted{NativeArtifactKind::disassembly, artifact.target, artifact.path, {},
-              "objdump disassembly of the published native machine artifact", plan.compilerIdentity,
+              std::string{cross ? "llvm-objdump" : "objdump"} + (objectDisassembly ? " disassembly of the published native object" :
+                  " disassembly of the published native machine artifact"), plan.compilerIdentity,
               std::string{profile}, plan.configurationIdentity, task.command, {}, {}};
           emitted.command.back() = artifact.path.string();
           std::size_t bytes = emitted.target.size() + emitted.source.string().size() + emitted.producer.size() +
@@ -2534,6 +2566,7 @@ namespace vix::engine::native
           emittedMetadataBytes += bytes;
           plan.inspections.push_back({std::move(task), std::move(emitted)});
         }
+      }
     }
     for (const auto &[root, identity] : includeNamespaces.observed_roots())
     {

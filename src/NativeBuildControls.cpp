@@ -58,7 +58,14 @@ namespace vix::engine::native
   {
     return !controls.emit || requests_native_artifact(controls, NativeArtifactKind::artifact) ||
         requests_native_artifact(controls, NativeArtifactKind::link_map) ||
-        requests_native_artifact(controls, NativeArtifactKind::disassembly);
+        (requests_native_artifact(controls, NativeArtifactKind::disassembly) && !native_disassembly_uses_objects(controls));
+  }
+  bool native_disassembly_uses_objects(const NativeBuildControls &controls) noexcept
+  {
+    return requests_native_artifact(controls, NativeArtifactKind::object) &&
+        requests_native_artifact(controls, NativeArtifactKind::disassembly) &&
+        !requests_native_artifact(controls, NativeArtifactKind::artifact) &&
+        !requests_native_artifact(controls, NativeArtifactKind::link_map);
   }
 
   std::string native_build_controls_issue(const NativeBuildControls &controls)
