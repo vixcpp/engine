@@ -1,4 +1,5 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
+#include "ElfMachine.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -27,18 +28,6 @@ namespace vix::engine::native
       const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
       if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return std::nullopt;
       return value;
-    }
-    std::optional<NativeArchitecture> elf_arch(std::uint64_t machine)
-    {
-      switch (machine)
-      {
-      case 3: return NativeArchitecture::x86_32;
-      case 40: return NativeArchitecture::arm32;
-      case 62: return NativeArchitecture::x86_64;
-      case 183: return NativeArchitecture::aarch64;
-      case 243: return NativeArchitecture::riscv64;
-      default: return std::nullopt;
-      }
     }
     std::optional<NativeArchitecture> coff_arch(std::uint64_t machine)
     {
@@ -160,7 +149,7 @@ namespace vix::engine::native
         {
           if ((data[4] != 1 && data[4] != 2) || (data[5] != 1 && data[5] != 2) || data[6] != 1 ||
               length < (data[4] == 1 ? 52u : 64u)) return fail("native ELF header is invalid or truncated");
-          return machine(NativeObjectFormat::elf, elf_arch(integer(bytes, 18, 2, data[5] == 1)),
+          return machine(NativeObjectFormat::elf, detail::elf_architecture(integer(bytes, 18, 2, data[5] == 1)),
               data[4] == 1 ? 4u : 8u, data[5] == 1 ? "little" : "big");
         }
         if (integer(bytes, 0, 4) == 0x6d736100)

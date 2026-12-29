@@ -27,7 +27,7 @@ namespace
     ~Root() { std::error_code error; fs::remove_all(path, error); }
   };
   void fixture(const fs::path &file, unsigned needed = 1, unsigned searchPaths = 1,
-      bool terminated = true, bool duplicateDynamic = false, bool wrongMapping = false)
+      bool terminated = true, bool duplicateDynamic = false, bool wrongMapping = false, bool pie = false)
   {
     std::vector<Elf64_Dyn> entries;
     const auto add = [&](Elf64_Sxword tag, Elf64_Xword value) { Elf64_Dyn entry{}; entry.d_tag = tag; entry.d_un.d_val = value; entries.push_back(entry); };
@@ -37,6 +37,7 @@ namespace
     add(DT_STRTAB, 0x3000); add(DT_STRSZ, strings.size()); add(DT_SONAME, soname);
     for (unsigned i = 0; i < needed; ++i) add(DT_NEEDED, library);
     for (unsigned i = 0; i < searchPaths; ++i) add(DT_RUNPATH, search);
+    if (pie) add(DT_FLAGS_1, DF_1_PIE);
     if (terminated) add(DT_NULL, 0);
     std::vector<char> image(0x3200, '\0');
     Elf64_Ehdr header{}; std::memcpy(header.e_ident, ELFMAG, SELFMAG);
@@ -64,6 +65,9 @@ int main()
   Root root; const auto file = root.path / "metadata.elf"; std::string diagnostic;
   fixture(file); const auto valid = vix::engine::inspect_elf_dynamic(file, diagnostic);
   require(valid && valid->sharedLibrary && valid->soname == "libprobe.so" && valid->needs_library("libc.so.6") && valid->has_search_path("$ORIGIN"), "valid ELF metadata was lost");
+  fixture(file, 1, 1, true, false, false, true);
+  const auto pie = vix::engine::inspect_elf_dynamic(file, diagnostic);
+  require(pie && !pie->sharedLibrary, "a PIE dynamic image was classified as an importable shared library");
   fixture(file, 256, 16); require(vix::engine::inspect_elf_dynamic(file, diagnostic).has_value(), "ELF metadata limits rejected their supported boundary");
   fixture(file, 257); require(!vix::engine::inspect_elf_dynamic(file, diagnostic) && diagnostic.find("256 library") != diagnostic.npos, "repeated ELF dependencies caused unbounded metadata expansion");
   fixture(file, 1, 17); require(!vix::engine::inspect_elf_dynamic(file, diagnostic) && diagnostic.find("16 search") != diagnostic.npos, "ELF search path metadata exceeded its bound");

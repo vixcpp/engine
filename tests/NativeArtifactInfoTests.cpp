@@ -69,9 +69,14 @@ int main(int argc, char **argv)
   {
     vix::engine::process::Command command; command.argv = {VIX_TEST_ARTIFACT_COMPILER};
     for (int index = 1; index < argc; ++index) command.argv.emplace_back(argv[index]);
-    const auto executed = vix::engine::process::execute(command); std::cout << executed.output;
+    command.mergeStdErr = false;
+    vix::engine::process::ObservationOptions options; options.retainedBytes = 1024 * 1024;
+    const auto executed = vix::engine::process::observe(command, options);
+    std::cout << executed.stdoutEvidence; std::cerr << executed.stderrEvidence;
+    const bool complete = executed.started && executed.evidenceComplete && executed.captureComplete && executed.inputComplete &&
+        !executed.interrupted && !executed.timedOut;
     const auto output = std::find(command.argv.begin(), command.argv.end(), "-o");
-    if (executed.success() && output != command.argv.end() && output + 1 != command.argv.end() &&
+    if (complete && executed.exitCode == 0 && output != command.argv.end() && output + 1 != command.argv.end() &&
         std::find(command.argv.begin(), command.argv.end(), "-c") != command.argv.end() &&
         fs::exists(fs::absolute(argv[0]).parent_path() / "corrupt-machine"))
     {
@@ -83,7 +88,7 @@ int main(int argc, char **argv)
 #endif
       object.put('\0');
     }
-    return executed.started ? executed.exitCode : 127;
+    return complete ? executed.exitCode : 127;
   }
 #else
   (void)argc; (void)argv;
@@ -193,6 +198,7 @@ int main(int argc, char **argv)
   write(project.path / "unit.cpp", "int value(){return 41;}\n");
   vix::engine::NativeBuildRequest request; request.projectRoot = project.path; request.compiler = relay.string(); request.profile = "release";
   vix::engine::Engine engine; const auto first = engine.build(request);
+  if (!first.success()) std::cerr << "reference machine build: " << first.diagnostic << '\n';
   require(first.success() && first.plan.artifacts.size() == 1, "reference machine artifact build failed");
   const auto artifact = first.plan.artifacts.front().path;
   const auto original = vix::engine::sha256_file(artifact);

@@ -1274,7 +1274,18 @@ runtime = { name = "libprovider.so.1", system = ["libc.so.6"] }
 
 ELF metadata is bounded to 256 dynamic dependency names and 16 runtime search
 paths. Unterminated tables, multiple dynamic segments and inconsistent loader
-mappings are rejected before classification or runtime publication.
+mappings are rejected before classification or runtime publication. An image
+marked `DF_1_PIE` is not classified as an importable shared object, even without
+an interpreter segment.
+
+`inspect_elf_dynamic(binary, target, diagnostic)` also provides explicit
+Linux/Android target inspection on any build host. Its single portable wire
+reader handles ELF32/ELF64 and both byte orders for recognized target machines,
+without native `<elf.h>` structures or target execution. The original overload
+retains its Linux host ELF64 admission policy. This metadata API does not enable
+cross shared imports by itself or establish complete runtime/ABI compatibility.
+The caller binds its result to source content and file observations.
+
 The current Linux ELF64 backend checks the actual host architecture, shared
 object type, SONAME and `DT_NEEDED` entries. Every non-platform dependency must
 belong to this target's declared `uses` closure as an imported shared provider.

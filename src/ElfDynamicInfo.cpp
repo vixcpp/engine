@@ -1,22 +1,17 @@
 #include <vix/engine/ElfDynamicInfo.hpp>
-
+#include <vix/engine/NativeSourceSelection.hpp>
+#include "ElfMachine.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
-#include <cstring>
 #include <fstream>
 #include <limits>
-#include <vector>
-
-#if defined(__linux__)
-#include <elf.h>
-#endif
+#include <span>
 
 namespace vix::engine
 {
   bool ElfDynamicInfo::needs_library(std::string_view name) const
-  {
-    return std::find(needed.begin(), needed.end(), name) != needed.end();
-  }
+  { return std::find(needed.begin(), needed.end(), name) != needed.end(); }
 
   bool ElfDynamicInfo::has_search_path(std::string_view path) const
   {
@@ -26,248 +21,233 @@ namespace vix::engine
       while (start <= listed.size())
       {
         const auto end = listed.find(':', start);
-        if (std::string_view{listed}.substr(start, end - start) == path)
-          return true;
+        if (std::string_view{listed}.substr(start, end - start) == path) return true;
         if (end == std::string::npos) break;
         start = end + 1;
       }
     }
     return false;
   }
-
   namespace
   {
-#if defined(__linux__)
-    template <typename T>
-    bool read_at(std::ifstream &input, std::uint64_t fileSize,
-                 std::uint64_t offset, T &value)
+    using Bytes = std::span<const unsigned char>;
+    constexpr std::uint64_t etExecutable = 2, etDynamicObject = 3;
+    constexpr std::uint64_t ptLoad = 1, ptDynamic = 2, ptInterpreter = 3;
+    constexpr std::uint64_t dtNull = 0, dtNeeded = 1, dtStringTable = 5, dtStringSize = 10;
+    constexpr std::uint64_t dtSoname = 14, dtRpath = 15, dtRunpath = 29, dtFlags1 = 0x6ffffffb;
+    constexpr std::uint64_t df1Pie = 0x08000000;
+    std::uint64_t integer(Bytes data, std::size_t offset, std::size_t count, bool little)
     {
-      if (offset > fileSize || sizeof(T) > fileSize - offset ||
-          offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max()))
-        return false;
-      input.clear();
-      input.seekg(static_cast<std::streamoff>(offset));
-      input.read(reinterpret_cast<char *>(&value), sizeof(T));
-      return static_cast<bool>(input);
+      std::uint64_t value = 0;
+      for (std::size_t index = 0; index < count; ++index)
+        value |= static_cast<std::uint64_t>(data[offset + index]) << (8 * (little ? index : count - index - 1));
+      return value;
     }
-
-    bool read_string(std::ifstream &input, std::uint64_t fileSize,
-                     std::uint64_t tableOffset, std::uint64_t tableSize,
-                     std::uint64_t index, std::string &value)
+    struct Reader
     {
-      if (index >= tableSize || tableOffset > fileSize ||
-          tableSize > fileSize - tableOffset)
-        return false;
-      constexpr std::uint64_t maxString = 8192;
-      const auto remaining = std::min(tableSize - index, maxString);
-      input.clear();
-      input.seekg(static_cast<std::streamoff>(tableOffset + index));
-      value.clear();
-      for (std::uint64_t i = 0; i < remaining; ++i)
+      std::ifstream input;
+      std::uint64_t size{0};
+      explicit Reader(const std::filesystem::path &path)
       {
-        char ch = 0;
-        input.get(ch);
-        if (!input) return false;
-        if (ch == '\0') return true;
-        value.push_back(ch);
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(path, error) || error) return;
+        input.open(path, std::ios::binary | std::ios::ate);
+        if (input)
+        {
+          const auto end = input.tellg();
+          if (end < 0) input.setstate(std::ios::failbit);
+          else size = static_cast<std::uint64_t>(end);
+        }
       }
-      return false;
+      bool read(std::uint64_t offset, std::span<unsigned char> data)
+      {
+        if (offset > size || data.size() > size - offset ||
+            offset > static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max())) return false;
+        input.clear(); input.seekg(static_cast<std::streamoff>(offset));
+        input.read(reinterpret_cast<char *>(data.data()), static_cast<std::streamsize>(data.size()));
+        return static_cast<bool>(input);
+      }
+      bool string(std::uint64_t table, std::uint64_t length, std::uint64_t index, std::string &value)
+      {
+        if (index >= length || table > size || length > size - table) return false;
+        const auto count = std::min(length - index, std::uint64_t{8192});
+        input.clear(); input.seekg(static_cast<std::streamoff>(table + index)); value.clear();
+        for (std::uint64_t position = 0; position < count; ++position)
+        {
+          char byte = 0; input.get(byte);
+          if (!input) return false;
+          if (byte == '\0') return true;
+          value.push_back(byte);
+        }
+        return false;
+      }
+    };
+    struct Segment
+    { std::uint64_t offset{0}, address{0}, fileSize{0}, memorySize{0}; };
+
+    std::optional<ElfDynamicInfo> inspect(const std::filesystem::path &binary,
+        const native::NativeSourcePlatform &target, bool hostOnly, std::string &diagnostic)
+    {
+      diagnostic.clear();
+      const auto fail = [&](const char *message) -> std::optional<ElfDynamicInfo> { diagnostic = message; return std::nullopt; };
+      if (!target.architecture || (target.operatingSystem != native::NativeOperatingSystem::linux_ &&
+          target.operatingSystem != native::NativeOperatingSystem::android))
+        return fail("ELF runtime inspection requires an explicit Linux or Android target architecture");
+      Reader reader(binary);
+      if (!reader.input.is_open() || !reader.input) return fail("cannot inspect the built executable's runtime dependencies");
+      std::array<unsigned char, 64> header{};
+      if (!reader.read(0, std::span{header}.first(16)) || header[0] != 0x7f || header[1] != 'E' ||
+          header[2] != 'L' || header[3] != 'F' || (header[4] != 1 && header[4] != 2) ||
+          (header[5] != 1 && header[5] != 2) || header[6] != 1)
+        return fail("built executable is not a supported ELF file");
+      const bool wide = header[4] == 2, little = header[5] == 1;
+      if (hostOnly && (!wide || !little)) return fail("built executable is not a supported Linux host ELF file");
+      if (!reader.read(0, std::span{header}.first(wide ? 64u : 52u))) return fail("built executable has a truncated ELF header");
+      const auto machine = native::detail::elf_architecture(integer(header, 18, 2, little));
+      const bool targetWide = target.architecture != native::NativeArchitecture::x86_32 &&
+          target.architecture != native::NativeArchitecture::arm32;
+      if (!machine || machine != target.architecture || wide != targetWide ||
+          (!little && (machine == native::NativeArchitecture::x86_32 || machine == native::NativeArchitecture::x86_64)))
+        return fail("ELF machine, width or byte order contradicts the selected target");
+      const auto type = integer(header, 16, 2, little);
+      const auto headerSize = wide ? 56u : 32u;
+      const auto programOffset = integer(header, wide ? 32u : 28u, wide ? 8u : 4u, little);
+      const auto count = integer(header, wide ? 56u : 44u, 2, little);
+      if ((type != etExecutable && type != etDynamicObject) || integer(header, 20, 4, little) != 1 ||
+          integer(header, wide ? 54u : 42u, 2, little) != headerSize || count > 1024 ||
+          programOffset > reader.size || count > (reader.size - programOffset) / headerSize)
+        return fail("built executable has invalid ELF program headers");
+      std::vector<Segment> loads;
+      std::optional<Segment> dynamic;
+      bool interpreter = false;
+      for (std::uint64_t index = 0; index < count; ++index)
+      {
+        std::array<unsigned char, 56> entry{};
+        if (!reader.read(programOffset + index * headerSize, std::span{entry}.first(headerSize)))
+          return fail("built executable has invalid ELF program headers");
+        const auto segmentType = integer(entry, 0, 4, little);
+        Segment segment{integer(entry, wide ? 8u : 4u, wide ? 8u : 4u, little),
+            integer(entry, wide ? 16u : 8u, wide ? 8u : 4u, little),
+            integer(entry, wide ? 32u : 16u, wide ? 8u : 4u, little),
+            integer(entry, wide ? 40u : 20u, wide ? 8u : 4u, little)};
+        if (segmentType == ptLoad)
+        {
+          const auto maximum = wide ? std::numeric_limits<std::uint64_t>::max() : std::uint64_t{0xffffffff};
+          if (segment.fileSize > segment.memorySize || segment.offset > reader.size ||
+              segment.fileSize > reader.size - segment.offset || segment.memorySize > maximum - segment.address)
+            return fail("built executable has an invalid ELF load segment");
+          loads.push_back(segment);
+        }
+        else if (segmentType == ptDynamic)
+        {
+          if (dynamic) return fail("built executable has multiple ELF dynamic segments");
+          dynamic = segment;
+        }
+        else if (segmentType == ptInterpreter) interpreter = true;
+      }
+      ElfDynamicInfo result; result.sharedLibrary = type == etDynamicObject && !interpreter;
+      if (!dynamic) return result;
+      const std::uint64_t entrySize = wide ? 16u : 8u;
+      if (dynamic->fileSize > 1024 * 1024 || dynamic->fileSize % entrySize != 0 ||
+          dynamic->offset > reader.size || dynamic->fileSize > reader.size - dynamic->offset)
+        return fail("built executable has an invalid ELF dynamic segment");
+      unsigned mappings = 0;
+      for (const auto &load : loads)
+        if (dynamic->address >= load.address)
+        {
+          const auto delta = dynamic->address - load.address;
+          if (delta <= load.fileSize && dynamic->fileSize <= load.fileSize - delta)
+          {
+            if (load.offset + delta != dynamic->offset) return fail("built executable has an inconsistent ELF dynamic mapping");
+            ++mappings;
+          }
+        }
+      if (mappings != 1) return fail("built executable has an ambiguous or unmapped ELF dynamic segment");
+      std::uint64_t stringAddress = 0, stringSize = 0;
+      std::vector<std::uint64_t> dependencies, paths;
+      std::optional<std::uint64_t> soname;
+      bool terminated = false, flagsSeen = false;
+      for (std::uint64_t index = 0; index < dynamic->fileSize / entrySize; ++index)
+      {
+        std::array<unsigned char, 16> entry{};
+        if (!reader.read(dynamic->offset + index * entrySize, std::span{entry}.first(static_cast<std::size_t>(entrySize))))
+          return fail("built executable has unreadable ELF dynamic entries");
+        const auto tag = integer(entry, 0, wide ? 8u : 4u, little);
+        const auto value = integer(entry, wide ? 8u : 4u, wide ? 8u : 4u, little);
+        if (tag == dtNull) { terminated = true; break; }
+        if (tag == dtStringTable)
+        { if (stringAddress || !value) return fail("built executable has invalid or duplicate ELF string tables"); stringAddress = value; }
+        else if (tag == dtStringSize)
+        { if (stringSize || !value) return fail("built executable has invalid or duplicate ELF string table sizes"); stringSize = value; }
+        else if (tag == dtNeeded)
+        {
+          if (dependencies.size() >= 256) return fail("ELF dependency metadata exceeds 256 library names");
+          dependencies.push_back(value);
+        }
+        else if (tag == dtSoname)
+        { if (soname) return fail("built executable has multiple ELF SONAME entries"); soname = value; }
+        else if (tag == dtRpath || tag == dtRunpath)
+        {
+          if (paths.size() >= 16) return fail("ELF runtime metadata exceeds 16 search paths");
+          paths.push_back(value);
+        }
+        else if (tag == dtFlags1)
+        {
+          if (flagsSeen) return fail("built executable has multiple ELF FLAGS_1 entries");
+          flagsSeen = true;
+          if ((value & df1Pie) != 0) result.sharedLibrary = false; // DF_1_PIE.
+        }
+      }
+      if (!terminated) return fail("built executable has unterminated ELF dynamic entries");
+      if (!stringAddress && !stringSize && dependencies.empty() && paths.empty() && !soname) return result;
+      if (!stringAddress || !stringSize || stringSize > 16 * 1024 * 1024)
+        return fail("built executable has no usable ELF dynamic string table");
+      std::optional<std::uint64_t> table;
+      for (const auto &load : loads)
+        if (stringAddress >= load.address)
+        {
+          const auto delta = stringAddress - load.address;
+          if (delta <= load.fileSize && stringSize <= load.fileSize - delta)
+          {
+            if (table) return fail("built executable has an ambiguous ELF dynamic string table");
+            table = load.offset + delta;
+          }
+        }
+      if (!table) return fail("built executable has an unmapped ELF dynamic string table");
+      for (const auto offset : dependencies)
+      {
+        std::string value;
+        if (!reader.string(*table, stringSize, offset, value)) return fail("built executable has an invalid ELF library name");
+        result.needed.push_back(std::move(value));
+      }
+      if (soname)
+      {
+        std::string value;
+        if (!reader.string(*table, stringSize, *soname, value)) return fail("built executable has an invalid ELF SONAME");
+        result.soname = std::move(value);
+      }
+      for (const auto offset : paths)
+      {
+        std::string value;
+        if (!reader.string(*table, stringSize, offset, value)) return fail("built executable has an invalid ELF runtime search path");
+        result.searchPaths.push_back(std::move(value));
+      }
+      return result;
     }
-#endif
   }
 
-  std::optional<ElfDynamicInfo> inspect_elf_dynamic(
-      const std::filesystem::path &binary, std::string &diagnostic)
+  std::optional<ElfDynamicInfo> inspect_elf_dynamic(const std::filesystem::path &binary,
+      const native::NativeSourcePlatform &target, std::string &diagnostic)
+  { return inspect(binary, target, false, diagnostic); }
+
+  std::optional<ElfDynamicInfo> inspect_elf_dynamic(const std::filesystem::path &binary, std::string &diagnostic)
   {
-#if !defined(__linux__)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+    return inspect(binary, native::native_host_source_platform(), true, diagnostic);
+#else
     (void)binary;
     diagnostic = "automatic runtime bundling is not qualified on this platform";
     return std::nullopt;
-#else
-    std::ifstream input(binary, std::ios::binary | std::ios::ate);
-    if (!input)
-    {
-      diagnostic = "cannot inspect the built executable's runtime dependencies";
-      return std::nullopt;
-    }
-    const auto end = input.tellg();
-    if (end < 0)
-    {
-      diagnostic = "cannot measure the built executable";
-      return std::nullopt;
-    }
-    const auto fileSize = static_cast<std::uint64_t>(end);
-    Elf64_Ehdr header{};
-    if (!read_at(input, fileSize, 0, header) ||
-        std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 ||
-        header.e_ident[EI_CLASS] != ELFCLASS64 ||
-        header.e_ident[EI_DATA] != ELFDATA2LSB ||
-        header.e_ident[EI_VERSION] != EV_CURRENT || header.e_version != EV_CURRENT ||
-        (header.e_type != ET_DYN && header.e_type != ET_EXEC) ||
-#if defined(__x86_64__)
-        header.e_machine != EM_X86_64 ||
-#elif defined(__aarch64__)
-        header.e_machine != EM_AARCH64 ||
-#else
-        true ||
-#endif
-        header.e_phentsize != sizeof(Elf64_Phdr) ||
-        header.e_phnum > 1024)
-    {
-      diagnostic = "built executable is not a supported Linux host ELF file";
-      return std::nullopt;
-    }
-    std::vector<Elf64_Phdr> loads;
-    std::optional<Elf64_Phdr> dynamic;
-    bool interpreter = false;
-    for (std::uint64_t i = 0; i < header.e_phnum; ++i)
-    {
-      Elf64_Phdr segment{};
-      const auto offset = header.e_phoff + i * sizeof(Elf64_Phdr);
-      if (offset < header.e_phoff || !read_at(input, fileSize, offset, segment))
-      {
-        diagnostic = "built executable has invalid ELF program headers";
-        return std::nullopt;
-      }
-      if (segment.p_type == PT_LOAD)
-      {
-        if (segment.p_filesz > segment.p_memsz || segment.p_offset > fileSize || segment.p_filesz > fileSize - segment.p_offset ||
-            segment.p_memsz > std::numeric_limits<std::uint64_t>::max() - segment.p_vaddr)
-        { diagnostic = "built executable has an invalid ELF load segment"; return std::nullopt; }
-        loads.push_back(segment);
-      }
-      if (segment.p_type == PT_DYNAMIC)
-      {
-        if (dynamic) { diagnostic = "built executable has multiple ELF dynamic segments"; return std::nullopt; }
-        dynamic = segment;
-      }
-      if (segment.p_type == PT_INTERP) interpreter = true;
-    }
-    ElfDynamicInfo result;
-    result.sharedLibrary = header.e_type == ET_DYN && !interpreter;
-    if (!dynamic) return result;
-    if (dynamic->p_filesz > 1024 * 1024 ||
-        dynamic->p_offset > fileSize ||
-        dynamic->p_filesz > fileSize - dynamic->p_offset)
-    {
-      diagnostic = "built executable has an invalid ELF dynamic segment";
-      return std::nullopt;
-    }
-    unsigned dynamicMappings = 0;
-    for (const auto &load : loads)
-      if (dynamic->p_vaddr >= load.p_vaddr)
-      {
-        const auto delta = dynamic->p_vaddr - load.p_vaddr;
-        if (delta <= load.p_filesz && dynamic->p_filesz <= load.p_filesz - delta)
-        {
-          if (load.p_offset + delta != dynamic->p_offset)
-          { diagnostic = "built executable has an inconsistent ELF dynamic mapping"; return std::nullopt; }
-          ++dynamicMappings;
-        }
-      }
-    if (dynamicMappings != 1)
-    { diagnostic = "built executable has an ambiguous or unmapped ELF dynamic segment"; return std::nullopt; }
-    std::uint64_t stringAddress = 0;
-    std::uint64_t stringSize = 0;
-    std::vector<std::uint64_t> neededOffsets;
-    std::vector<std::uint64_t> searchOffsets;
-    std::optional<std::uint64_t> sonameOffset;
-    bool terminated = false;
-    for (std::uint64_t i = 0; i < dynamic->p_filesz / sizeof(Elf64_Dyn); ++i)
-    {
-      Elf64_Dyn entry{};
-      if (!read_at(input, fileSize,
-                   dynamic->p_offset + i * sizeof(Elf64_Dyn), entry))
-      {
-        diagnostic = "built executable has unreadable ELF dynamic entries";
-        return std::nullopt;
-      }
-      if (entry.d_tag == DT_NULL) { terminated = true; break; }
-      if (entry.d_tag == DT_STRTAB)
-      {
-        if (stringAddress || !entry.d_un.d_ptr) { diagnostic = "built executable has invalid or duplicate ELF string tables"; return std::nullopt; }
-        stringAddress = entry.d_un.d_ptr;
-      }
-      if (entry.d_tag == DT_STRSZ)
-      {
-        if (stringSize || !entry.d_un.d_val) { diagnostic = "built executable has invalid or duplicate ELF string table sizes"; return std::nullopt; }
-        stringSize = entry.d_un.d_val;
-      }
-      if (entry.d_tag == DT_NEEDED)
-      {
-        if (neededOffsets.size() >= 256)
-        { diagnostic = "ELF dependency metadata exceeds 256 library names"; return std::nullopt; }
-        neededOffsets.push_back(entry.d_un.d_val);
-      }
-      if (entry.d_tag == DT_SONAME)
-      {
-        if (sonameOffset)
-        {
-          diagnostic = "built executable has multiple ELF SONAME entries";
-          return std::nullopt;
-        }
-        sonameOffset = entry.d_un.d_val;
-      }
-      if (entry.d_tag == DT_RUNPATH || entry.d_tag == DT_RPATH)
-      {
-        if (searchOffsets.size() >= 16)
-        { diagnostic = "ELF runtime metadata exceeds 16 search paths"; return std::nullopt; }
-        searchOffsets.push_back(entry.d_un.d_val);
-      }
-    }
-    if (!terminated || stringAddress == 0 || stringSize == 0 || stringSize > 16 * 1024 * 1024)
-    {
-      diagnostic = "built executable has no usable ELF dynamic string table";
-      return std::nullopt;
-    }
-    std::optional<std::uint64_t> tableOffset;
-    for (const auto &load : loads)
-      if (stringAddress >= load.p_vaddr)
-      {
-        const auto delta = stringAddress - load.p_vaddr;
-        if (delta <= load.p_filesz && stringSize <= load.p_filesz - delta)
-        {
-          if (tableOffset)
-          { diagnostic = "built executable has an ambiguous ELF dynamic string table"; return std::nullopt; }
-          tableOffset = load.p_offset + delta;
-        }
-      }
-    if (!tableOffset)
-    {
-      diagnostic = "built executable has an unmapped ELF dynamic string table";
-      return std::nullopt;
-    }
-    for (const auto offset : neededOffsets)
-    {
-      std::string name;
-      if (!read_string(input, fileSize, *tableOffset, stringSize, offset, name))
-      {
-        diagnostic = "built executable has an invalid ELF library name";
-        return std::nullopt;
-      }
-      result.needed.push_back(std::move(name));
-    }
-    if (sonameOffset)
-    {
-      std::string name;
-      if (!read_string(input, fileSize, *tableOffset, stringSize, *sonameOffset, name))
-      {
-        diagnostic = "built executable has an invalid ELF SONAME";
-        return std::nullopt;
-      }
-      result.soname = std::move(name);
-    }
-    for (const auto offset : searchOffsets)
-    {
-      std::string path;
-      if (!read_string(input, fileSize, *tableOffset, stringSize, offset, path))
-      {
-        diagnostic = "built executable has an invalid ELF runtime search path";
-        return std::nullopt;
-      }
-      result.searchPaths.push_back(std::move(path));
-    }
-    return result;
 #endif
   }
 }

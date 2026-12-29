@@ -1,4 +1,6 @@
 #include <vix/engine/Engine.hpp>
+#include <vix/engine/ElfDynamicInfo.hpp>
+#include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeBuildControls.hpp>
 #include <vix/env/Env.hpp>
 #include <algorithm>
@@ -196,6 +198,18 @@ generated-includes=[{generator="header",visibility="private"}]
       { std::ifstream file(artifact.path, std::ios::binary); char magic[8]{}; file.read(magic, 8); require(std::string(magic, 8) == "!<arch>\n", "cross static target did not produce an archive"); }
       else require(machine(artifact.path) == 183, "cross link produced an executable or library for the host");
     }
+    const auto platform = n::native_source_platform_from_compiler_target(*request.targetTriple);
+    bool foundShared = false;
+    for (const auto &artifact : first.plan.artifacts)
+      if (artifact.kind == n::TargetKind::shared_library)
+      {
+        std::string issue;
+        const auto metadata = inspect_elf_dynamic(artifact.path, platform, issue);
+        require(metadata && metadata->sharedLibrary && metadata->soname == "libshared.so" && metadata->has_search_path("$ORIGIN"),
+            "real cross-linked ARM64 ELF runtime metadata was not inspected for its declared target");
+        foundShared = true;
+      }
+    require(foundShared, "cross ELF metadata test did not observe its shared-library artifact");
     const auto warm = engine.build(request); check(warm);
     require(warm.execution.tasksRun == 0 && warm.preparation.execution.tasksRun == 0, "warm cross graph repeated compilation, generation, archiving or linking");
     const auto time = fs::last_write_time(root.path / "data/value.txt");
