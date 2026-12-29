@@ -70,6 +70,18 @@ namespace vix::engine::native
     const auto value = vix::env::get(name);
     return value ? std::optional<std::string>{value.value()} : std::nullopt;
   }
+  std::optional<std::filesystem::path> resolve_native_environment_tool(
+      std::string_view variable, const std::filesystem::path &fallback,
+      const std::filesystem::path &projectRoot, const NativeToolchainEnvironment *environment)
+  {
+    const auto configured = native_environment_value(environment, variable);
+    const auto command = configured && !configured->empty()
+        ? std::filesystem::path{*configured} : fallback;
+    std::error_code error;
+    const auto origin = environment ? projectRoot : std::filesystem::current_path(error);
+    if (error) return std::nullopt;
+    return resolve_native_executable(command, origin, environment);
+  }
   std::optional<std::filesystem::path> resolve_native_executable(const std::filesystem::path &name,
       const std::filesystem::path &workingDirectory, const NativeToolchainEnvironment *environment)
   {

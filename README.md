@@ -1764,3 +1764,8 @@ actual permissions instead of becoming executables. Successful internal build
 publication does not certify a failed external publication. Native project
 outputs remain in their build contexts; CLI `-o` with emission is a standalone
 source operation.
+
+Inherited `CC`, `CXX`, `AR` and relative `PATH` entries are resolved from the
+calling process directory before executing project-local commands. Explicit
+closed tool environments resolve these selections from the project directory.
+An explicitly supplied compiler path continues to belong to the project.

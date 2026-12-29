@@ -20,6 +20,13 @@ namespace vix::engine::native
   };
   [[nodiscard]] std::optional<std::string> native_environment_value(
       const NativeToolchainEnvironment *environment, std::string_view name);
+  // Inherited CC/CXX/AR and relative PATH entries belong to the caller's
+  // working directory. A closed environment belongs to the supplied project
+  // directory. Resolve once, before child tools change working directory.
+  [[nodiscard]] std::optional<std::filesystem::path> resolve_native_environment_tool(
+      std::string_view variable, const std::filesystem::path &fallback,
+      const std::filesystem::path &projectRoot,
+      const NativeToolchainEnvironment *environment);
   [[nodiscard]] std::optional<std::filesystem::path> resolve_native_executable(
       const std::filesystem::path &name, const std::filesystem::path &workingDirectory,
       const NativeToolchainEnvironment *environment);

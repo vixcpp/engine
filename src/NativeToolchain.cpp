@@ -317,7 +317,10 @@ namespace vix::engine::native
       InputFingerprintSession ownedInputs;
       auto &inputs = fingerprints ? *fingerprints : ownedInputs;
       detail::CompilerProbeInputs probeInputs;
-      if (const auto resolved = vix::engine::native::resolve_native_executable(fs::path{command}, projectRoot, environment))
+      const auto resolved = selectedCompiler.empty()
+          ? resolve_native_environment_tool(language == NativeLanguage::c ? "CC" : "CXX", fs::path{command}, projectRoot, environment)
+          : resolve_native_executable(fs::path{command}, projectRoot, environment);
+      if (resolved)
         identity.compilerPath = resolved->string();
       if (identity.compilerPath.empty())
         identity.compilerPath = "unresolved-sha256:" + sha256_hex(command);

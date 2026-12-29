@@ -1,5 +1,7 @@
 #include <vix/engine/ExecutableLookup.hpp>
 #include <vix/engine/Process.hpp>
+#include <vix/engine/NativeToolchainEnvironment.hpp>
+#include "EnvGuard.hpp"
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -62,6 +64,26 @@ int main(int argc, char **argv)
   const auto alias = vix::engine::resolve_executable_on_path(lexical / "selected-alias");
   require(alias && alias->filename() == "selected-alias", "resolution erased a meaningful executable basename");
   run(*alias, "--name", 43);
+  namespace n = vix::engine::native;
+  struct WorkingDirectory
+  {
+    fs::path previous{fs::current_path()};
+    ~WorkingDirectory() { std::error_code error; fs::current_path(previous, error); }
+  } restoreDirectory;
+  fs::current_path(lexical);
+  vix::engine::tests::EnvGuard cc("CC"), path("PATH");
+  cc.set("../physical/selected");
+  const auto inherited = n::resolve_native_environment_tool("CC", "unused", physical / "child", nullptr);
+  require(inherited && fs::equivalent(*inherited, physical / "selected"),
+      "inherited relative compiler was rebased to the project directory");
+  n::NativeToolchainEnvironment closed{{{"CC", "../selected"}, {"PATH", ""}}};
+  const auto explicitTool = n::resolve_native_environment_tool("CC", "unused", physical / "child", &closed);
+  require(explicitTool && fs::equivalent(*explicitTool, physical / "selected"),
+      "closed environment relative compiler lost its project-owned directory");
+  cc.set("selected"); path.set("../physical");
+  const auto inheritedPath = n::resolve_native_environment_tool("CC", "unused", physical / "child", nullptr);
+  require(inheritedPath && fs::equivalent(*inheritedPath, physical / "selected"),
+      "inherited relative PATH entry was rebased to the project directory");
   fs::permissions(physical / "selected", fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace);
   require(!vix::engine::resolve_executable_on_path(requested), "a non-executable candidate was selected");
 }

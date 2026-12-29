@@ -203,9 +203,9 @@ namespace vix::engine::native
       if (const auto linkFlags = native_environment_value(environment, "LDFLAGS");
           linkFlags && !linkFlags.value().empty())
         material += std::string{"LDFLAGS="} + linkFlags.value() + "\n";
-      const auto archiver = native_environment_value(environment, "AR").value_or("");
-      material += "archiver_file=" + vix::engine::executable_file_identity(
-          !archiver.empty() ? archiver : "ar", workingDirectory, environment, fingerprints, toolObservations) + "\n";
+      const auto archiver = resolve_native_environment_tool("AR", "ar", workingDirectory, environment);
+      material += "archiver_file=" + (archiver ? vix::engine::executable_file_identity(
+          archiver->string(), workingDirectory, environment, fingerprints, toolObservations) : "unresolved-archiver") + "\n";
       std::string linker;
       std::vector<std::string> linkOptions;
       if (const auto flags = native_environment_value(environment, "LDFLAGS"); flags && !flags.value().empty())
@@ -1134,7 +1134,7 @@ namespace vix::engine::native
       { plan.issues.push_back("native artifact filename exceeds 255 bytes: " + name + ".output-name"); return plan; }
       artifactNames.emplace(name, names);
       if (!detail::reserve_native_artifact_names(names, plan.buildRoot, artifactDestinations))
-      { plan.issues.push_back("native targets have conflicting artifact output/alias paths"); return plan; }
+      { plan.issues.push_back("native targets have conflicting artifact output paths or aliases"); return plan; }
     }
 
 
@@ -1245,8 +1245,7 @@ namespace vix::engine::native
     const auto archiverPath = [&]() -> const std::optional<fs::path> & {
       if (!selectedArchiver)
       {
-        const auto ar = native_environment_value(environment, "AR").value_or("");
-        selectedArchiver = resolve_native_executable(!ar.empty() ? fs::path{ar} : fs::path{"ar"}, plan.projectRoot, environment);
+        selectedArchiver = resolve_native_environment_tool("AR", "ar", plan.projectRoot, environment);
         if (!selectedArchiver) plan.issues.push_back("native archiver was not found");
       }
       return selectedArchiver;
