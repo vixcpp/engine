@@ -28,8 +28,11 @@ int main(int argc, char **argv)
   }
   require(!validate_gnu_native_link_options({"-Wl,-fixup_chains"}) &&
       !validate_gnu_native_link_options({"-Xlinker", "-no_fixup_chains"}), "Darwin fixup tuning was confused with an untracked file input");
+  require(!validate_gnu_native_link_options({"-Wl,-search_dylibs_first,-search_paths_first"}) &&
+      !validate_gnu_native_link_options({"-Xlinker", "-search_dylibs_first"}), "Darwin search ordering was rejected as an opaque file input");
   for (const auto *flags : {"/external/library.a", "@response", "-Wl,--version-script=exports.map", "-Lvendor -lcomponent",
-      "-Wl,-fixup_chains,/external/library.a", "-Wl,-no_fixup_chains,@response"})
+      "-Wl,-fixup_chains,/external/library.a", "-Wl,-no_fixup_chains,@response",
+      "-Wl,-search_dylibs_first,/external/library.a", "-Wl,-search_paths_first,@response"})
   {
     process::Command command;
     command.argv = {std::filesystem::absolute(argv[0]).string(), "untracked-input"};

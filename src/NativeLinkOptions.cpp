@@ -98,7 +98,7 @@ namespace vix::engine
           "-O0", "-O1", "-O2", "-O3", "--relax", "--no-relax",
           "--start-group", "--end-group", "-(", "-)", "--whole-archive", "--no-whole-archive",
           "--push-state", "--pop-state", "-Bstatic", "-Bdynamic", "-static", "-pie", "--pie", "--no-pie",
-          "-fixup_chains", "-no_fixup_chains"})) continue;
+          "-fixup_chains", "-no_fixup_chains", "-search_paths_first", "-search_dylibs_first"})) continue;
       if (one_of(value, {"-u", "--undefined", "-e", "--entry", "-z", "--defsym"}))
       {
         if (index + 1 == linker.size() || linker[index + 1].first.empty()) return issue(original);

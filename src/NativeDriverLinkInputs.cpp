@@ -131,7 +131,14 @@ namespace vix::engine::native::detail
     };
     std::vector<fs::path> roots, frameworkRoots;
     fs::path sysroot;
+    bool appleDylibsFirst = false;
     const auto &arguments = *selected;
+    if (platform.operatingSystem == NativeOperatingSystem::macos)
+    {
+      for (const auto &argument : arguments)
+        if (argument == "-search_dylibs_first") appleDylibsFirst = true;
+        else if (argument == "-search_paths_first") appleDylibsFirst = false;
+    }
     for (std::size_t index = 1; index < arguments.size(); ++index)
       if ((arguments[index] == "--sysroot" || arguments[index] == "-syslibroot") && index + 1 < arguments.size()) sysroot = absolute(arguments[++index]);
       else if (arguments[index].starts_with("--sysroot=")) sysroot = absolute(fs::path{arguments[index].substr(10)});
@@ -205,6 +212,7 @@ namespace vix::engine::native::detail
       if (name.empty() || name.find_first_of("/\\\0", 0, 3) != name.npos) return false;
       std::vector<std::string> candidates;
       if (name.front() == ':') candidates.emplace_back(name.substr(1));
+      else if (platform.operatingSystem == NativeOperatingSystem::macos && name.ends_with(".o")) candidates.emplace_back(name);
       else
       {
         if (!staticOnly && platform.operatingSystem != NativeOperatingSystem::wasi)
@@ -213,14 +221,20 @@ namespace vix::engine::native::detail
           {
             candidates.push_back("lib" + std::string{name} + ".dylib");
             candidates.push_back("lib" + std::string{name} + ".tbd");
+            candidates.push_back("lib" + std::string{name} + ".so");
           }
           else candidates.push_back("lib" + std::string{name} + ".so");
         }
         candidates.push_back("lib" + std::string{name} + ".a");
       }
+      // Darwin's search mode is global and its last occurrence wins. In
+      // dylibs-first mode, all dynamic candidates precede every archive path.
+      const auto passes = appleDylibsFirst && !staticOnly && name.front() != ':' && !name.ends_with(".o") ? 2u : 1u;
+      for (unsigned pass = 0; pass < passes; ++pass)
       for (const auto &root : roots) for (const auto &candidate : candidates)
       {
         const auto path = root / candidate;
+        if (passes == 2 && ((pass == 0) == (path.extension() == ".a"))) continue;
         if (platform.operatingSystem == NativeOperatingSystem::macos && path.extension() == ".dylib")
         {
           const auto selectedFile = appleCandidate(path);

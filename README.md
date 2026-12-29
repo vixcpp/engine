@@ -324,6 +324,9 @@ unobserved host SDK. Competing image/stub providers are rejected rather than
 guessing version-dependent linker preferences. Named framework system
 requirements use this same observation path; raw `-framework` arguments remain
 restricted instead of introducing opaque file inputs.
+Darwin `-search_paths_first` and `-search_dylibs_first` linker arguments retain
+their global, last-occurrence-wins order. The observed library closure follows
+that choice across all search directories before certifying artifact reuse.
 
 Text-stub metadata is limited to 4 MiB, 128 documents, 64 target names per
 document and 256 reexport groups/libraries. Unsupported versions, YAML aliases,

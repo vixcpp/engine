@@ -1,5 +1,6 @@
 #include "EnvGuard.hpp"
 #include "../src/NativeArtifactNaming.hpp"
+#include "../src/NativeDriverLinkInputs.hpp"
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/NativeToolchain.hpp>
@@ -54,6 +55,54 @@ namespace
   {
     for (const auto &file : result.plan.artifacts) if (file.target == name) return file.path;
     throw std::runtime_error("native Apple artifact is missing");
+  }
+  void driver_library_search(const fs::path &linker)
+  {
+    Root root;
+    const auto archives = root.path / "archives", stubs = root.path / "stubs";
+    fs::create_directory(archives); fs::create_directory(stubs);
+    const auto source = root.path / "main.cpp", implementation = root.path / "implementation.cpp";
+    const auto object = root.path / "main.o", libraryObject = root.path / "implementation.o", output = root.path / "output";
+    write(source, "extern \"C\" int selection();int main(){return selection();}\n");
+    write(implementation, "extern \"C\" int selection(){return 41;}\n");
+    write(stubs / "libselection.tbd", "--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\n"
+        "install-name: '/usr/lib/libselection.dylib'\nexports:\n  - targets: [ x86_64-macos ]\n    symbols: [ _selection ]\n...\n");
+    const auto execute = [&](std::vector<std::string> arguments) {
+      process::Command command; command.argv = std::move(arguments); command.workingDirectory = root.path; command.mergeStdErr = false;
+      process::ObservationOptions options; options.standardInput = std::string_view{}; options.timeout = std::chrono::seconds{20};
+      options.retainedBytes = 1024 * 1024; options.ownProcessGroup = true; options.retireDescendantsOnExit = true;
+      const auto result = process::observe(command, options);
+      if (result.exitCode != 0) std::cerr << result.stdoutEvidence << result.stderrEvidence;
+      require(result.started && result.exitCode == 0 && result.captureComplete && result.evidenceComplete && result.inputComplete &&
+          !result.interrupted && !result.timedOut && result.errorMessage.empty(), "real Darwin library-search fixture failed");
+    };
+    for (const auto &[input, destination] : {std::pair{source, object}, std::pair{implementation, libraryObject}})
+      execute({VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-c", input.string(), "-o", destination.string()});
+    execute({VIX_ENGINE_TEST_APPLE_ARCHIVER, "rcs", (archives / "libselection.a").string(), libraryObject.string()});
+    for (const auto &[mode, dynamic] : {std::pair{"", false}, std::pair{"-search_dylibs_first", true},
+        std::pair{"-search_dylibs_first,-search_paths_first", false}, std::pair{"-search_paths_first,-search_dylibs_first", true}})
+    {
+      std::vector<std::string> command{VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
+          "-nostdlib", "-fuse-ld=" + linker.string(), "-Wl,-fixup_chains", object.string(), "-L" + archives.string(),
+          "-L" + stubs.string(), "-lselection", "-o", output.string()};
+      if (*mode) command.push_back("-Wl," + std::string{mode});
+      InputFingerprintSession inputs;
+      const auto observed = n::detail::observe_native_driver_link_inputs(command, {object}, root.path,
+          {n::NativeOperatingSystem::macos, n::NativeArchitecture::x86_64}, inputs, nullptr, nullptr);
+      if (!observed.valid()) std::cerr << observed.issue << '\n';
+      require(observed.valid(), "Darwin library-search inputs could not be observed");
+      execute(command);
+      const auto machine = n::inspect_native_artifact(output); require(machine.valid(), "real Darwin search result is not valid Mach-O");
+      const bool actualDynamic = std::any_of(machine.machines.begin(), machine.machines.end(), [](const auto &entry) {
+        return std::any_of(entry.appleLibraries.begin(), entry.appleLibraries.end(), [](const auto &reference) {
+          return reference.kind == n::NativeAppleLibraryKind::load && reference.name == "/usr/lib/libselection.dylib";
+        });
+      });
+      const auto expectedInput = dynamic ? stubs / "libselection.tbd" : archives / "libselection.a";
+      const bool inputMatches = std::any_of(observed.files.begin(), observed.files.end(), [&](const auto &input) { return input.path == expectedInput; });
+      if (actualDynamic != dynamic || !inputMatches) std::cerr << "Darwin search mode " << mode << ": actual dynamic=" << actualDynamic << ", expected input=" << expectedInput << '\n';
+      require(actualDynamic == dynamic && inputMatches, "driver runtime identity disagrees with the actual Darwin library-search result");
+    }
   }
   void sdk_fixture(NativeBuildRequest request, const fs::path &linker)
   {
@@ -186,6 +235,7 @@ int main(int argc, char **argv)
     // LLVM's installed multi-driver dispatches by argv[0]. Preserve its owned
     // Darwin role alias, even when the executable image itself is named lld.
     fs::create_symlink(VIX_ENGINE_TEST_APPLE_LINKER, linker);
+    driver_library_search(linker);
     ld.set("-nostdlib -Wl,-fixup_chains -fuse-ld=" + std::string{"\""} + linker.string() + "\"");
     write(root.path / "vix.toml", R"(format=2
 [project]
