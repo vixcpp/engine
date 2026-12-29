@@ -186,6 +186,10 @@ namespace vix::engine::native::detail
     AppleTextStub result;
     const auto fail = [&](std::string issue) { result.issue = std::move(issue); return result; };
     if (bytes.empty() || bytes.size() > 4 * 1024 * 1024) return fail("SDK text stub exceeds its size limit or is empty");
+    auto leading = bytes;
+    if (leading.starts_with("\xef\xbb\xbf")) leading.remove_prefix(3);
+    const auto first = leading.find_first_not_of(" \t\r\n");
+    if (first != leading.npos && (leading[first] == '{' || leading[first] == '[')) return parse_apple_json_text_stub(bytes);
     for (const auto c : bytes)
       if ((static_cast<unsigned char>(c) < 32 && c != '\r' && c != '\n') || c == '\x7f')
         return fail("SDK text stub contains unsupported control bytes");

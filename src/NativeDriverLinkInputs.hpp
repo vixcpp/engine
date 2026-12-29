@@ -27,7 +27,7 @@ namespace vix::engine::native::detail
   // compilation is performed by this metadata query. Supported linker scripts
   // are limited to INPUT/GROUP/AS_NEEDED file lists and OUTPUT_FORMAT; other
   // directives fail explicitly. Script-relative paths and sysroot prefixes are
-  // observed in their defined lookup order. Apple TBD v4 metadata retains
+  // observed in their defined lookup order. Apple TBD v4/v5 metadata retains
   // selected-target embedded/external reexports; unknown text-stub formats and
   // competing image/stub providers fail explicitly. This is not a full runtime
   // deployment validator or a claim of an authentic/complete Apple SDK.

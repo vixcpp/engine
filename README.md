@@ -326,7 +326,7 @@ target headers and verified runtime inputs. Cross shared imports still need
 their separate runtime admission contract. A compatible GNU-style macOS host compiler may also
 build host generator tools; target architecture/data-model checks still apply.
 
-The driver-selected macOS SDK link closure accepts bounded TBD v4 metadata.
+The driver-selected macOS SDK link closure accepts bounded TBD v4 YAML and v5 JSON metadata.
 Selected-target reexports, including embedded stub documents and SDK-relative
 external libraries, join the existing content and path observations. Framework
 lookups reported by the driver use its explicit search paths and the observed
@@ -351,6 +351,11 @@ Text-stub metadata is limited to 4 MiB, 128 documents, 64 target names per
 document and 256 reexport groups/libraries. Unsupported versions, YAML aliases,
 arbitrary tags, folded strings, flow maps and unknown schema extensions fail
 explicitly. Symbols remain data; the selected linker validates their semantics.
+JSON v5 shares this dependency model, defaults omitted group targets to the
+declared target list and rejects duplicate mapping keys, control characters,
+noninteger numeric fields and nesting beyond 16 containers. Conflicting
+target-specific install names fail explicitly because selected linker versions
+do not provide one common interpretation. No general YAML engine is embedded.
 Mach-O inspection also retains bounded loader identities, library references
 and runtime paths without opening the named files. SDK dependencies require
 explicit absolute install names resolved within the observed sysroot; implicit

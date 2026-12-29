@@ -6,6 +6,7 @@
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/env/Get.hpp>
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -127,7 +128,7 @@ namespace
       });
     }), "the real LLVM linker disagreed with the observed .so-before-later-dylib lookup");
   }
-  void sdk_fixture(NativeBuildRequest request, const fs::path &linker)
+  void sdk_fixture(NativeBuildRequest request, const fs::path &linker, bool json = false)
   {
     Root root, sdk;
     fs::create_directories(sdk.path / "usr/lib");
@@ -138,20 +139,38 @@ namespace
     // These are owned test declarations, not a redistributed Apple SDK or a
     // claim that the declared functions have an installed runtime implementation.
     const std::string prefix{"--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos, arm64-macos ]\n"};
-    const std::string top = prefix + "install-name: '/usr/lib/libSystem.dylib'\nreexported-libraries:\n"
+    const auto jsonLibrary = [](std::string_view name, std::string_view symbol) {
+      using Json = nlohmann::json;
+      Json library{{"target_info", Json::array({{{"target", "x86_64-macos"}}, {{"target", "arm64-macos"}}})},
+          {"install_names", Json::array({{{"name", name}}})}};
+      if (!symbol.empty()) library["exported_symbols"] = Json::array({{{"text", {{"global", Json::array({symbol})}}}}});
+      return library;
+    };
+    const auto jsonFile = [&](std::string_view name, std::string_view symbol) {
+      return nlohmann::json{{"tapi_tbd_version", 5}, {"main_library", jsonLibrary(name, symbol)}}.dump();
+    };
+    std::string top = prefix + "install-name: '/usr/lib/libSystem.dylib'\nreexported-libraries:\n"
         "  - targets: [ x86_64-macos, arm64-macos ]\n    libraries: [ '/usr/lib/libfixture.dylib', '/usr/lib/libembedded.dylib' ]\n" +
         prefix + "install-name: '/usr/lib/libembedded.dylib'\nexports:\n  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _embedded ]\n...\n";
-    const std::string child = prefix + "install-name: '/usr/lib/libfixture.dylib'\nexports:\n"
+    std::string child = prefix + "install-name: '/usr/lib/libfixture.dylib'\nexports:\n"
         "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _fixture ]\n...\n";
+    if (json)
+    {
+      auto systemLibrary = jsonLibrary("/usr/lib/libSystem.dylib", {});
+      systemLibrary["reexported_libraries"] = nlohmann::json::array({{{"names", nlohmann::json::array({"/usr/lib/libfixture.dylib", "/usr/lib/libembedded.dylib"})}}});
+      top = nlohmann::json{{"tapi_tbd_version", 5}, {"main_library", systemLibrary},
+          {"libraries", nlohmann::json::array({jsonLibrary("/usr/lib/libembedded.dylib", "_embedded")})}}.dump();
+      child = jsonFile("/usr/lib/libfixture.dylib", "_fixture");
+    }
     const auto systemFile = sdk.path / "usr/lib/libSystem.tbd", childFile = sdk.path / "usr/lib/libfixture.tbd";
     write(systemFile, top); write(childFile, child);
     const auto embeddedFile = sdk.path / "usr/lib/libembedded.tbd";
-    const auto externalEmbedded = prefix + "install-name: '/usr/lib/libembedded.dylib'\nexports:\n"
+    const auto externalEmbedded = json ? jsonFile("/usr/lib/libembedded.dylib", "_embedded") : prefix + "install-name: '/usr/lib/libembedded.dylib'\nexports:\n"
         "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _embedded ]\n...\n";
     write(embeddedFile, externalEmbedded);
     const auto frameworkFile = sdk.path / "System/Library/Frameworks/Fixture.framework/Fixture.tbd";
     fs::create_directories(frameworkFile.parent_path());
-    const auto framework = prefix + "install-name: '/System/Library/Frameworks/Fixture.framework/Fixture'\nexports:\n"
+    const auto framework = json ? jsonFile("/System/Library/Frameworks/Fixture.framework/Fixture", "_framework_fixture") : prefix + "install-name: '/System/Library/Frameworks/Fixture.framework/Fixture'\nexports:\n"
         "  - targets: [ x86_64-macos, arm64-macos ]\n    symbols: [ _framework_fixture ]\n...\n";
     write(frameworkFile, framework);
     const auto alternateFile = sdk.path / "System/Library/Frameworks/Alternate.framework/Alternate.tbd";
@@ -261,9 +280,9 @@ int main(int argc, char **argv)
     std::string testCase;
     if (argc == 1)
       if (const auto selected = vix::env::get("VIX_ENGINE_TEST_APPLE_CASE")) testCase = selected.value();
-    if (!testCase.empty() && testCase != "all" && testCase != "sdk" && testCase != "driver-search")
+    if (!testCase.empty() && testCase != "all" && testCase != "sdk" && testCase != "sdk-json" && testCase != "driver-search")
       throw std::runtime_error("unsupported native Apple regression case");
-    const bool sdkOnly = testCase == "sdk", searchOnly = testCase == "driver-search";
+    const bool sdkOnly = testCase == "sdk" || testCase == "sdk-json", searchOnly = testCase == "driver-search";
     if (argc > 1)
     {
       process::Command command; command.mergeStdErr = false;
@@ -360,7 +379,7 @@ default-build=false
       auto triple = target.stdoutEvidence; while (!triple.empty() && (triple.back() == '\n' || triple.back() == '\r')) triple.pop_back();
       NativeBuildRequest request; request.projectRoot = root.path; request.compiler = compiler.string(); request.cCompiler = cCompiler.string();
       request.targetTriple = triple; request.target = "app"; request.profile = "release"; request.jobs = 2;
-      if (sdkOnly) { sdk_fixture(request, linker); continue; }
+      if (sdkOnly) { sdk_fixture(request, linker, testCase == "sdk-json"); continue; }
       const auto first = Engine{}.build(request); check(first); const auto output = artifact(first, "app");
       const auto expected = n::native_source_platform_from_compiler_target(triple);
       for (const auto &file : first.plan.artifacts)
@@ -448,6 +467,7 @@ default-build=false
       const auto releaseAgain = Engine{}.build(request); check(releaseAgain);
       require(releaseAgain.execution.tasksRun == 0, "return to compatible Apple Release repeated work");
       sdk_fixture(request, linker);
+      sdk_fixture(request, linker, true);
     }
     std::cout << (sdkOnly ? "Synthetic x86-64/ARM64 SDK cases passed" :
         "Real x86-64/ARM64 Mach-O graphs, C/C++ archives, A-B-A, failed-link recovery and emission passed")
