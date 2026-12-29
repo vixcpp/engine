@@ -256,6 +256,17 @@ a machine ABI by themselves; the selected linker and published ELF machine facts
 remain required. Other cross-target shared imports, sanitizers and non-Android
 cross IPO still require their separate backend capability contracts.
 
+Android ASan, UBSan and combined SAN use this same native compilation/link
+policy with an observed Clang/NDK API and sysroot. TSan requires AArch64 or
+x86-64 and API 24 or newer; earlier libc API levels and 32-bit TSan are rejected
+explicitly. The actual link command must name compatible, content-observed
+sanitizer runtime inputs before a final artifact can be certified. Missing or
+incompatible runtimes fail without replacing the previous artifact. This does
+not deploy sanitizer libraries, configure device launch environments or establish
+target execution support. The targeted NDK tests inspect real ELF dependencies,
+warm reuse, restored-time input changes and mutations of operation-owned runtime
+copies; the installed NDK remains unchanged.
+
 WASI core modules use the same native graph, archive tasks, scheduler and
 transactional artifact publisher. Executable targets produce `.wasm` files;
 static dependencies remain self-contained archives. Driver-selected CRT and
@@ -290,8 +301,8 @@ fields unknown; it never substitutes a host SDK. macOS, Android and WASI static
 targets can also publish archives, including `-e all`, through the common archive
 and transactional publication pipeline. Windows final artifacts remain
 unsupported. Android link maps use its actual
-linker operation; cross-target sanitizers and IPO still require a qualified
-backend capability. Explicit
+linker operation; other cross-target sanitizers and IPO still require their
+separate backend capability contracts. Explicit
 PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly;
 WASI exception requests require an exception runtime this backend does not provide.
 This capability uses the existing native task, dependency and artifact pipeline;

@@ -151,8 +151,12 @@ int main()
           "a foreign compiler-check backend was inferred from ordinary emission support");
       for (const auto mode : {vix::engine::SanitizerMode::Address, vix::engine::SanitizerMode::Undefined,
           vix::engine::SanitizerMode::Thread, vix::engine::SanitizerMode::AddressUndefined})
-        require(n::gnu_native_target_capability_issue(platform, controls, mode).find("intermediate-only") != std::string::npos,
-            "foreign instrumentation was inferred without an available target runtime");
+        if (platform.operatingSystem == O::android)
+          require(n::gnu_native_target_capability_issue(platform, controls, mode).empty(),
+              "Android instrumentation admission did not defer runtime observation to the selected NDK");
+        else
+          require(n::gnu_native_target_capability_issue(platform, controls, mode).find("intermediate-only") != std::string::npos,
+              "foreign instrumentation was inferred without an available target runtime");
     }
     for (const auto *emission : {"artifact", "all", "disassembly", "link-map", "object,artifact"})
     {
@@ -165,6 +169,19 @@ int main()
         "implicit final emission must be checked against resolved target operation kinds");
   }
   controls.emit = n::parse_native_artifact_selection("object").kinds;
+  for (const auto arch : {A::arm32, A::x86_32})
+    require(n::gnu_native_target_capability_issue({O::android, arch}, controls, vix::engine::SanitizerMode::Thread).find("ThreadSanitizer") != std::string::npos,
+        "32-bit Android ThreadSanitizer was admitted");
+  n::NativeToolchainIdentity android;
+  android.compilerFamily = "clang"; android.compilerTarget = "aarch64-linux-android24";
+  require(n::native_toolchain_instrumentation_issue(android, vix::engine::SanitizerMode::Address).find("sysroot") != std::string::npos,
+      "Android instrumentation inferred a runtime from compiler naming alone");
+  android.observedSysroot = "/declared-observation"; android.resolvedSysroot = "/resolved-observation";
+  require(n::native_toolchain_instrumentation_issue(android, vix::engine::SanitizerMode::Thread).empty(),
+      "compatible observed Android sanitizer facts were rejected by pure admission");
+  android.compilerTarget = "aarch64-linux-android21";
+  require(n::native_toolchain_instrumentation_issue(android, vix::engine::SanitizerMode::Thread).find("API 24") != std::string::npos,
+      "Android TSan was admitted with missing target libc API symbols");
   controls.linkerArguments = {"-lm"};
   require(n::gnu_native_target_capability_issue(linux64, controls, vix::engine::SanitizerMode::None).find("linker arguments") != std::string::npos,
       "target admission ignored an incompatible stage request");

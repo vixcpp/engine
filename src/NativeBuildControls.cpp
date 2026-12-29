@@ -118,6 +118,13 @@ namespace vix::engine::native
     if (!platform.operatingSystem || !platform.architecture || to_string(*platform.operatingSystem) == "unknown" ||
         to_string(*platform.architecture) == "unknown")
       return "native target must identify a known operating system and architecture";
+    if (platform.operatingSystem == NativeOperatingSystem::android && mode != SanitizerMode::None)
+    {
+      if (mode == SanitizerMode::Thread && platform.architecture != NativeArchitecture::aarch64 &&
+          platform.architecture != NativeArchitecture::x86_64)
+        return "Android ThreadSanitizer requires an AArch64 or x86-64 target runtime";
+      if (!compilerCheck) return {};
+    }
     if (platform.operatingSystem != NativeOperatingSystem::linux_ &&
         (mode != SanitizerMode::None || compilerCheck))
       return "non-Linux native targets require intermediate-only or static-archive emission without sanitizers or compiler checks";

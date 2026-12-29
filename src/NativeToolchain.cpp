@@ -238,6 +238,19 @@ namespace vix::engine::native
       return true;
     }
 
+    std::string native_toolchain_instrumentation_issue(const NativeToolchainIdentity &identity, SanitizerMode mode)
+    {
+      if (mode == SanitizerMode::None ||
+          native_source_platform_from_compiler_target(identity.compilerTarget).operatingSystem != NativeOperatingSystem::android) return {};
+      const auto sdk = detail::android_sdk_layout(identity.compilerTarget);
+      if (identity.compilerFamily != "clang" || !sdk || !identity.observedSysroot || identity.observedSysroot->empty() ||
+          !identity.resolvedSysroot || identity.resolvedSysroot->empty())
+        return "Android sanitizer instrumentation requires observed Clang and NDK API/sysroot facts";
+      if (mode == SanitizerMode::Thread && sdk->api < 24)
+        return "Android ThreadSanitizer requires API 24 or newer; the target runtime uses libc symbols unavailable at earlier API levels";
+      return {};
+    }
+
     bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
     { return platform.operatingSystem == NativeOperatingSystem::linux_ && native_gnu_toolchain_matches(identity, platform); }
 

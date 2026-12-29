@@ -520,6 +520,8 @@ namespace vix::engine
       if (request.targetTriple ? (!native::native_compiler_targets_equivalent(*request.targetTriple, tools.compilerTarget) || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :
           !native::native_host_toolchain_compatible(tools))
       { fail(result, "native compiler target and observed data layout must match the declared targetTriple; without it GCC or Clang must target the supported host", ExecutionStatus::Unsupported, 2); return result; }
+      if (const auto issue = native::native_toolchain_instrumentation_issue(tools, request.diagnosticMode); !issue.empty())
+      { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
         if (const auto issue = native::gnu_native_build_controls_issue(request.controls, request.diagnosticMode); !issue.empty())
         { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
@@ -528,6 +530,9 @@ namespace vix::engine
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
             native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cancelled()) return result;
+      if (cTools)
+        if (const auto issue = native::native_toolchain_instrumentation_issue(*cTools, request.diagnosticMode); !issue.empty())
+        { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (cTools)
         if (const auto finding = native::native_toolchain_observation_diagnostic(*cTools, native::NativeLanguage::c))
         {

@@ -1001,6 +1001,9 @@ namespace vix::engine::native
     const bool cross = targetToolchain ? !native_host_toolchain_compatible(*targetToolchain) : false;
     if (const auto issue = gnu_native_target_capability_issue(selectedPlatform, controls, diagnostics, compileTest != nullptr); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
+    if (targetToolchain)
+      if (const auto issue = native_toolchain_instrumentation_issue(*targetToolchain, diagnostics); !issue.empty())
+      { plan.issues.push_back(issue); return plan; }
     if (role == NativeBuildRole::host && cross)
     { plan.issues.push_back("native host tools must match the supported host platform"); return plan; }
     const bool foreignIntermediate = selectedPlatform.operatingSystem != NativeOperatingSystem::linux_;
@@ -1245,6 +1248,8 @@ namespace vix::engine::native
       cToolchain = &cTools;
       if (const auto finding = native_toolchain_observation_diagnostic(cTools, NativeLanguage::c))
       { plan.issues.push_back(finding->title); return plan; }
+      if (const auto issue = native_toolchain_instrumentation_issue(cTools, diagnostics); !issue.empty())
+      { plan.issues.push_back(issue); return plan; }
       if ((!cross && !native_host_toolchain_compatible(cTools)) ||
           (targetToolchain && (!cTools.dataLayout.valid() || !targetToolchain->dataLayout.valid() || cTools.dataLayout != targetToolchain->dataLayout)))
       { plan.issues.push_back("native C and C++ compiler data layouts must match the selected build context"); return plan; }

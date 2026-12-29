@@ -15,6 +15,11 @@ namespace vix::engine::native
       const NativeToolchainIdentity &identity, NativeLanguage language);
   // Compiler-only probing establishes no standard-library or SDK ABI facts.
   enum class NativeToolchainProbeMode { standard_library, compiler_only };
+  // Admission using already observed compiler/SDK facts only. Successful
+  // admission does not certify runtime deployment or execution; final links
+  // must still observe and validate their actual runtime inputs.
+  [[nodiscard]] std::string native_toolchain_instrumentation_issue(
+      const NativeToolchainIdentity &identity, SanitizerMode mode);
   // Compare reported GNU-compatible driver facts and the observed conventional
   // target data model, not runtime/SDK availability or complete ABI compatibility.
   [[nodiscard]] bool native_gnu_toolchain_matches(const NativeToolchainIdentity &identity,
