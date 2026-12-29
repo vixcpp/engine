@@ -1489,7 +1489,7 @@ namespace vix::engine::native
     for (const auto &source : generatedSourcePaths) namespacePolicy->generatedDirectories.insert(source.parent_path());
     plan.includeNamespacePolicy = namespacePolicy;
     detail::IncludeNamespaceSession includeNamespaces(*namespacePolicy, inputFingerprints);
-    const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints, selectedPlatform) : detail::ImportedRuntimeLibraries{};
+    const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints, selectedPlatform, targetToolchain, *compilerObservations) : detail::ImportedRuntimeLibraries{};
     if (!plan.issues.empty()) return plan;
     const auto compilationPolicy =
         vix::engine::resolve_gnu_compilation_policy(profile, diagnostics);

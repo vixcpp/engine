@@ -2,6 +2,7 @@
 #include "FileReplacement.hpp"
 #include "CompilerProbeInputs.hpp"
 #include "CompilerDriverCommand.hpp"
+#include "AndroidSdkLayout.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -482,6 +483,9 @@ namespace vix::engine::native
               std::optional<fs::path> observedRoot, resolvedRoot;
               bool validRoots = readRoot("observed_sysroot", observedRoot) && readRoot("resolved_sysroot", resolvedRoot) &&
                   observedRoot.has_value() == resolvedRoot.has_value();
+              if (mode == NativeToolchainProbeMode::standard_library &&
+                  native_source_platform_from_compiler_target(cached.value("compiler_target", std::string{})).operatingSystem == NativeOperatingSystem::android && !observedRoot)
+                validRoots = false;
               if (validRoots && observedRoot)
               {
                 std::error_code bindingError;
@@ -545,7 +549,31 @@ namespace vix::engine::native
           return value.started && value.exitCode == 0 && value.evidenceComplete && value.captureComplete &&
               value.inputComplete && !value.interrupted && !value.timedOut;
         };
-        const auto reportedRoot = complete(observed) ? vix::engine::detail::compiler_driver_sysroot(observed.stderrEvidence) : std::nullopt;
+        const auto reportedTarget = first_token_after(observed.stdoutEvidence + observed.stderrEvidence, "Target: ");
+        const auto preprocessorRoot = complete(observed) ? vix::engine::detail::compiler_driver_sysroot(observed.stderrEvidence) : std::nullopt;
+        const bool queryLinkRoot = !preprocessorRoot && identity.sysroot.empty() &&
+            native_source_platform_from_compiler_target(reportedTarget).operatingSystem == NativeOperatingSystem::android;
+        // Android Clang may express its implicit SDK only in the printed link
+        // command, while its preprocessor uses SDK include directories directly.
+        // Observe that command as data with exclusively owned dummy paths.
+        const auto linkRoot = [&]() -> std::optional<fs::path> {
+          const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+          if (remaining <= std::chrono::milliseconds::zero()) return std::nullopt;
+          const auto dummy = temporary.path / "sdk-probe.o", output = temporary.path / "sdk-probe-output";
+          { std::ofstream input(dummy, std::ios::binary); if (!input) return std::nullopt; }
+          process::Command query; query.argv = {identity.compilerPath, "-###", dummy.string(), "-o", output.string()};
+          query.workingDirectory = workingRoot; query.mergeStdErr = false; query.environment = probe.environment; query.inheritEnvironment = probe.inheritEnvironment;
+          auto queryOptions = options; queryOptions.timeout = remaining;
+          const auto result = process::observe(query, queryOptions);
+          const auto selected = complete(result) ? vix::engine::detail::compiler_driver_output_command(result.stdoutEvidence + result.stderrEvidence, output) : std::nullopt;
+          if (!selected) return std::nullopt;
+          if (const auto root = vix::engine::detail::compiler_command_sysroot(*selected)) return root;
+          const auto layout = detail::android_sdk_layout(reportedTarget);
+          return layout ? detail::android_sdk_root_from_link_command(*selected, *layout) : std::nullopt;
+        };
+        const auto reportedRoot = queryLinkRoot ? linkRoot() : preprocessorRoot;
+        if (queryLinkRoot && !reportedRoot && mode == NativeToolchainProbeMode::standard_library)
+        { identity.compilerFamily = "unknown"; return identity; }
         if (reportedRoot)
         {
           const auto logical = normalize_dependency_path(reportedRoot->is_absolute() ? *reportedRoot : workingRoot / *reportedRoot);
@@ -557,7 +585,6 @@ namespace vix::engine::native
           identity.observedSysroot = logical; identity.resolvedSysroot = actual;
         }
         else if (!identity.sysroot.empty()) { identity.compilerFamily = "unknown"; return identity; }
-        const auto reportedTarget = first_token_after(observed.stdoutEvidence + observed.stderrEvidence, "Target: ");
         const bool sdkSettings = native_source_platform_from_compiler_target(reportedTarget).operatingSystem == NativeOperatingSystem::macos;
         const auto sdkRoot = identity.observedSysroot.value_or(fs::path{});
         if (complete(observed) && (mode == NativeToolchainProbeMode::standard_library || identity.observedSysroot))
@@ -576,7 +603,8 @@ namespace vix::engine::native
           const auto verified = process::observe(probe, options);
           detail::CompilerProbeInputs afterInputs;
           InputFingerprintSession after;
-          if (!complete(verified) || vix::engine::detail::compiler_driver_sysroot(verified.stderrEvidence) != reportedRoot ||
+          const auto verifiedRoot = queryLinkRoot ? linkRoot() : vix::engine::detail::compiler_driver_sysroot(verified.stderrEvidence);
+          if (!complete(verified) || verifiedRoot != reportedRoot ||
               first_token_after(verified.stdoutEvidence + verified.stderrEvidence, "Target: ") != reportedTarget || !probeInputs.matches(after) ||
               (mode == NativeToolchainProbeMode::standard_library && !afterInputs.capture(dependencyReport, verified.stderrEvidence, workingRoot, after)) ||
               !afterInputs.capture_sysroot(sdkRoot, after, sdkSettings) ||

@@ -1,4 +1,5 @@
 #include "EnvGuard.hpp"
+#include "../src/NativeImportedRuntime.hpp"
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
@@ -123,6 +124,80 @@ uses={private=["vendor"]}
     const auto rejected = Engine{}.build(request);
     require(!rejected.success() && rejected.execution.tasksRun == 0 && rejected.diagnostic.find("runtime") != std::string::npos && sha256_file(app->path) == appHash,
         "an x86-64 shared provider was admitted to the Android ARM64 context");
+    // A real third-party DSO depends on an Android OS library outside the
+    // former hard-coded list. It is not a package or deployable runtime.
+    Root osConsumer, mockSdk;
+    write(osConsumer.path / "vendor.c", "extern const char* eglQueryString(void*,int);int sdk_vendor(void){return eglQueryString((void*)0,0)!=0;}\n");
+    process::Command makeVendor; makeVendor.argv = {request.cCompiler, "-shared", "-fPIC", "-Wl,-soname,libsdkvendor.so",
+        (osConsumer.path / "vendor.c").string(), "-lEGL", "-o", (osConsumer.path / "platform.payload").string()};
+    require(process::execute(makeVendor).success(), "cannot produce an actual Android EGL-dependent import");
+    const std::string osContract = R"(format=2
+[project]
+name="os-consumer"
+[[targets]]
+name="vendor"
+kind="shared"
+artifact="platform.payload"
+runtime={name="libsdkvendor.so",system=["libc.so","libm.so","libdl.so","libEGL.so"]}
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.c"]
+uses={private=["vendor"]}
+)";
+    write(osConsumer.path / "vix.toml", osContract);
+    write(osConsumer.path / "main.c", "int sdk_vendor(void);int main(void){return sdk_vendor();}\n");
+    request.projectRoot = osConsumer.path;
+    const auto osBuild = Engine{}.build(request); check(osBuild);
+    require(osBuild.context.toolchain.observedSysroot && osBuild.context.toolchain.resolvedSysroot,
+        "implicit NDK SDK was not observed from the actual driver");
+    const auto egl = std::find_if(osBuild.plan.configurationInputs.begin(), osBuild.plan.configurationInputs.end(), [](const auto &input) { return input.path.filename() == "libEGL.so"; });
+    require(egl != osBuild.plan.configurationInputs.end() && egl->path.parent_path().filename() == "21" &&
+        osBuild.plan.runtimeRequirements.size() == 1 && osBuild.plan.runtimeRequirements.front().names == std::vector<std::string>{"libsdkvendor.so"},
+        "Android OS library was not bound to API 21 or was copied as a third-party runtime");
+    const auto osWarm = Engine{}.build(request); check(osWarm);
+    require(osWarm.execution.tasksRun == 0, "SDK-aware Android OS import lost warm reuse");
+    auto archiveContract = osContract; const auto executableKind = archiveContract.find("kind=\"executable\"");
+    archiveContract.replace(executableKind, std::string{"kind=\"executable\""}.size(), "kind=\"static\"");
+    write(osConsumer.path / "vix.toml", archiveContract);
+    const auto archiveOnly = Engine{}.build(request); check(archiveOnly);
+    require(archiveOnly.plan.runtimeRequirements.empty() && std::any_of(archiveOnly.plan.artifacts.begin(), archiveOnly.plan.artifacts.end(),
+        [](const auto &artifact) { return artifact.target == "app" && artifact.kind == n::TargetKind::static_library; }),
+        "archive-only Android consumer required runtime materialization or lost its artifact");
+    auto future = osContract; const auto insertion = future.find("\"libEGL.so\"");
+    future.insert(insertion, "\"libnativewindow.so\","); write(osConsumer.path / "vix.toml", future);
+    const auto unavailable = Engine{}.build(request);
+    require(!unavailable.success() && unavailable.execution.tasksRun == 0 && unavailable.diagnostic.find("libnativewindow.so") != std::string::npos &&
+        unavailable.diagnostic.find("selected Android SDK/API") != std::string::npos,
+        "a library from a later Android API was accepted or failed for an unrelated reason");
+
+    // Exercise admission and publication witnesses against a disposable SDK,
+    // without ever mutating the installed NDK or certifying it as a full SDK.
+    const auto apiRoot = mockSdk.path / "usr/lib/aarch64-linux-android/21";
+    fs::create_directories(apiRoot);
+    for (const char *name : {"libc.so", "libm.so", "libdl.so", "libEGL.so"})
+      fs::copy_file(egl->path.parent_path() / name, apiRoot / name);
+    auto facts = osBuild.context.toolchain; facts.observedSysroot = mockSdk.path; facts.resolvedSysroot = mockSdk.path;
+    n::NativeTarget imported; imported.name = "vendor"; imported.kind = n::TargetKind::shared_library; imported.artifact = "platform.payload";
+    imported.runtime = n::NativeImportedRuntime{"libsdkvendor.so", {"libc.so", "libm.so", "libdl.so", "libEGL.so"}};
+    const std::map<std::string, const n::NativeTarget *> declarations{{"vendor", &imported}};
+    const auto platform = n::NativeSourcePlatform{n::NativeOperatingSystem::android, n::NativeArchitecture::aarch64};
+    const auto admit = [&](n::NativeBuildPlan &plan) {
+      plan.projectRoot = osConsumer.path;
+      InputFingerprintSession inputs; auto witnesses = std::make_shared<std::map<fs::path, std::string>>(); plan.compilerObservations = witnesses;
+      return n::detail::inspect_imported_runtimes(plan, declarations, {"vendor"}, n::NativeBuildRole::target, inputs, platform, &facts, *witnesses);
+    };
+    n::NativeBuildPlan accepted;
+    require(!admit(accepted).empty() && accepted.valid(), "a compatible explicit SDK stub was rejected");
+    fs::copy_file(fs::path{argv[1]} / "sysroot/usr/lib/x86_64-linux-android/21/libEGL.so", apiRoot / "libEGL.so", fs::copy_options::overwrite_existing);
+    n::NativeBuildPlan wrongSdk;
+    require(admit(wrongSdk).empty() && !wrongSdk.valid() && wrongSdk.issues.front().find("incompatible metadata") != std::string::npos,
+        "an x86-64 OS stub was accepted for an ARM64 import");
+    std::string sdkDiagnostic;
+    require(!n::native_plan_configuration_matches(accepted, sdkDiagnostic), "a mutated SDK stub passed publication observations");
+    fs::remove(apiRoot / "libEGL.so"); n::NativeBuildPlan missingSdk;
+    require(admit(missingSdk).empty() && !missingSdk.valid() && missingSdk.issues.front().find("selected Android SDK/API") != std::string::npos,
+        "missing declared SDK library was not distinguished from an imported runtime");
     std::cout << "Android shared imports: C/C++ consumer, transitive explicit runtime, actual target, warm reuse, provider conflict, recovery and missing closure passed; target execution NOT RUN\n";
   }
   catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

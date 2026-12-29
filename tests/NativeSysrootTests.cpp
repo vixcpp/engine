@@ -1,5 +1,6 @@
 #include "EnvGuard.hpp"
 #include "../src/CompilerDriverCommand.hpp"
+#include "../src/AndroidSdkLayout.hpp"
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeToolchain.hpp>
@@ -67,6 +68,15 @@ int main(int argc, char **argv)
     require(rootFrom(" clang -cc1 -E -isysroot \"/SDK with spaces\" -x c -\n") == fs::path{"/SDK with spaces"}, "Clang SDK root was not observed");
     require(rootFrom(" /tools/cc1plus -E -isysroot /sdk -\n") == fs::path{"/sdk"}, "GCC SDK root was not observed");
     require(!rootFrom(" /include/cc1\n") && !rootFrom(" clang -cc1 -isysroot /one\n clang -cc1 -isysroot /two\n"), "noncommands or contradictory SDK roots became evidence");
+    const auto android = n::detail::android_sdk_layout("armv7a-unknown-linux-android21");
+    require(android && android->api == 21 && android->libraryTriple == "arm-linux-androideabi", "Android ABI/API layout was not interpreted");
+    for (const auto *invalid : {"x86_64-linux-gnu", "aarch64-linux-android", "aarch64-linux-android0", "aarch64-linux-android99999999999999", "aarch64-linux-android21-extra"})
+      require(!n::detail::android_sdk_layout(invalid), "unknown or malformed Android SDK API became a layout");
+    const std::vector<std::string> sdkCommand{"ld.lld", "-L/sdk/usr/lib/aarch64-linux-android/21", "-L/sdk/usr/lib/aarch64-linux-android", "-L/sdk/usr/lib", "/sdk/usr/lib/aarch64-linux-android/21/crtbegin_dynamic.o", "/sdk/usr/lib/aarch64-linux-android/21/crtend_android.o"};
+    const auto arm64 = n::detail::android_sdk_layout("aarch64-linux-android21");
+    require(arm64 && n::detail::android_sdk_root_from_link_command(sdkCommand, *arm64) == fs::path{"/sdk"}, "coherent Android driver SDK tuple was lost");
+    auto partialSdk = sdkCommand; partialSdk.pop_back();
+    require(!n::detail::android_sdk_root_from_link_command(partialSdk, *arm64), "a partial SDK directory hint became observed SDK provenance");
     Root root, home, sdkOwner;
     tests::EnvGuard selectedHome("HOME"), cpp("CPPFLAGS"), cxx("CXXFLAGS"), c("CFLAGS"), ld("LDFLAGS"), cp("CPATH"), ci("C_INCLUDE_PATH"), cxxi("CPLUS_INCLUDE_PATH");
     selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); ld.set(""); cp.set(""); ci.set(""); cxxi.set("");
@@ -91,6 +101,12 @@ int main(int argc, char **argv)
     if (argc == 2)
     {
       const fs::path ndk{argv[1]};
+      for (const auto *prefix : {"aarch64-linux-android21", "armv7a-linux-androideabi21", "i686-linux-android21", "x86_64-linux-android21"})
+      {
+        const auto facts = n::native_toolchain_identity(root.path, (ndk / "bin" / (std::string{prefix} + "-clang")).string(), nullptr, n::NativeLanguage::c);
+        require(facts.compilerFamily == "clang" && facts.resolvedSysroot == fs::canonical(ndk / "sysroot"), "actual Android ABI driver did not report a coherent installed SDK");
+      }
+
       const auto sdk = sdkOwner.path / "target SDK", other = sdkOwner.path / "other SDK", alias = sdkOwner.path / "SDK alias";
       write(sdk / "usr/include/value.h", "#define VALUE 41\n"); write(other / "usr/include/value.h", "#define VALUE 99\n");
       fs::create_directory_symlink(sdk, alias);

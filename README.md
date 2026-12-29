@@ -157,8 +157,12 @@ paths belong to `projectRoot`. `host.sysroot` independently selects the host
 root and is never inherited from the target. CLI `build --sysroot PATH` uses the
 caller's working directory for relative paths; standalone use requires explicit
 `--emit`. Raw compiler/linker arguments cannot replace this structured selection.
-The driver must report its actual preprocessing root. Requested, reported and
-resolved roots are distinct toolchain facts and participate in context identity.
+An explicit override must be reported by the actual preprocessor. Android
+Clang's implicit SDK may instead be observed from its bounded printed link
+command: a coherent API/ABI/general library-search tuple and CRT operands are
+required when no root option is printed. No command parsed from these reports
+is executed. Requested, reported and resolved roots are distinct toolchain
+facts and participate in context identity.
 An ignored override or missing root fails before tasks run. Explicit-root Linux links also bind the driver-selected CRT and runtime files
 to publication receipts. Root bindings and the
 finite observed header/runtime closure are checked before publication; Apple
@@ -1360,10 +1364,15 @@ Imported search paths must be absent or exactly `$ORIGIN`; absolute paths,
 implicit working-directory lookup and undeclared runtime dependencies fail.
 Imports depending on pending, locally compiled shared targets are not supported.
 
-Android imports admit `libc.so`, `libm.so`, `libdl.so`, `liblog.so`,
-`libandroid.so` and `libz.so` as explicitly declared OS dependencies. Other OS
-library policies still require SDK-aware admission. `libc++_shared.so` is not an
-OS dependency: a library needing it declares a transitive imported provider.
+Android imports qualify each explicitly declared OS dependency against the
+selected SDK's API/ABI-specific shared-library stub, including libraries such as
+`libEGL.so`. The stub's ELF architecture, shared type, SONAME, bytes and lookup
+bindings are verified and retained through publication. An absent, incompatible
+or later-API-only stub fails before compiler/linker execution. At most 256
+unique names and 64 MiB of stub contents are observed; no SDK directory inventory
+is scanned. SDK stubs are not copied into the consumer's runtime bundle.
+`libc++_shared.so` is not an OS dependency: a library needing it declares a
+transitive imported provider.
 If an import and the selected target driver provide the same runtime SONAME,
 their contents must match; a different provider fails before compiler/linker
 execution. Compiler-only emission does not materialize an unused runtime closure.

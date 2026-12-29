@@ -1,6 +1,9 @@
 #include "NativeImportedRuntime.hpp"
 #include "NativeArtifactNaming.hpp"
+#include "NativePathBindings.hpp"
+#include "AndroidSdkLayout.hpp"
 #include <vix/engine/ArtifactPublication.hpp>
+#include <vix/engine/NativeBuildState.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <algorithm>
 #include <array>
@@ -14,13 +17,6 @@ namespace vix::engine::native::detail
     // Other backends must define their own explicit platform policy.
     bool platform_runtime(std::string_view name, const NativeSourcePlatform &platform)
     {
-      if (platform.operatingSystem == NativeOperatingSystem::android)
-      {
-        // libc++_shared is a toolchain library, not an Android OS library. It
-        // must be an explicit provider if required by an imported closure.
-        constexpr std::array names{"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libz.so"};
-        return std::find(names.begin(), names.end(), name) != names.end();
-      }
       if (platform.operatingSystem != NativeOperatingSystem::linux_) return false;
       constexpr std::array names{"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
           "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"};
@@ -66,13 +62,62 @@ namespace vix::engine::native::detail
   ImportedRuntimeLibraries inspect_imported_runtimes(NativeBuildPlan &plan,
       const std::map<std::string, const NativeTarget *> &targets,
       const std::set<std::string> &selected, NativeBuildRole role,
-      InputFingerprintSession &observations, const NativeSourcePlatform &platform)
+      InputFingerprintSession &observations, const NativeSourcePlatform &platform,
+      const NativeToolchainIdentity *toolchain, std::map<fs::path, std::string> &toolObservations)
   {
     ImportedRuntimeLibraries libraries;
     std::map<std::string, std::string> names;
     std::uintmax_t total = 0;
     const auto fail = [&](const std::string &name, const std::string &message) {
       plan.issues.push_back(name + ".runtime: " + message);
+    };
+    // A declared system name is admitted only by the selected Android SDK's
+    // API-specific stub. libc++_shared is a deployable toolchain runtime, never
+    // an OS provider. This finite lookup is not an SDK inventory or ABI proof.
+    std::map<std::string, std::pair<bool, std::string>> platformNames;
+    std::uintmax_t sdkBytes = 0;
+    std::size_t visits = 0;
+    std::string sdkIssue;
+    const auto sdkPlatformRuntime = [&](std::string_view requested) {
+      if (platform.operatingSystem != NativeOperatingSystem::android) return platform_runtime(requested, platform);
+      const std::string name{requested};
+      if (name == "libc++_shared.so")
+      { sdkIssue = "libc++_shared.so requires an explicit deployable runtime provider"; return false; }
+      if (const auto old = platformNames.find(name); old != platformNames.end())
+      { sdkIssue = old->second.second; return old->second.first; }
+      const auto reject = [&](const char *reason) { sdkIssue = reason; platformNames.emplace(name, std::pair{false, sdkIssue}); return false; };
+      if (platformNames.size() >= 256 || !toolchain || !toolchain->observedSysroot || !toolchain->resolvedSysroot)
+        return reject("selected Android SDK root could not be observed");
+      const auto layout = android_sdk_layout(toolchain->compilerTarget);
+      if (!layout) return reject("selected Android API or architecture could not be observed");
+      const auto file = *toolchain->observedSysroot / "usr/lib" / layout->libraryTriple / std::to_string(layout->api) / name;
+      const auto record = [&](const fs::path &path, bool follow) {
+        std::error_code error; const auto key = follow ? fs::weakly_canonical(path, error) : path;
+        if (error || toolObservations.size() >= 4096) return false;
+        const auto value = observations.file_observation_identity(key, follow); if (!value) return false;
+        const auto [old, inserted] = toolObservations.emplace(key, *value);
+        if (inserted || old->second == *value) return true;
+        const bool previousFollow = !old->second.starts_with("native-file-binding-v1:");
+        if (previousFollow == follow || observations.file_observation_identity(key, previousFollow) != old->second) return false;
+        if (follow) old->second = *value;
+        return true;
+      };
+      const auto visit = [&] { return ++visits <= 65536; };
+      if (!observe_native_path_bindings(file, record, visit, sdkIssue) || !record(file.parent_path(), true) || !record(file, true))
+        return reject("selected Android SDK library binding changed or exceeded its observation budget");
+      std::error_code error;
+      if (!fs::is_regular_file(file, error) || error) return reject("library is unavailable in the selected Android SDK/API");
+      const auto resolved = fs::canonical(file, error);
+      const auto relative = resolved.lexically_relative(*toolchain->resolvedSysroot);
+      if (error || relative.empty() || *relative.begin() == "..") return reject("Android SDK library resolves outside the selected SDK");
+      const auto size = fs::file_size(file, error);
+      if (error || size > libraryLimit || size > 64 * 1024 * 1024 - sdkBytes) return reject("Android SDK libraries exceed their 64 MiB content budget");
+      const auto before = observations.sha256_file_identity_bounded(file, libraryLimit);
+      std::string issue; const auto dynamic = before ? inspect_elf_dynamic(file, platform, issue) : std::nullopt;
+      const auto after = sha256_file_bounded(file, libraryLimit);
+      if (!before || before != after || !dynamic || !dynamic->sharedLibrary || dynamic->soname != name ||
+          !retain(plan, file, *before, true)) return reject("selected Android SDK stub has incompatible metadata or unstable content");
+      sdkBytes += size; platformNames.emplace(name, std::pair{true, std::string{}}); sdkIssue.clear(); return true;
     };
     for (const auto &name : selected)
     {
@@ -83,11 +128,11 @@ namespace vix::engine::native::detail
       if (libraries.size() >= 256)
       { fail(name, "selected imported runtime closure exceeds 256 libraries"); return {}; }
       const auto &declaration = *target.runtime;
-      if (platform_runtime(declaration.name, platform))
+      if (sdkPlatformRuntime(declaration.name))
       { fail(name, "an imported provider cannot replace a platform runtime"); return {}; }
       for (const auto &system : declaration.system)
-        if (!platform_runtime(system, platform))
-        { fail(name, "unsupported platform runtime dependency: " + system); return {}; }
+        if (!sdkPlatformRuntime(system))
+        { fail(name, "unsupported platform runtime dependency: " + system + (sdkIssue.empty() ? "" : ": " + sdkIssue)); return {}; }
       const auto [owner, unique] = names.emplace(declaration.name, name);
       if (!unique)
       { fail(name, "runtime loader name conflicts with provider " + owner->second); return {}; }

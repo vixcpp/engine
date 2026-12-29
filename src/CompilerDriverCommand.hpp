@@ -9,6 +9,22 @@
 #include <vector>
 namespace vix::engine::detail
 {
+  inline std::optional<std::filesystem::path> compiler_command_sysroot(const std::vector<std::string> &arguments)
+  {
+    std::optional<std::filesystem::path> result;
+    for (std::size_t index = 1; index < arguments.size(); ++index)
+    {
+      std::optional<std::filesystem::path> root;
+      if (arguments[index] == "-isysroot" || arguments[index] == "--sysroot")
+      { if (index + 1 == arguments.size()) return std::nullopt; root = arguments[++index]; }
+      else if (arguments[index].starts_with("--sysroot=")) root = arguments[index].substr(10);
+      if (!root) continue;
+      if (root->empty() || (result && *result != *root)) return std::nullopt;
+      result = std::move(root);
+    }
+    return result;
+  }
+
   // Observe a preprocessor's actual sysroot argument, rather than treating the
   // requested driver option as proof that a wrapper forwarded it.
   inline std::optional<std::filesystem::path> compiler_driver_sysroot(std::string_view evidence)
@@ -25,11 +41,7 @@ namespace vix::engine::detail
       const auto name = std::filesystem::path{arguments->front()}.filename().string();
       if (std::find(arguments->begin(), arguments->end(), "-cc1") == arguments->end() &&
           ((name != "cc1" && name != "cc1plus") || std::find(arguments->begin(), arguments->end(), "-E") == arguments->end())) continue;
-      std::optional<std::filesystem::path> root;
-      for (std::size_t index = 1; index < arguments->size(); ++index)
-        if (((*arguments)[index] == "-isysroot" || (*arguments)[index] == "--sysroot") && index + 1 < arguments->size())
-          root = (*arguments)[++index];
-        else if ((*arguments)[index].starts_with("--sysroot=")) root = (*arguments)[index].substr(10);
+      const auto root = compiler_command_sysroot(*arguments);
       if (!root || root->empty() || (selected && *selected != *root)) return std::nullopt;
       selected = std::move(root);
     }
