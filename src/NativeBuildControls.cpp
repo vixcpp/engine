@@ -1,4 +1,5 @@
 #include <vix/engine/NativeBuildControls.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <algorithm>
 #include <array>
 #include <vix/engine/NativeLinkOptions.hpp>
@@ -96,4 +97,18 @@ namespace vix::engine::native
       if (const auto issue = validate_gnu_sanitizer_options(mode, *arguments)) return std::string{sanitizer_option_issue_message(*issue)};
     return {};
   }
+  std::string gnu_native_target_capability_issue(const NativeSourcePlatform &platform,
+      const NativeBuildControls &controls, SanitizerMode mode, bool compilerCheck)
+  {
+    if (const auto issue = native_build_controls_issue(controls); !issue.empty()) return issue;
+    if (const auto issue = validate_gnu_sanitizer_options(mode, {})) return std::string{sanitizer_option_issue_message(*issue)};
+    if (!platform.operatingSystem || !platform.architecture || to_string(*platform.operatingSystem) == "unknown" ||
+        to_string(*platform.architecture) == "unknown")
+      return "native target must identify a known operating system and architecture";
+    if (platform.operatingSystem != NativeOperatingSystem::linux_ &&
+        (native_emission_requires_final_artifact(controls) || mode != SanitizerMode::None || compilerCheck))
+      return "non-Linux native targets require intermediate-only emission without sanitizers or compiler checks; final-artifact backends remain unsupported";
+    return {};
+  }
+
 }

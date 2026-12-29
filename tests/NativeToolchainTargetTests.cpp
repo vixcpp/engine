@@ -1,4 +1,5 @@
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeBuildControls.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <cstdlib>
 #include <bit>
@@ -71,6 +72,47 @@ int main()
     require(n::native_build_context_metadata(context, "").find(host.dataLayout.identity()) != std::string::npos,
         "context metadata omitted the observed data layout");
   }
+  n::NativeBuildControls controls;
+  const n::NativeSourcePlatform linux64{O::linux_, A::x86_64};
+  require(n::gnu_native_target_capability_issue(linux64, controls, vix::engine::SanitizerMode::None).empty(),
+      "ordinary Linux native builds were excluded by target admission");
+  for (const auto *triple : {"x86_64-pc-windows-msvc", "arm64-apple-darwin", "aarch64-linux-android24", "wasm32-unknown-wasi"})
+  {
+    const auto platform = n::native_source_platform_from_compiler_target(triple);
+    for (const auto *emission : {"preprocessed", "assembly", "object", "dependencies", "preprocessed,assembly,object,dependencies"})
+    {
+      controls.emit = n::parse_native_artifact_selection(emission).kinds;
+      require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
+          "a supported foreign intermediate stage was excluded by target admission");
+      require(!n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None, true).empty(),
+          "a foreign compiler-check backend was inferred from ordinary emission support");
+      for (const auto mode : {vix::engine::SanitizerMode::Address, vix::engine::SanitizerMode::Undefined,
+          vix::engine::SanitizerMode::Thread, vix::engine::SanitizerMode::AddressUndefined})
+        require(n::gnu_native_target_capability_issue(platform, controls, mode).find("intermediate-only") != std::string::npos,
+            "foreign instrumentation was inferred without an available target runtime");
+    }
+    for (const auto *emission : {"artifact", "all", "disassembly", "link-map", "object,artifact"})
+    {
+      controls.emit = n::parse_native_artifact_selection(emission).kinds;
+      require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).find("intermediate-only") != std::string::npos,
+          "an unavailable final-artifact backend was admitted by a frontend-independent query");
+    }
+    controls.emit.reset();
+    require(!n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
+        "implicit final emission bypassed target capabilities");
+  }
+  controls.emit = n::parse_native_artifact_selection("object").kinds;
+  controls.linkerArguments = {"-lm"};
+  require(n::gnu_native_target_capability_issue(linux64, controls, vix::engine::SanitizerMode::None).find("linker arguments") != std::string::npos,
+      "target admission ignored an incompatible stage request");
+  controls.linkerArguments.clear();
+  require(!n::gnu_native_target_capability_issue({}, controls, vix::engine::SanitizerMode::None).empty(), "unknown target facts were guessed");
+  require(!n::gnu_native_target_capability_issue({static_cast<O>(999), A::x86_64}, controls, vix::engine::SanitizerMode::None).empty(),
+      "invalid typed operating-system facts were accepted");
+  require(!n::gnu_native_target_capability_issue({O::linux_, static_cast<A>(999)}, controls, vix::engine::SanitizerMode::None).empty(),
+      "invalid typed architecture facts were accepted");
+  require(!n::gnu_native_target_capability_issue(linux64, controls, static_cast<vix::engine::SanitizerMode>(999)).empty(),
+      "invalid typed diagnostic mode was accepted");
   n::NativeProject project; project.format = 2; project.name = "target-language";
   n::NativeTarget app; app.name = "app";
   app.sourceGroups = {{{"arm.c"}, {O::linux_}, {A::aarch64}}, {{"host.cpp"}, {O::linux_}, {A::x86_64}}};

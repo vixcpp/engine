@@ -10,6 +10,7 @@
 
 namespace vix::engine::native
 {
+  struct NativeSourcePlatform;
   enum class NativeArtifactKind
   {
     preprocessed, assembly, object, artifact, dependencies, disassembly, link_map
@@ -62,5 +63,12 @@ namespace vix::engine::native
   // starting host tools or generators. Target-specific requirements follow
   // normal target resolution; no process or filesystem read occurs here.
   [[nodiscard]] std::string gnu_native_build_controls_issue(const NativeBuildControls &controls, SanitizerMode mode);
+  // Target-stage admission shared by Engine and its frontends. This is a
+  // pure backend restriction check, not a probe or a runtime-availability claim.
+  // Driver argument safety and target-specific requirements are validated too
+  // by the normal planning pipeline; an empty result alone is not a build proof.
+  [[nodiscard]] std::string gnu_native_target_capability_issue(const NativeSourcePlatform &platform,
+      const NativeBuildControls &controls, SanitizerMode mode, bool compilerCheck = false);
+
 }
 #endif

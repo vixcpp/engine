@@ -942,12 +942,11 @@ namespace vix::engine::native
     const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool produceFinal = !compileTest && native_emission_requires_final_artifact(controls);
     const bool cross = targetToolchain ? !native_linux_host_toolchain_compatible(*targetToolchain) : false;
-    if (!selectedPlatform.operatingSystem || !selectedPlatform.architecture ||
-        (role == NativeBuildRole::host && cross))
-    { plan.issues.push_back("native planning requires a known target; host tools must match the supported host platform"); return plan; }
+    if (const auto issue = gnu_native_target_capability_issue(selectedPlatform, controls, diagnostics, compileTest != nullptr); !issue.empty())
+    { plan.issues.push_back(issue); return plan; }
+    if (role == NativeBuildRole::host && cross)
+    { plan.issues.push_back("native host tools must match the supported host platform"); return plan; }
     const bool foreignIntermediate = selectedPlatform.operatingSystem != NativeOperatingSystem::linux_;
-    if (foreignIntermediate && (produceFinal || diagnostics != SanitizerMode::None || compileTest))
-    { plan.issues.push_back("non-Linux native backends currently support intermediate emission without sanitizers only"); return plan; }
     if (cross && requests_native_artifact(controls, NativeArtifactKind::disassembly))
     { plan.issues.push_back("cross-target disassembly requires an explicit target inspector, which is not yet supported"); return plan; }
     const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);

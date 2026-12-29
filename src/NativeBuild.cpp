@@ -469,11 +469,10 @@ namespace vix::engine
           ? native::native_source_platform_from_compiler_target(*request.targetTriple) : native::native_host_source_platform();
       const bool foreignIntermediate = sourcePlatform.operatingSystem &&
           sourcePlatform.operatingSystem != native::NativeOperatingSystem::linux_;
-      const bool intermediateOnly = request.controls.emit && !native::native_emission_requires_final_artifact(request.controls);
-      if (!sourcePlatform.architecture || !sourcePlatform.operatingSystem)
-      { fail(result, "targetTriple must identify a known operating system and architecture", ExecutionStatus::Unsupported, 2); return result; }
-      if (foreignIntermediate && (!request.targetTriple || !intermediateOnly || request.diagnosticMode != SanitizerMode::None || compileTest))
-      { fail(result, "non-Linux targetTriple requires explicit intermediate-only emission without sanitizers; final-artifact backends remain unsupported", ExecutionStatus::Unsupported, 2); return result; }
+      if (const auto issue = native::gnu_native_target_capability_issue(sourcePlatform, request.controls, request.diagnosticMode, compileTest.has_value()); !issue.empty())
+      { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
+      if (foreignIntermediate && !request.targetTriple)
+      { fail(result, "non-Linux native emission requires an explicit targetTriple assertion", ExecutionStatus::Unsupported, 2); return result; }
       const auto probeMode = foreignIntermediate ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
       native::NativeSourceLanguages languages;
       languages.cxx = true; // Format 1 has only the C++ native backend contract.
