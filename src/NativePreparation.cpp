@@ -186,7 +186,7 @@ namespace vix::engine
       { fail(result, "host C compiler must target the supported Linux host"); return result; }
       auto contextTools = hostTools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(hostTools.compilerPath,
-          &observation, request.projectRoot, hostCTools ? &*hostCTools : nullptr, &hostEnvironment));
+          &observation, request.projectRoot, hostCTools ? &*hostCTools : nullptr, &hostEnvironment, &hostProbeInputs));
       if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + request.projectRoot.generic_string());
       result.hostContext = native::make_native_build_state_context(request.stateDirectory.empty() ? request.projectRoot : request.stateDirectory, request.host.profile, hostIdentity,
           contextTools, "native-host-tools", SanitizerMode::None);

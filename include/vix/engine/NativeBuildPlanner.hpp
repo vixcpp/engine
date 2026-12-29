@@ -232,7 +232,9 @@ namespace vix::engine::native
       const process::ObservationOptions *observation = nullptr,
       const std::filesystem::path &workingDirectory = {},
       const NativeToolchainIdentity *cToolchain = nullptr,
-      const NativeToolchainEnvironment *environment = nullptr);
+      const NativeToolchainEnvironment *environment = nullptr,
+      InputFingerprintSession *fingerprints = nullptr,
+      std::map<std::filesystem::path, std::string> *toolObservations = nullptr);
 
   // Plans validated package-free native manifest targets into Engine tasks.
   // Optional compilerInputs share verified tool bytes from the same planning

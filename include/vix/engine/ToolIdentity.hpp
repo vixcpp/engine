@@ -1,7 +1,10 @@
 #ifndef VIX_ENGINE_TOOL_IDENTITY_HPP
 #define VIX_ENGINE_TOOL_IDENTITY_HPP
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -10,6 +13,7 @@
 #include <vix/engine/ExecutableLookup.hpp>
 #include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/Process.hpp>
+#include <vix/engine/ObjectCache.hpp>
 
 namespace vix::engine
 {
@@ -37,7 +41,9 @@ namespace vix::engine
 
   inline std::string executable_file_identity(std::string_view name,
                                                const std::filesystem::path &workingDirectory = {},
-                                               const native::NativeToolchainEnvironment *environment = nullptr)
+                                               const native::NativeToolchainEnvironment *environment = nullptr,
+                                               InputFingerprintSession *fingerprints = nullptr,
+                                               std::map<std::filesystem::path, std::string> *observations = nullptr)
   {
     namespace fs = std::filesystem;
     if (name.empty()) return "missing tool name";
@@ -46,12 +52,33 @@ namespace vix::engine
     std::error_code ec;
     const auto canonical = fs::canonical(*selected, ec);
     if (ec) return "unresolved:" + selected->string();
+    InputFingerprintSession local;
+    auto &inputs = fingerprints ? *fingerprints : local;
+    const auto binding = inputs.file_observation_identity(*selected);
+    const auto before = inputs.file_observation_identity(canonical);
+    const auto content = inputs.file_content_identity(canonical);
+    const auto after = inputs.file_observation_identity(canonical);
+    const auto finalBinding = inputs.file_observation_identity(*selected);
+    const auto retain = [&](const fs::path &path, const std::optional<std::string> &expected) {
+      if (!observations || !expected) return true;
+      const auto [previous, inserted] = observations->emplace(path, *expected);
+      return inserted || previous->second == *expected;
+    };
+    const bool retainedBinding = retain(*selected, binding);
+    const bool retainedContent = canonical == *selected || retain(canonical, before);
+    // Strong native witnesses are available on the currently enabled native
+    // backends. Other consumers still receive a byte identity; they must not
+    // mistake unavailable witnesses for a publication guarantee.
+    if (!content || !inputs.valid() || binding != finalBinding || before != after ||
+        (observations && (!binding || !before)) ||
+        !retainedBinding || !retainedContent)
+      return "unstable-or-unreadable-tool:" + selected->string();
     const auto size = fs::file_size(canonical, ec);
     if (ec) return "unreadable:" + canonical.string();
     const auto modified = fs::last_write_time(canonical, ec);
     if (ec) return "unreadable:" + canonical.string();
     return selected->string() + "->" + canonical.string() + ':' +
-        std::to_string(size) + ':' + vix::engine::file_time_ticks_decimal(modified);
+        std::to_string(size) + ':' + vix::engine::file_time_ticks_decimal(modified) + ":content-v1:" + *content;
   }
 
   // Ask a binary compiler driver where it will look for its linker. Do not
@@ -62,7 +89,9 @@ namespace vix::engine
                                           const std::vector<std::string> &linkOptions = {},
                                           const process::ObservationOptions *observation = nullptr,
                                           const std::filesystem::path &workingDirectory = {},
-                                          const native::NativeToolchainEnvironment *environment = nullptr)
+                                          const native::NativeToolchainEnvironment *environment = nullptr,
+                                          InputFingerprintSession *fingerprints = nullptr,
+                                          std::map<std::filesystem::path, std::string> *observations = nullptr)
   {
     if (compiler.empty()) return "unresolved-compiler-linker";
 #ifdef _WIN32
@@ -70,6 +99,8 @@ namespace vix::engine
     (void)observation;
     (void)workingDirectory;
     (void)environment;
+    (void)fingerprints;
+    (void)observations;
     return "compiler-selected:" + std::string{compiler} + ':' + std::string{selection};
 #else
     const std::string linker = linker_executable_name(selection);
@@ -80,7 +111,7 @@ namespace vix::engine
     std::ifstream input(*selectedCompiler, std::ios::binary);
     char magic[2]{};
     if (input.read(magic, sizeof(magic)) && magic[0] == '#' && magic[1] == '!')
-      return "compiler-script-linker:" + executable_file_identity(compiler, workingDirectory, environment) + ':' + linker;
+      return "compiler-script-linker:" + executable_file_identity(compiler, workingDirectory, environment, fingerprints, observations) + ':' + linker;
     vix::engine::process::Command query;
     query.argv = {selectedCompiler->string()};
     query.workingDirectory = workingDirectory;
@@ -89,23 +120,26 @@ namespace vix::engine
     query.environment.emplace_back("LC_ALL", "C");
     if (environment) environment->apply(query);
     query.mergeStdErr = false;
-    process::Result result;
-    if (observation)
-    {
-      const auto observed = process::observe(query, *observation);
-      result.started = observed.started && observed.evidenceComplete && observed.captureComplete && !observed.interrupted;
-      result.exitCode = observed.exitCode;
-      result.output = observed.stdoutEvidence;
-    }
-    else result = process::execute(query);
-    if (!result.success())
+    // A metadata query owns its input and descendants just like the compiler
+    // probe. Never inherit user input or accept truncated/incomplete facts.
+    auto options = observation ? *observation : process::ObservationOptions{};
+    options.standardInput = std::string_view{};
+    options.inheritOutput = false;
+    options.ownProcessGroup = true;
+    options.retireDescendantsOnExit = true;
+    options.retainedBytes = std::min(options.retainedBytes, std::size_t{1024 * 1024});
+    if (options.timeout == std::chrono::milliseconds::zero() || options.timeout > std::chrono::seconds{15})
+      options.timeout = std::chrono::seconds{15};
+    const auto result = process::observe(query, options);
+    if (!result.started || result.exitCode != 0 || !result.evidenceComplete || !result.captureComplete ||
+        !result.inputComplete || result.interrupted || result.timedOut)
       return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
-    std::string selected = result.output;
+    std::string selected = result.stdoutEvidence;
     const auto end = selected.find_first_of("\r\n");
     if (end != std::string::npos) selected.resize(end);
     if (selected.empty())
       return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
-    return executable_file_identity(selected, workingDirectory, environment);
+    return executable_file_identity(selected, workingDirectory, environment, fingerprints, observations);
 #endif
   }
 }

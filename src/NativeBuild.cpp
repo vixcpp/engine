@@ -481,7 +481,7 @@ namespace vix::engine
       const auto compiler = tools.compilerPath;
       const auto identity = native::native_toolchain_identity_material(tools);
       auto contextTools = tools;
-      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr));
+      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr, nullptr, &compilerInputs));
       if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + root.generic_string());
       result.context = native::make_native_build_state_context(stateOwner, request.profile, platform, contextTools,
           "native-engine", request.diagnosticMode);
