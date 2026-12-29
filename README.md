@@ -192,6 +192,19 @@ Optional `InputFingerprintSession` arguments share tool byte observations within
 one planning phase. Engine starts fresh phases after producer execution and at
 publication; no persistent metadata-only shortcut is introduced.
 
+Native final-artifact planning also fingerprints the actual archive tool and
+compiler-resolved linker. `NativeBuildInputSnapshot` retains the driver's
+ordered linker selection; full validation rechecks it at execution and
+publication gates, including inherited host-tool snapshots. A newly selected
+higher-priority linker invalidates an old plan even if the previous linker
+file remains unchanged. Byte identities share the operation's input sessions.
+Full `native_input_snapshot_matches` and `native_plan_configuration_matches`
+may run bounded compiler metadata queries; their optional observation argument
+carries caller cancellation and tighter query limits. Engine preserves the
+cancelled result and retires the owned metadata process. Generic tool identity
+lookups keep script execution disabled; native callers explicitly enable
+metadata queries after qualifying a GNU-compatible driver.
+
 GCC/Clang identity probes use an explicitly empty stdin stream and run from the
 owning project directory, independently of frontend stdin. The observation is
 bounded to 1 MiB and at most 15 seconds; tighter caller limits remain effective.

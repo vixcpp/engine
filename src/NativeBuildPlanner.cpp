@@ -768,8 +768,41 @@ namespace vix::engine::native
     return true;
   }
 
+  static bool linker_selections_match(const NativeBuildInputSnapshot &snapshot,
+      std::string &diagnostic, InputFingerprintSession &inputs, const process::ObservationOptions *observation)
+  {
+    if (!snapshot.linkerSelectionsComplete || snapshot.linkerSelections.size() > 128)
+    { diagnostic = "native linker selection observations are incomplete"; return false; }
+    for (const auto &selection : snapshot.linkerSelections)
+    {
+      const auto actual = linker_file_identity(selection.compiler, selection.selection, selection.searchOptions,
+          observation, selection.workingDirectory, selection.environment ? &*selection.environment : nullptr, &inputs, nullptr, true);
+      if (actual != selection.identity || actual.starts_with("unresolved-") ||
+          actual.starts_with("unresolved:") || actual.starts_with("unstable-or-unreadable-tool:") || actual.starts_with("unreadable:"))
+      { diagnostic = "native linker selection changed or cannot be verified after observation: " + selection.compiler; return false; }
+    }
+    return true;
+  }
+
+  static void retain_linker_selection(NativeBuildInputSnapshot &snapshot,
+      NativeBuildInputSnapshot::LinkerSelection selected)
+  {
+    for (auto &previous : snapshot.linkerSelections)
+    {
+      const bool sameEnvironment = (!previous.environment && !selected.environment) ||
+          (previous.environment && selected.environment && previous.environment->variables == selected.environment->variables);
+      if (previous.compiler != selected.compiler || previous.selection != selected.selection ||
+          previous.searchOptions != selected.searchOptions || previous.workingDirectory != selected.workingDirectory || !sameEnvironment) continue;
+      if (previous.identity != selected.identity) snapshot.linkerSelectionsComplete = false;
+      return;
+    }
+    if (snapshot.linkerSelections.size() == 128) { snapshot.linkerSelectionsComplete = false; return; }
+    snapshot.linkerSelections.push_back(std::move(selected));
+  }
+
   static bool input_snapshot_matches(const NativeBuildInputSnapshot &snapshot,
-      std::string &diagnostic, InputFingerprintSession &observations, bool checkNamespaces = true)
+      std::string &diagnostic, InputFingerprintSession &observations, bool checkNamespaces = true,
+      const process::ObservationOptions *observation = nullptr)
   {
     if (!native_inputs_match(snapshot.configurationInputs, diagnostic, &observations)) return false;
     for (const auto &[file, expected] : snapshot.files)
@@ -796,6 +829,7 @@ namespace vix::engine::native
     }
     if (checkNamespaces)
     {
+      if (!linker_selections_match(snapshot, diagnostic, observations, observation)) return false;
       NativeIncludeNamespacePolicy empty;
       std::shared_ptr<const NativeIncludeNamespacePolicy> selectedPolicy;
       std::unique_ptr<detail::IncludeNamespaceSession> names;
@@ -812,13 +846,15 @@ namespace vix::engine::native
     }
     return true;
   }
-  bool native_input_snapshot_matches(const NativeBuildInputSnapshot &snapshot, std::string &diagnostic)
+  bool native_input_snapshot_matches(const NativeBuildInputSnapshot &snapshot, std::string &diagnostic,
+      const process::ObservationOptions *observation)
   {
     InputFingerprintSession observations;
-    return input_snapshot_matches(snapshot, diagnostic, observations);
+    return input_snapshot_matches(snapshot, diagnostic, observations, true, observation);
   }
 
-  static bool native_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic, bool checkNamespaces)
+  static bool native_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic, bool checkNamespaces,
+      const process::ObservationOptions *observation = nullptr)
   {
     InputFingerprintSession observations;
     if (!native_inputs_match(plan.configurationInputs, diagnostic, &observations)) return false;
@@ -826,14 +862,17 @@ namespace vix::engine::native
     for (const auto &files : plan.generatedFileSets)
       if (!files || !vix::engine::detail::generated_file_set_matches(*files, observations))
       { diagnostic = "prepared generated output set changed during native build"; return false; }
-    if (!input_snapshot_matches(plan.inputSnapshot, diagnostic, observations, checkNamespaces)) return false;
+    if (!input_snapshot_matches(plan.inputSnapshot, diagnostic, observations, checkNamespaces, observation)) return false;
     for (const auto &snapshot : plan.inheritedInputSnapshots)
-      if (!input_snapshot_matches(snapshot, diagnostic, observations, checkNamespaces)) return false;
+      if (!input_snapshot_matches(snapshot, diagnostic, observations, checkNamespaces, observation)) return false;
     if (checkNamespaces && !namespace_observations_match(plan.includeNamespaceDirectoryObservations, observations, diagnostic)) return false;
-    return true;
+    // Metadata queries execute the selected driver. Recheck tool witnesses
+    // after those processes, as well as before permitting their execution.
+    return namespace_observations_match(plan.compilerObservations, observations, diagnostic, "native compiler toolchain");
   }
-  bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic)
-  { return native_configuration_matches(plan, diagnostic, true); }
+  bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic,
+      const process::ObservationOptions *observation)
+  { return native_configuration_matches(plan, diagnostic, true, observation); }
   bool detail::native_configuration_matches_without_namespaces(const NativeBuildPlan &plan, std::string &diagnostic)
   { return native_configuration_matches(plan, diagnostic, false); }
 
@@ -2222,15 +2261,24 @@ namespace vix::engine::native
       for (const auto &output : additionalOutputs)
         if (output.symbolicTarget)
         { signatureParts.push_back("native-library-alias-v1"); signatureParts.push_back(output.finalPath.string()); signatureParts.push_back(output.symbolicTarget->generic_string()); }
-      if (exposed && !controls.linkerArguments.empty())
-      {
-        std::vector<std::string> toolOptions = sdkLinkOptions;
-        toolOptions.insert(toolOptions.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
-        toolOptions.insert(toolOptions.end(), controls.linkerArguments.begin(), controls.linkerArguments.end());
-        std::string linker;
-        for (const auto &option : toolOptions) if (option.starts_with("-fuse-ld=")) linker = option.substr(9);
-        signatureParts.push_back(linker_file_identity(linkArgv.front(), linker, toolOptions, observation, plan.projectRoot, environment,
+      if (target.kind == TargetKind::static_library)
+        signatureParts.push_back(executable_file_identity(linkArgv.front(), plan.projectRoot, environment,
             &toolFingerprints, compilerObservations.get()));
+      else
+      {
+        std::vector<std::string> toolOptions;
+        vix::engine::detail::append_compiler_tool_search_options(toolOptions, linkArgv);
+        std::string linker;
+        for (const auto &option : linkArgv) if (option.starts_with("-fuse-ld=")) linker = option.substr(9);
+        const auto toolIdentity = linker_file_identity(linkArgv.front(), linker, toolOptions, observation, plan.projectRoot, environment,
+            &toolFingerprints, compilerObservations.get(), true);
+        NativeBuildInputSnapshot::LinkerSelection selectedTool;
+        selectedTool.compiler = linkArgv.front(); selectedTool.selection = linker;
+        selectedTool.searchOptions = std::move(toolOptions); selectedTool.workingDirectory = plan.projectRoot;
+        if (environment) selectedTool.environment = *environment;
+        selectedTool.identity = toolIdentity;
+        retain_linker_selection(plan.inputSnapshot, std::move(selectedTool));
+        signatureParts.push_back(toolIdentity);
       }
       for (auto &argument : signatureParts)
       {
@@ -2620,7 +2668,7 @@ namespace vix::engine::native
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,
       const vix::engine::ExecutionResult &result, std::string &diagnostic,
-      NativeBuildInputSnapshot *publishedInputs)
+      NativeBuildInputSnapshot *publishedInputs, const process::ObservationOptions *observation)
   {
     if (publishedInputs) *publishedInputs = plan.inputSnapshot;
     const auto discard_unpublished = [&]
@@ -2645,7 +2693,7 @@ namespace vix::engine::native
       if (!native_inputs_match(plan.toolchainInputs, diagnostic, &publicationToolFingerprints))
       { discard_unpublished(); return false; }
     }
-    if (!native_plan_configuration_matches(plan, diagnostic))
+    if (!native_plan_configuration_matches(plan, diagnostic, observation))
     { discard_unpublished(); return false; }
     InputFingerprintSession lookupObservations;
     if (!namespace_observations_match(plan.includeNamespaceFileObservations, lookupObservations, diagnostic, "native compiler lookup input"))
@@ -2966,7 +3014,7 @@ namespace vix::engine::native
       const auto actualInputs = std::make_shared<const std::map<fs::path, std::string>>(std::move(compilerObservations));
       if (!namespace_observations_match(actualInputs, finalMetadata, diagnostic, "native compiler input") ||
           !namespace_observations_match(plan.includeNamespaceFileObservations, finalMetadata, diagnostic, "native compiler lookup input") ||
-          !native_plan_configuration_matches(plan, diagnostic))
+          !native_plan_configuration_matches(plan, diagnostic, observation))
       { discard_unpublished(); return false; }
     }
     for (const auto &publication : plan.publications)

@@ -249,7 +249,8 @@ uses={private=["shim"]}
   assert(probeStarted && stoppedProbe.execution.status == ExecutionStatus::Cancelled);
   request.stopRequested = nullptr;
   write(wrapper, "#!/bin/sh\nexec " + quote(VIX_ENGINE_TEST_COMPILER) + " \"$@\"\n");
-  request.compiler = fs::relative(wrapper, fs::current_path()).string();
+  // Explicit relative compiler paths belong to the project, not the caller cwd.
+  request.compiler = (fs::path{"."} / wrapper.filename()).string();
   auto resumedProbe = engine.build(request);
   succeeded(resumedProbe); output(resumedProbe, "42\n");
   assert(resumedProbe.plan.compiler == fs::absolute(wrapper).lexically_normal().string());

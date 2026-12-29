@@ -53,6 +53,15 @@ namespace vix::engine::native
 
   struct NativeBuildInputSnapshot
   {
+    struct LinkerSelection
+    {
+      std::string compiler;
+      std::string selection;
+      std::vector<std::string> searchOptions;
+      std::filesystem::path workingDirectory;
+      std::optional<NativeToolchainEnvironment> environment;
+      std::string identity;
+    };
     // Existing ObjectCache input identity, not metadata-only persistent trust.
     std::map<std::filesystem::path, std::string> files;
     struct IncludeNamespace
@@ -69,6 +78,11 @@ namespace vix::engine::native
     std::map<std::filesystem::path, std::string> publicationRecords{};
     std::map<std::filesystem::path, std::filesystem::path> artifactAliases{};
     std::vector<NativeConfigurationInput> configurationInputs{};
+    // Full snapshot validation may run bounded compiler metadata queries.
+    // Drivers resolve their linker during execution; a stable selected file
+    // does not prove that the driver's ordered search still selects it.
+    std::vector<LinkerSelection> linkerSelections{};
+    bool linkerSelectionsComplete{true};
   };
 
   struct NativeGeneratedTargetInputs
@@ -223,10 +237,12 @@ namespace vix::engine::native
       const NativeBuildPlan &plan, std::string &diagnostic);
 
   [[nodiscard]] bool native_input_snapshot_matches(
-      const NativeBuildInputSnapshot &snapshot, std::string &diagnostic);
+      const NativeBuildInputSnapshot &snapshot, std::string &diagnostic,
+      const process::ObservationOptions *observation = nullptr);
 
   [[nodiscard]] bool native_plan_configuration_matches(
-      const NativeBuildPlan &plan, std::string &diagnostic);
+      const NativeBuildPlan &plan, std::string &diagnostic,
+      const process::ObservationOptions *observation = nullptr);
 
   [[nodiscard]] std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation = nullptr,
@@ -289,7 +305,8 @@ namespace vix::engine::native
   // execution stage. The existing overload and receipt formats are preserved.
   [[nodiscard]] bool publish_native_plan_outputs(const NativeBuildPlan &plan,
       const vix::engine::ExecutionResult &result, std::string &diagnostic,
-      NativeBuildInputSnapshot *publishedInputs);
+      NativeBuildInputSnapshot *publishedInputs,
+      const process::ObservationOptions *observation = nullptr);
 } // namespace vix::engine::native
 
 #endif

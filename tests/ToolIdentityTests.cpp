@@ -2,6 +2,7 @@
 #include <vix/engine/ToolIdentity.hpp>
 #include <vix/env/Env.hpp>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -141,6 +142,89 @@ namespace
     require(build(42).execution.tasksRun == 0, "retry after tool replacement was not reusable");
   }
 #endif
+#if defined(VIX_ENGINE_TEST_ID_CXX) && defined(VIX_ENGINE_TEST_ID_LD)
+  void selection_integration(const fs::path &self)
+  {
+    Root project, first, second; copy_tool(self, second.path / "ld");
+    Environment search("COMPILER_PATH", first.path.string() + ":" + second.path.string()),
+        cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cxx("CPLUS_INCLUDE_PATH", ""),
+        cFlags("CFLAGS", ""), cxxFlags("CXXFLAGS", ""), ppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
+    write(project.path / "main.cpp", "int main(){return 41;}\n");
+    write(project.path / "vix.toml", "format=2\n[project]\nname='tool-selection'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
+    NativeBuildRequest request; request.projectRoot = project.path; request.compiler = VIX_ENGINE_TEST_ID_CXX;
+    request.target = "app"; request.profile = "release";
+    request.controls.emit = native::parse_native_artifact_selection("artifact").kinds;
+    Engine engine; const auto built = engine.build(request);
+    require(built.success(), "linker selection initial build failed");
+    const auto warm = engine.build(request);
+    require(warm.success() && warm.plan.tasks.empty(), "linker selection fixture was not up to date");
+    copy_tool(self, first.path / "ld"); change(first.path / "ld", 'B', fs::last_write_time(first.path / "ld"));
+    std::string snapshotDiagnostic;
+    require(!native::native_input_snapshot_matches(warm.plan.inputSnapshot, snapshotDiagnostic) &&
+        snapshotDiagnostic.find("linker selection changed") != std::string::npos,
+        "an independently validated input snapshot lost its linker-selection contract");
+    const auto stale = engine.execute_native_plan(warm.plan, {});
+    require(!stale.success() && stale.diagnostic.find("linker selection changed") != std::string::npos,
+        "a higher-priority linker appeared without invalidating the already observed native plan");
+    const auto next = engine.build(request);
+    require(next.success() && next.emittedArtifacts.front().contentIdentity != built.emittedArtifacts.front().contentIdentity,
+        "replanning did not use the newly selected linker");
+    fs::remove(first.path / "ld"); const auto restored = engine.build(request);
+    require(restored.success() && restored.execution.tasksRun == 0 &&
+        restored.emittedArtifacts.front().contentIdentity == built.emittedArtifacts.front().contentIdentity,
+        "restoring linker search selection did not reuse the correct artifact");
+  }
+  void selection_during_compilation(const fs::path &self)
+  {
+    Root project, first, second, compiler;
+    copy_tool(self, second.path / "ld"); copy_tool(self, compiler.path / "compiler");
+    Environment search("COMPILER_PATH", first.path.string() + ":" + second.path.string()),
+        cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cxx("CPLUS_INCLUDE_PATH", ""),
+        cFlags("CFLAGS", ""), cxxFlags("CXXFLAGS", ""), ppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
+    write(project.path / "main.cpp", "int main(){return 41;}\n");
+    write(project.path / "vix.toml", "format=2\n[project]\nname='selection-during-compilation'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
+    NativeBuildRequest request; request.projectRoot = project.path; request.compiler = (compiler.path / "compiler").string();
+    request.target = "app"; request.profile = "release";
+    request.controls.emit = native::parse_native_artifact_selection("artifact").kinds;
+    Engine engine; const auto firstBuild = engine.build(request);
+    if (!firstBuild.success()) std::cerr << firstBuild.diagnostic << '\n';
+    require(firstBuild.success(), "compiler/linker-selection fixture initial build failed");
+    write(project.path / "main.cpp", "int main(){return 42;}\n");
+    {
+      Environment insertion("VIX_TEST_INSERT_LINKER_AFTER_COMPILE", (first.path / "ld").string());
+      const auto failed = engine.build(request);
+      require(!failed.success() && failed.diagnostic.find("linker selection changed") != std::string::npos,
+          "a linker selected after compilation certified an artifact under the previous selection");
+    }
+    process::Command run; run.argv = {firstBuild.emittedArtifacts.front().path.string()};
+    require(process::execute(run).exitCode == 41, "failed linker-selection validation replaced the old executable");
+    const auto retry = engine.build(request);
+    require(retry.success(), "changed linker selection could not recover after failed publication");
+    run.argv = {retry.emittedArtifacts.front().path.string()};
+    require(process::execute(run).exitCode == 42, "retry executed an artifact from the previous sources");
+    fs::remove(first.path / "ld"); write(project.path / "main.cpp", "int main(){return 41;}\n");
+    const auto restored = engine.build(request);
+    require(restored.success() && restored.execution.tasksRun == 0 &&
+        restored.emittedArtifacts.front().contentIdentity == firstBuild.emittedArtifacts.front().contentIdentity,
+        "a failed operation contaminated the old linker-selection context");
+    write(compiler.path / "delay linker query", "delay");
+    std::atomic<bool> cancel{false}, completed{false};
+    std::thread cancellation([&] {
+      while (!completed.load() && !fs::exists(compiler.path / "query started"))
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+      if (!completed.load()) cancel.store(true);
+    });
+    Options options; options.stopRequested = &cancel;
+    const auto cancelled = engine.execute_native_plan(restored.plan, options);
+    completed.store(true); cancellation.join();
+    require(fs::exists(compiler.path / "query started") && !fs::exists(compiler.path / "query completed"),
+        "cancellation did not retire the actual linker metadata process");
+    require(cancelled.execution.status == ExecutionStatus::Cancelled && cancelled.execution.exitCode == 130,
+        "cancelled linker observation lost its cancellation result");
+    run.argv = {restored.emittedArtifacts.front().path.string()};
+    require(process::execute(run).exitCode == 41, "cancelled metadata query modified the published executable");
+  }
+#endif
 #if defined(VIX_ENGINE_TEST_ID_CXX) && defined(VIX_ENGINE_TEST_ID_AR)
   void archive_integration(const fs::path &self)
   {
@@ -175,6 +259,29 @@ namespace
 }
 int main(int argc, char **argv)
 {
+#if defined(VIX_ENGINE_TEST_ID_CXX)
+  if (fs::path{argv[0]}.filename() == "compiler")
+  {
+    process::Command command; command.argv = {VIX_ENGINE_TEST_ID_CXX};
+    for (int i = 1; i < argc; ++i) command.argv.emplace_back(argv[i]);
+    const auto controls = fs::path{argv[0]}.parent_path();
+    if (fs::exists(controls / "delay linker query") &&
+        std::find(command.argv.begin(), command.argv.end(), "-print-prog-name=ld") != command.argv.end())
+    {
+      write(controls / "query started", "started");
+      std::this_thread::sleep_for(std::chrono::seconds{2});
+      write(controls / "query completed", "completed");
+    }
+    const auto result = process::execute(command);
+    if (const auto destination = vix::env::get("VIX_TEST_INSERT_LINKER_AFTER_COMPILE"); destination && result.success() &&
+        std::find(command.argv.begin(), command.argv.end(), "-c") != command.argv.end() && !fs::exists(destination.value()))
+    {
+      copy_tool(argv[0], destination.value());
+      change(destination.value(), 'B', fs::last_write_time(destination.value()));
+    }
+    std::cout << result.output; return result.started ? result.exitCode : 127;
+  }
+#endif
   if (argc == 2 && std::string_view{argv[1]} == "-print-prog-name=ld")
   {
     const auto mode = vix::env::get("VIX_TOOL_IDENTITY_QUERY_MODE");
@@ -211,10 +318,16 @@ int main(int argc, char **argv)
     return result.started ? result.exitCode : 127;
   }
 #endif
+#if defined(VIX_ENGINE_TEST_ID_CXX) && defined(VIX_ENGINE_TEST_ID_LD)
+  if (argc == 2 && std::string_view{argv[1]} == "--selection")
+  { selection_integration(fs::absolute(argv[0])); return 0; }
+#endif
   const bool integrationOnly = argc == 2 && std::string_view{argv[1]} == "--integration";
   if (!integrationOnly) { primitive(fs::absolute(argv[0])); queries(fs::absolute(argv[0])); }
 #if defined(VIX_ENGINE_TEST_ID_CXX) && defined(VIX_ENGINE_TEST_ID_LD)
   integration(fs::absolute(argv[0]));
+  selection_integration(fs::absolute(argv[0]));
+  selection_during_compilation(fs::absolute(argv[0]));
 #endif
 #if defined(VIX_ENGINE_TEST_ID_CXX) && defined(VIX_ENGINE_TEST_ID_AR)
   if (!integrationOnly) archive_integration(fs::absolute(argv[0]));

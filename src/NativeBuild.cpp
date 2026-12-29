@@ -77,7 +77,8 @@ namespace vix::engine
     }
 
     bool retain_published_compile_inputs(const native::NativeBuildPlan &plan,
-        native::NativeBuildInputSnapshot &snapshot, std::string &diagnostic)
+        native::NativeBuildInputSnapshot &snapshot, std::string &diagnostic,
+        const process::ObservationOptions *observation)
     {
       InputFingerprintSession observations;
       ObjectCache cache(plan.buildRoot);
@@ -103,7 +104,7 @@ namespace vix::engine
           if (!retain(publication.source) || std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &file) { return !retain(file); }))
           { diagnostic = "cannot retain coherent published compilation inputs for inspection"; return false; }
         }
-      return native::native_input_snapshot_matches(snapshot, diagnostic);
+      return native::native_input_snapshot_matches(snapshot, diagnostic, observation);
     }
 
     struct StopObservation
@@ -140,6 +141,22 @@ namespace vix::engine
       const Options &options, const process::detail::SignalScope *signals) const
   {
     NativePlanExecution result;
+    struct QueryStop
+    {
+      const process::detail::SignalScope *signals;
+      static bool stopped(void *context) noexcept
+      { const auto *scope = static_cast<const QueryStop *>(context)->signals; return scope && scope->signal() != 0; }
+    } queryStop{signals};
+    process::ObservationOptions metadataObservation;
+    metadataObservation.stopRequested = options.stopRequested;
+    metadataObservation.stopContext = &queryStop;
+    metadataObservation.pollStop = QueryStop::stopped;
+    const auto cancelled = [&] { return (options.stopRequested && options.stopRequested->load()) || QueryStop::stopped(&queryStop); };
+    const auto validationFailure = [&](std::string message) {
+      const bool interrupted = cancelled();
+      fail(result, interrupted ? "native Engine build cancelled" : std::move(message),
+          interrupted ? ExecutionStatus::Cancelled : ExecutionStatus::Failed, interrupted ? 130 : 1);
+    };
     if (!plan.valid())
     { fail(result, plan.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
     if (!native::native_plan_artifact_ownership_matches(plan, result.diagnostic))
@@ -152,9 +169,9 @@ namespace vix::engine
       return result;
     }
     if (!(plan.tasks.empty() ? native::detail::native_configuration_matches_without_namespaces(plan, result.diagnostic) :
-          native::native_plan_configuration_matches(plan, result.diagnostic)))
+          native::native_plan_configuration_matches(plan, result.diagnostic, &metadataObservation)))
     {
-      fail(result, result.diagnostic);
+      validationFailure(result.diagnostic);
       // A valid, ownership-checked plan can already own empty staging
       // directories. Retire them even when its inputs changed before execution.
       std::string cleanupDiagnostic;
@@ -226,9 +243,10 @@ namespace vix::engine
     std::optional<native::NativeBuildInputSnapshot> publishedInputs;
     if (!plan.inspections.empty()) publishedInputs.emplace();
     result.published = native::publish_native_plan_outputs(plan, result.execution, result.diagnostic,
-        publishedInputs ? &*publishedInputs : nullptr);
+        publishedInputs ? &*publishedInputs : nullptr, &metadataObservation);
     if (!previousFailure.empty() && !result.execution.success()) result.diagnostic = previousFailure;
-    if (!result.published && result.execution.success()) fail(result, result.diagnostic);
+    if (!result.published && result.execution.success())
+      validationFailure(result.diagnostic);
     if (result.published && ((options.stopRequested && options.stopRequested->load()) ||
         (signals && signals->signal())))
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
@@ -237,8 +255,8 @@ namespace vix::engine
     if (result.success() && !plan.inspections.empty())
     {
       auto &inputs = *publishedInputs;
-      if (!retain_published_compile_inputs(plan, inputs, result.diagnostic))
-      { result.published = false; fail(result, result.diagnostic); return result; }
+      if (!retain_published_compile_inputs(plan, inputs, result.diagnostic, &metadataObservation))
+      { result.published = false; validationFailure(result.diagnostic); return result; }
       auto inspectionOptions = options;
       inspectionOptions.projectDir = plan.projectRoot; inspectionOptions.buildDir = plan.buildRoot;
       inspectionOptions.tasks.clear();
@@ -270,9 +288,9 @@ namespace vix::engine
       if (status != ExecutionStatus::Succeeded || exit != 0)
       { result.published = false; fail(result, "native artifact inspection failed", status, exit ? exit : 1); return result; }
       if (!result.success() || inspected.size() != plan.inspections.size() ||
-          !native::native_plan_configuration_matches(plan, result.diagnostic) ||
-          !native::native_input_snapshot_matches(inputs, result.diagnostic))
-      { result.published = false; fail(result, result.diagnostic.empty() ? "native artifact inspection is incomplete" : result.diagnostic); return result; }
+          !native::native_plan_configuration_matches(plan, result.diagnostic, &metadataObservation) ||
+          !native::native_input_snapshot_matches(inputs, result.diagnostic, &metadataObservation))
+      { result.published = false; validationFailure(result.diagnostic.empty() ? "native artifact inspection is incomplete" : result.diagnostic); return result; }
     }
     if (result.success() && (!plan.emittedArtifacts.empty() || !inspected.empty()))
     {

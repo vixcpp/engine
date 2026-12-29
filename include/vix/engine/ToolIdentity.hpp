@@ -81,9 +81,9 @@ namespace vix::engine
         std::to_string(size) + ':' + vix::engine::file_time_ticks_decimal(modified) + ":content-v1:" + *content;
   }
 
-  // Ask a binary compiler driver where it will look for its linker. Do not
-  // execute script wrappers during planning: their arguments may trigger
-  // compilation side effects or a long-running build before cancellation is armed.
+  // Generic identity lookups do not execute arbitrary script wrappers. Native
+  // planning can opt in after qualifying a GNU-compatible compiler: those
+  // explicit metadata queries own empty stdin, bounded capture and cancellation.
   inline std::string linker_file_identity(std::string_view compiler,
                                           std::string_view selection,
                                           const std::vector<std::string> &linkOptions = {},
@@ -91,7 +91,8 @@ namespace vix::engine
                                           const std::filesystem::path &workingDirectory = {},
                                           const native::NativeToolchainEnvironment *environment = nullptr,
                                           InputFingerprintSession *fingerprints = nullptr,
-                                          std::map<std::filesystem::path, std::string> *observations = nullptr)
+                                          std::map<std::filesystem::path, std::string> *observations = nullptr,
+                                          bool allowScriptQuery = false)
   {
     if (compiler.empty()) return "unresolved-compiler-linker";
 #ifdef _WIN32
@@ -101,6 +102,7 @@ namespace vix::engine
     (void)environment;
     (void)fingerprints;
     (void)observations;
+    (void)allowScriptQuery;
     return "compiler-selected:" + std::string{compiler} + ':' + std::string{selection};
 #else
     const std::string linker = linker_executable_name(selection);
@@ -110,7 +112,7 @@ namespace vix::engine
       return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
     std::ifstream input(*selectedCompiler, std::ios::binary);
     char magic[2]{};
-    if (input.read(magic, sizeof(magic)) && magic[0] == '#' && magic[1] == '!')
+    if (input.read(magic, sizeof(magic)) && magic[0] == '#' && magic[1] == '!' && !allowScriptQuery)
       return "compiler-script-linker:" + executable_file_identity(compiler, workingDirectory, environment, fingerprints, observations) + ':' + linker;
     vix::engine::process::Command query;
     query.argv = {selectedCompiler->string()};
