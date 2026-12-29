@@ -12,6 +12,7 @@
 #include "GeneratedFilesOperation.hpp"
 #include "NativeCompilerArguments.hpp"
 #include "NativeMacroDefinition.hpp"
+#include "CompilerProbeInputs.hpp"
 
 #include <vix/engine/CompilationPolicy.hpp>
 #include <vix/engine/ToolIdentity.hpp>
@@ -1344,6 +1345,26 @@ namespace vix::engine::native
         (!plan.cCompiler.empty() && !retainCompiler(plan.cCompiler, cCompilerBefore)))
     { plan.issues.push_back("native compiler changed or cannot be observed reliably during planning"); return plan; }
     plan.compilerObservations = compilerObservations;
+    const auto retainProbe = [&](const NativeToolchainIdentity *toolchain) {
+      if (!toolchain) return true;
+      for (const auto &[path, hash] : toolchain->probeInputHashes)
+      {
+        if (toolFingerprints.sha256_file_identity_bounded(path, detail::CompilerProbeInputs::fileBytes) != hash) return false;
+        const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(),
+            [&](const auto &input) { return input.path == path; });
+        if (previous == plan.toolchainInputs.end()) plan.toolchainInputs.push_back({path, hash, false, {}, {}, {}, detail::CompilerProbeInputs::fileBytes});
+        else if (previous->sha256 != hash) return false;
+      }
+      for (const auto &[path, expected] : toolchain->probeObservations)
+      {
+        if (toolFingerprints.file_observation_identity(path) != expected) return false;
+        const auto [previous, inserted] = compilerObservations->emplace(path, expected);
+        if (!inserted && previous->second != expected) return false;
+      }
+      return true;
+    };
+    if (!retainProbe(targetToolchain) || !retainProbe(cToolchain))
+    { plan.issues.push_back("compiler metadata inputs changed after their observed probe"); return plan; }
     const std::string buildFingerprint = sha256_hex(
         std::string{"native-machine-output-validation-v1\n"} +
         (role == NativeBuildRole::host ? std::string{"host\n"} : std::string{}) + plan.compilerIdentity + "\ncompiler-content-v1:" + *compilerContent + ":" + *cCompilerContent + "\n" + std::string{profile} + "\n" +

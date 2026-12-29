@@ -1,5 +1,7 @@
 #include <vix/engine/NativeToolchain.hpp>
 #include "FileReplacement.hpp"
+#include "CompilerProbeInputs.hpp"
+#include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -22,7 +24,7 @@ namespace vix::engine::native
   namespace fs = std::filesystem;
   namespace
   {
-    constexpr std::size_t identityCacheLimit = 16 * 1024;
+    constexpr std::size_t identityCacheLimit = 1024 * 1024;
     std::optional<std::string> read_identity_cache(const fs::path &path)
     {
       std::error_code error;
@@ -310,6 +312,11 @@ namespace vix::engine::native
 #endif
       std::error_code ec;
       NativeToolchainIdentity identity;
+      const auto workingRoot = fs::absolute(projectRoot.empty() ? fs::path{"."} : projectRoot, ec);
+      if (ec) { identity.compilerFamily = "unknown"; return identity; }
+      InputFingerprintSession ownedInputs;
+      auto &inputs = fingerprints ? *fingerprints : ownedInputs;
+      detail::CompilerProbeInputs probeInputs;
       if (const auto resolved = vix::engine::native::resolve_native_executable(fs::path{command}, projectRoot, environment))
         identity.compilerPath = resolved->string();
       if (identity.compilerPath.empty())
@@ -340,8 +347,6 @@ namespace vix::engine::native
       std::optional<std::string> compilerObservation;
       if (!identity.compilerPath.starts_with("unresolved-sha256:"))
       {
-        InputFingerprintSession ownedInputs;
-        auto &inputs = fingerprints ? *fingerprints : ownedInputs;
         compilerObservation = inputs.file_observation_identity(identity.compilerPath);
         const auto content = inputs.file_content_identity(identity.compilerPath);
         if (!content || !inputs.valid())
@@ -359,6 +364,16 @@ namespace vix::engine::native
         if (!environment->issue().empty()) { identity.compilerFamily = "unknown"; return identity; }
         identityCache += ".env-" + environment->identity();
       }
+      // Include inherited search configuration too. A closed environment is
+      // already bounded/validated; inherited values are hashed, never logged.
+      std::string probeEnvironment;
+      for (const auto *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
+          "GCC_EXEC_PREFIX", "COMPILER_PATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"})
+      {
+        const auto value = native_environment_value(environment, name);
+        probeEnvironment += std::string{name} + ':' + (value ? std::to_string(value->size()) + ':' + *value : "absent") + '\n';
+      }
+      const auto probeEnvironmentIdentity = sha256_hex(probeEnvironment);
       // A script may select its real compiler or flags from the environment
       // without changing its own file. Reprobe it before using SDK ABI data.
       if (identity.executableStatAvailable && !scriptCompiler)
@@ -371,7 +386,8 @@ namespace vix::engine::native
           {
             const auto cached = input ? nlohmann::json::parse(*input, nullptr, false, true) : nlohmann::json{};
             if (cached.is_object() && !cached.is_discarded() &&
-                cached.value("schema", std::string{}) == "native-toolchain-identity-v4" &&
+                cached.value("schema", std::string{}) == "native-toolchain-identity-v5" &&
+                cached.value("probe_environment", std::string{}) == probeEnvironmentIdentity &&
                 cached.value("compiler_path", std::string{}) == identity.compilerPath &&
                 cached.value("executable_size", std::uintmax_t{}) == identity.executableSize &&
                 cached.value("executable_mtime_ticks", std::int64_t{}) == identity.executableMtimeTicks &&
@@ -390,7 +406,24 @@ namespace vix::engine::native
               };
               NativeDataLayout facts{width("pointer_bytes"), width("long_bytes"), width("char_bits"),
                   layout.at("byte_order").get<std::string>(), layout.at("arm_calling_convention").get<std::string>()};
-              if (facts.valid())
+              const auto readInputs = [&](const char *field, auto &destination, std::size_t limit, bool content) {
+                if (!cached.contains(field) || !cached.at(field).is_object() || cached.at(field).size() > limit) return false;
+                for (auto item = cached.at(field).begin(); item != cached.at(field).end(); ++item)
+                {
+                  if (item.key().size() > detail::CompilerProbeInputs::pathLimit || item.key().find('\0') != std::string::npos ||
+                      !item.value().is_string()) return false;
+                  const auto value = item.value().get<std::string>();
+                  if (value.empty() || value.size() > 4096 || (content && (value.size() != 64 ||
+                      !std::all_of(value.begin(), value.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); })))) return false;
+                  const fs::path path{std::u8string{item.key().begin(), item.key().end()}};
+                  if (!path.is_absolute() || !destination.emplace(path, value).second) return false;
+                }
+                return true;
+              };
+              const bool inputRecord = readInputs("probe_inputs", probeInputs.files, detail::CompilerProbeInputs::fileLimit, true) &&
+                  readInputs("probe_observations", probeInputs.observations, detail::CompilerProbeInputs::observationLimit, false) &&
+                  (mode == NativeToolchainProbeMode::compiler_only || (!probeInputs.files.empty() && !probeInputs.observations.empty()));
+              if (facts.valid() && inputRecord && probeInputs.matches(inputs))
               {
                 identity.dataLayout = std::move(facts);
                 identity.compilerFamily = cached.at("compiler_family").get<std::string>();
@@ -409,14 +442,20 @@ namespace vix::engine::native
       if (identity.compilerFamily.empty() &&
           !identity.compilerPath.starts_with("unresolved-sha256:"))
       {
-        // One verbose preprocessing probe supplies compiler and standard-library
-        // identity, including flags inserted by a fixed compiler wrapper.
+        probeInputs = {};
+        // Verbose preprocessing supplies compiler and standard-library facts,
+        // including flags inserted by a fixed compiler wrapper.
         vix::engine::process::Command probe;
+        probe.mergeStdErr = false;
+        detail::CompilerToolQueryDirectory temporary;
+        if (temporary.path.empty()) { identity.compilerFamily = "unknown"; return identity; }
+        const auto dependencyReport = temporary.path / "probe.d";
         probe.argv = {identity.compilerPath, "-v", "-dM"};
         if (mode == NativeToolchainProbeMode::standard_library)
-          probe.argv.insert(probe.argv.end(), {"-include", language == NativeLanguage::c ? "stddef.h" : "string"});
+          probe.argv.insert(probe.argv.end(), {"-MD", "-MF", dependencyReport.string(), "-MT", "vix-toolchain-probe",
+              "-include", language == NativeLanguage::c ? "stddef.h" : "string"});
         probe.argv.insert(probe.argv.end(), {"-E", "-x", language == NativeLanguage::c ? "c" : "c++", "-"});
-        probe.workingDirectory = projectRoot;
+        probe.workingDirectory = workingRoot;
         probe.environment.emplace_back("LC_ALL", "C");
         if (environment) environment->apply(probe);
         // Probing owns an empty source stream. Never inherit a terminal or a
@@ -429,7 +468,34 @@ namespace vix::engine::native
         options.retainedBytes = std::min(options.retainedBytes, std::size_t{1024 * 1024});
         if (options.timeout == std::chrono::milliseconds::zero() || options.timeout > std::chrono::seconds{15})
           options.timeout = std::chrono::seconds{15};
-        const auto observed = process::observe(probe, options);
+        const auto deadline = std::chrono::steady_clock::now() + options.timeout;
+        auto observed = process::observe(probe, options);
+        const auto complete = [](const process::Observation &value) {
+          return value.started && value.exitCode == 0 && value.evidenceComplete && value.captureComplete &&
+              value.inputComplete && !value.interrupted && !value.timedOut;
+        };
+        if (complete(observed) && mode == NativeToolchainProbeMode::standard_library)
+        {
+          // The discovery run names the finite inputs. The second run binds
+          // facts to observations acquired before and after actual consumption.
+          probeInputs = {};
+          InputFingerprintSession before;
+          if (!probeInputs.capture(dependencyReport, observed.stderrEvidence, workingRoot, before))
+          { identity.compilerFamily = "unknown"; return identity; }
+          const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+          if (remaining <= std::chrono::milliseconds::zero())
+          { identity.compilerFamily = "unknown"; return identity; }
+          options.timeout = remaining;
+          const auto verified = process::observe(probe, options);
+          detail::CompilerProbeInputs afterInputs;
+          InputFingerprintSession after;
+          if (!complete(verified) || !probeInputs.matches(after) ||
+              !afterInputs.capture(dependencyReport, verified.stderrEvidence, workingRoot, after) ||
+              afterInputs.files != probeInputs.files || afterInputs.observations != probeInputs.observations ||
+              verified.stdoutEvidence != observed.stdoutEvidence)
+          { identity.compilerFamily = "unknown"; return identity; }
+          observed = verified;
+        }
         process::Result result;
         result.started = observed.started && observed.evidenceComplete && observed.captureComplete &&
             observed.inputComplete && !observed.interrupted && !observed.timedOut;
@@ -482,6 +548,11 @@ namespace vix::engine::native
         }
       }
       if (identity.compilerFamily.empty()) identity.compilerFamily = "unknown";
+      if (identity.compilerFamily != "unknown")
+      {
+        identity.probeInputHashes = probeInputs.files;
+        identity.probeObservations = probeInputs.observations;
+      }
       if (identity.compilerVersion.empty()) identity.compilerVersion = "unknown";
       if (identity.compilerTarget.empty()) identity.compilerTarget = "unknown";
       if (mode == NativeToolchainProbeMode::compiler_only)
@@ -495,7 +566,8 @@ namespace vix::engine::native
         try
         {
           nlohmann::json cached{
-            {"schema", "native-toolchain-identity-v4"},
+            {"schema", "native-toolchain-identity-v5"},
+            {"probe_environment", probeEnvironmentIdentity},
             {"compiler_path", identity.compilerPath},
             {"executable_size", identity.executableSize},
             {"executable_mtime_ticks", identity.executableMtimeTicks},
@@ -508,6 +580,10 @@ namespace vix::engine::native
             {"data_layout", {{"pointer_bytes", identity.dataLayout.pointerBytes}, {"long_bytes", identity.dataLayout.longBytes},
               {"char_bits", identity.dataLayout.charBits}, {"byte_order", identity.dataLayout.byteOrder},
               {"arm_calling_convention", identity.dataLayout.armCallingConvention}}}};
+          cached["probe_inputs"] = nlohmann::json::object();
+          for (const auto &[path, hash] : probeInputs.files) cached["probe_inputs"][path.generic_string()] = hash;
+          cached["probe_observations"] = nlohmann::json::object();
+          for (const auto &[path, value] : probeInputs.observations) cached["probe_observations"][path.generic_string()] = value;
           bool changed = false;
           (void)write_text_if_changed(
               identityCache, cached.dump(2) + "\n", changed);
@@ -523,6 +599,8 @@ namespace vix::engine::native
         tool.cxxStandardLibrary + "\n" + tool.libstdcxxAbi + "\n" + std::to_string(tool.executableSize) + ":" + std::to_string(tool.executableMtimeTicks);
     if (!tool.executableContentIdentity.empty()) result += "\ncompiler-content-v1:" + tool.executableContentIdentity;
     result += "\n" + tool.dataLayout.identity();
+    for (const auto &[path, hash] : tool.probeInputHashes)
+      result += "\nprobe-input:" + std::to_string(path.generic_string().size()) + ":" + path.generic_string() + ":" + hash;
     return result;
   }
 

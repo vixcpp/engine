@@ -50,6 +50,8 @@ namespace vix::engine::native
       }
       if (!toolchain.buildEnvironmentIdentity.empty())
         append_field(canonical, toolchain.buildEnvironmentIdentity);
+      for (const auto &[path, hash] : toolchain.probeInputHashes)
+      { append_field(canonical, "probe-input"); append_field(canonical, path.generic_string()); append_field(canonical, hash); }
       append_field(canonical, generator);
       append_field(canonical, vix::engine::sanitizer_mode_name(diagnosticMode));
       return sha256_hex(canonical).substr(0, 32);

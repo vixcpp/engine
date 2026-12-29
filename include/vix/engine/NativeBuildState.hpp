@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <map>
 
 #include <vix/engine/SanitizerMode.hpp>
 
@@ -39,6 +40,11 @@ namespace vix::engine::native
     // Existing local content fingerprint, not an authentication claim.
     std::string executableContentIdentity{};
     NativeDataLayout dataLayout{};
+    // Finite observed inputs to the compiler's metadata probe, not a complete
+    // SDK/runtime closure. Bytes authorize persistent reuse; native observations
+    // bind those facts to this operation and are rechecked before publication.
+    std::map<std::filesystem::path, std::string> probeInputHashes{};
+    std::map<std::filesystem::path, std::string> probeObservations{};
   };
 
   struct NativeBuildStateContext

@@ -64,12 +64,29 @@ int main(int argc, char **argv)
     std::ofstream record(fs::path{argv[0]}.parent_path() / "probe-record", std::ios::binary | std::ios::app);
     record << fs::current_path().generic_string() << '\n' << input.size() << '\n' << arguments;
     record.close();
+    if (mode == "mutate-input")
+    {
+      const auto dependency = fs::absolute(argv[0]).parent_path() / "probe-input";
+      const auto bytes = read(dependency);
+      std::ofstream changed(dependency); changed << bytes << 'x';
+    }
+    for (int index = 1; index + 1 < argc; ++index)
+      if (std::string_view{argv[index]} == "-MF" && mode != "missing-report")
+      {
+        std::ofstream report(argv[index + 1]);
+        report << "vix-toolchain-probe: ";
+        for (const auto c : (fs::absolute(argv[0]).parent_path() / "probe-input").generic_string())
+        { if (c == '$') report << '$'; else if (c == ' ' || c == '#' || c == ':' || c == '\\') report << '\\'; report << c; }
+        report << '\n';
+      }
     std::cout << "clang version 17.0.0\nTarget: x86_64-unknown-linux-gnu\n"
                  "#define __GLIBCXX__ 20260101\n#define _GLIBCXX_USE_CXX11_ABI 1\n";
     std::cout << "#define __SIZEOF_POINTER__ " << (mode == "layout-mismatch" ? (sizeof(void *) == 8 ? 4 : 8) : sizeof(void *))
               << "\n#define __SIZEOF_LONG__ " << sizeof(long) << "\n#define __CHAR_BIT__ " << CHAR_BIT
               << "\n#define __BYTE_ORDER__ " << (std::endian::native == std::endian::little ? "__ORDER_LITTLE_ENDIAN__" : "__ORDER_BIG_ENDIAN__") << '\n';
     if (mode == "layout-malformed") std::cout << "#define __SIZEOF_POINTER__ 9999999999999999999999999999\n";
+    std::cerr << "#include <...> search starts here:\n " << fs::absolute(argv[0]).parent_path().generic_string()
+              << "\nEnd of search list.\n";
 
     return 0;
   }
@@ -83,6 +100,7 @@ int main(int argc, char **argv)
   vix::engine::tests::EnvGuard home("HOME"); home.set((project.path / "owned home").string());
   const auto compiler = tools.path / "compiler with spaces";
   fs::copy_file(fs::absolute(argv[0]), compiler);
+  { std::ofstream input(tools.path / "probe-input"); input << "compiler-owned probe input\n"; }
   vix::engine::process::ObservationOptions observation;
   observation.standardInput = "unrelated caller input";
   std::atomic<unsigned> leaked{0};
@@ -182,6 +200,16 @@ int main(int argc, char **argv)
       n::NativeLanguage::cxx, nullptr, state.path, nullptr, n::NativeToolchainProbeMode::compiler_only);
   require(compilerOnly.dataLayout == identity.dataLayout && compilerOnly.cxxStandardLibrary == "unknown" &&
       compilerOnly.libstdcxxAbi == "unknown", "compiler-only probing confused data-layout facts with standard-library ABI");
+  for (const auto *modeName : {"missing-report", "mutate-input"})
+  {
+    Root inputState;
+    { std::ofstream mode(tools.path / "mode"); mode << modeName; }
+    const auto invalidInputs = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, inputState.path);
+    require(invalidInputs.compilerFamily == "unknown" && !fs::exists(n::native_toolchain_identity_cache_path(inputState.path)),
+        "missing or changing probe dependencies became a certified compiler identity");
+    fs::remove(tools.path / "mode");
+  }
   Root cState;
   const auto c = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
       n::NativeLanguage::c, nullptr, cState.path);
@@ -217,7 +245,7 @@ int main(int argc, char **argv)
   Root invalidState;
   const auto cache = n::native_toolchain_identity_cache_path(invalidState.path);
   fs::create_directories(cache.parent_path());
-  { std::ofstream oversized(cache); oversized << std::string(1024 * 1024, 'x'); }
+  { std::ofstream oversized(cache); oversized << std::string(1024 * 1024 + 1, 'x'); }
   const auto recovered = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
       n::NativeLanguage::cxx, nullptr, invalidState.path);
   require(recovered.compilerFamily == "clang" && fs::file_size(cache) < 16 * 1024,
@@ -278,5 +306,40 @@ int main(int argc, char **argv)
       n::NativeLanguage::cxx, nullptr, realState.path);
   require((real.compilerFamily == "gcc" || real.compilerFamily == "clang") && real.compilerVersion != "unknown",
       "real compiler identity probe failed with an empty piped input");
+  {
+    Root selectedHeaders, replacementHeaders, abiState;
+    const auto writeAbi = [](const fs::path &root, char abi) {
+      std::ofstream header(root / "string");
+      header << "#define __GLIBCXX__ 20260101\n#define _GLIBCXX_USE_CXX11_ABI " << abi << '\n';
+    };
+    writeAbi(selectedHeaders.path, '1'); writeAbi(replacementHeaders.path, '0');
+    vix::engine::tests::EnvGuard searchHeaders("CPLUS_INCLUDE_PATH"); searchHeaders.set(selectedHeaders.path.string());
+    const auto initialAbi = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
+        n::NativeLanguage::cxx, nullptr, abiState.path);
+    require(initialAbi.libstdcxxAbi == "1", "real probe did not use the selected standard-library header fixture");
+    searchHeaders.set(replacementHeaders.path.string());
+    const auto replacedAbi = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
+        n::NativeLanguage::cxx, nullptr, abiState.path);
+    require(replacedAbi.libstdcxxAbi == "0", "persistent compiler identity ignored an inherited include-environment change");
+    const auto stamp = fs::last_write_time(replacementHeaders.path / "string");
+    writeAbi(replacementHeaders.path, '1'); fs::last_write_time(replacementHeaders.path / "string", stamp);
+    const auto mutatedAbi = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
+        n::NativeLanguage::cxx, nullptr, abiState.path);
+    require(mutatedAbi.libstdcxxAbi == "1", "persistent compiler identity ignored changed SDK bytes with restored size and time");
+    fs::create_directory(replacementHeaders.path / "bits");
+    { std::ofstream header(replacementHeaders.path / "string");
+      header << "#include <bits/abi_fixture.h>\n#define __GLIBCXX__ 20260101\n"; }
+    { std::ofstream header(replacementHeaders.path / "bits/abi_fixture.h"); header << "#define _GLIBCXX_USE_CXX11_ABI 1\n"; }
+    fs::remove(selectedHeaders.path / "string");
+    searchHeaders.set(selectedHeaders.path.string() + ":" + replacementHeaders.path.string());
+    const auto beforeShadow = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
+        n::NativeLanguage::cxx, nullptr, abiState.path);
+    require(beforeShadow.libstdcxxAbi == "1", "nested SDK include fixture did not establish its original ABI");
+    fs::create_directory(selectedHeaders.path / "bits");
+    { std::ofstream header(selectedHeaders.path / "bits/abi_fixture.h"); header << "#define _GLIBCXX_USE_CXX11_ABI 0\n"; }
+    const auto afterShadow = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
+        n::NativeLanguage::cxx, nullptr, abiState.path);
+    require(afterShadow.libstdcxxAbi == "0", "a new higher-priority nested SDK header did not invalidate cached compiler facts");
+  }
   std::cout << "native toolchain probe tests passed\n";
 }

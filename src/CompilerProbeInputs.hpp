@@ -1,0 +1,127 @@
+#ifndef VIX_ENGINE_COMPILER_PROBE_INPUTS_HPP
+#define VIX_ENGINE_COMPILER_PROBE_INPUTS_HPP
+#include <vix/engine/DependencyFile.hpp>
+#include <vix/engine/NativeBuildState.hpp>
+#include <vix/engine/ObjectCache.hpp>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+
+namespace vix::engine::native::detail
+{
+  // The finite include closure actually reported by one compiler probe. This
+  // does not enumerate an SDK or claim a hermetic compiler/runtime closure.
+  struct CompilerProbeInputs
+  {
+    static constexpr std::size_t fileLimit = 512, observationLimit = 2048, pathLimit = 4096;
+    static constexpr std::uintmax_t fileBytes = 4 * 1024 * 1024, totalBytes = 32 * 1024 * 1024;
+    std::map<std::filesystem::path, std::string> files, observations;
+
+    bool matches(InputFingerprintSession &inputs) const
+    {
+      std::uintmax_t bytes = 0;
+      for (const auto &[file, hash] : files)
+      {
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(file, error) || error) return false;
+        const auto size = std::filesystem::file_size(file, error);
+        if (error || size > fileBytes || size > totalBytes - bytes) return false;
+        bytes += size;
+        if (inputs.sha256_file_identity_bounded(file, fileBytes) != hash) return false;
+      }
+      for (const auto &[path, expected] : observations)
+        if (inputs.file_observation_identity(path) != expected) return false;
+      return inputs.valid();
+    }
+
+    bool capture(const std::filesystem::path &report, std::string_view output,
+        const std::filesystem::path &workingDirectory, InputFingerprintSession &inputs)
+    {
+      namespace fs = std::filesystem;
+      const auto parsed = read_dependency_file(report);
+      if (!parsed || parsed->target != "vix-toolchain-probe" || parsed->dependencies.size() > fileLimit) return false;
+      std::vector<fs::path> roots{workingDirectory};
+      bool includes = false, searchComplete = false;
+      for (std::size_t begin = 0; begin < output.size();)
+      {
+        const auto end = output.find('\n', begin);
+        auto line = output.substr(begin, end == output.npos ? output.size() - begin : end - begin);
+        if (line.ends_with('\r')) line.remove_suffix(1);
+        if (line == "#include <...> search starts here:" || line == "#include \"...\" search starts here:") includes = true;
+        else if (line == "End of search list.") { searchComplete = includes; includes = false; }
+        else if (includes && !line.empty() && line.front() == ' ')
+        {
+          line.remove_prefix(1);
+          if (line.ends_with(" (framework directory)")) line.remove_suffix(std::string_view{" (framework directory)"}.size());
+          if (line.size() > pathLimit || roots.size() >= 64) return false;
+          const fs::path directory{std::u8string{line.begin(), line.end()}};
+          auto root = (directory.is_absolute() ? directory : workingDirectory / directory).lexically_normal();
+          // `.` and a trailing slash must denote the same directory while
+          // walking candidate parents; neither is a distinct lookup scope.
+          if (!root.has_filename() && root != root.root_path()) root = root.parent_path();
+          roots.push_back(std::move(root));
+        }
+        if (end == output.npos) break;
+        begin = end + 1;
+      }
+      if (!searchComplete || includes) return false;
+      const auto observe = [&](const fs::path &path) {
+        if (path.native().size() > pathLimit || observations.size() >= observationLimit) return false;
+        const auto value = inputs.file_observation_identity(path);
+        if (!value) return false;
+        const auto [old, inserted] = observations.emplace(path, *value);
+        return inserted || old->second == *value;
+      };
+      const auto observeDirectory = [&](fs::path directory) {
+        // Missing search roots need the nearest existing ancestor too, so
+        // creation/removal cannot disappear between two observations.
+        for (;;)
+        {
+          if (!observe(directory)) return false;
+          std::error_code error;
+          if (fs::exists(directory, error) && !error) return true;
+          if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
+          const auto parent = directory.parent_path();
+          if (parent.empty() || parent == directory) return false;
+          directory = parent;
+        }
+      };
+      for (const auto &root : roots) if (!observeDirectory(root)) return false;
+      std::uintmax_t bytes = 0;
+      for (const auto &dependency : parsed->dependencies)
+      {
+        const auto file = dependency.is_absolute() ? dependency : workingDirectory / dependency;
+        std::error_code error;
+        if (!fs::is_regular_file(file, error) || error) return false;
+        const auto size = fs::file_size(file, error);
+        if (error || size > fileBytes || size > totalBytes - bytes) return false;
+        bytes += size;
+        const auto hash = inputs.sha256_file_identity_bounded(file, fileBytes);
+        if (!hash || !observe(file) || !observeDirectory(file.parent_path())) return false;
+        files.emplace(file, *hash);
+        // Observe candidate parent directories for shadowing in earlier
+        // search roots. This visits declared paths, never a recursive SDK tree.
+        for (const auto &root : roots)
+        {
+          const auto relative = file.lexically_relative(root);
+          if (relative.empty() || relative.is_absolute() || *relative.begin() == "..") continue;
+          for (const auto &candidateRoot : roots)
+          {
+            auto parent = (candidateRoot / relative).parent_path();
+            for (;;)
+            {
+              if (!observeDirectory(parent)) return false;
+              if (parent == candidateRoot) break;
+              const auto next = parent.parent_path();
+              if (next.empty() || next == parent) return false;
+              parent = next;
+            }
+          }
+        }
+      }
+      return inputs.valid();
+    }
+  };
+}
+#endif

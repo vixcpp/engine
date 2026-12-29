@@ -19,7 +19,7 @@ namespace vix::engine::detail
   inline std::string artifact_directory_lock_key(const std::string &value)
   {
     std::uint64_t hash = 1469598103934665603ull;
-    for (const unsigned char byte : value) { hash ^= byte; hash *= 1099511628211ull; }
+    for (const char byte : value) { hash ^= static_cast<unsigned char>(byte); hash *= 1099511628211ull; }
     std::ostringstream output; output << std::hex;
     output.width(16); output.fill('0'); output << hash;
     return output.str();

@@ -266,10 +266,20 @@ compiler bytes can reuse the matching context. `native_toolchain_identity_materi
 provides the shared representation used by Engine, host tools and frontends.
 This is local build identity, not compiler authenticity or complete SDK/runtime
 provenance; script wrappers still require fresh probing. Probe records are
-bounded to 16 KiB, reject metadata symlinks, and are atomically
+bounded to 1 MiB, reject metadata symlinks, and are atomically
 replaced through an owned staging directory. Concurrent complete records remain
 safe optimization hints; normal Engine builds retain their transaction lock.
 A compiler replaced during observation cannot certify mismatched probe facts.
+Standard-library probes retain the headers actually reported by the compiler,
+their SHA-256 content identities and bounded native lookup observations.
+Inherited include/search environment changes invalidate the probe record too.
+A discovery run and a second verified run bind newly observed facts to stable
+inputs; warm reuse verifies those inputs without running the probe again.
+The same observations reach native planning and publication. Limits are 512
+reported files, 4 MiB per file, 32 MiB of header bytes, 64 search roots and 2,048
+path observations. Candidate lookup parents are observed without recursively
+enumerating an SDK. These facts cover this probe's finite include closure,
+not every compiler internal, SDK file or runtime library.
 Optional `InputFingerprintSession` arguments share tool byte observations within
 one planning phase. Engine starts fresh phases after producer execution and at
 publication; no persistent metadata-only shortcut is introduced.
