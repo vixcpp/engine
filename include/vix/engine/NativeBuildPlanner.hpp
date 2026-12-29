@@ -239,6 +239,8 @@ namespace vix::engine::native
       std::string searchPath;
       std::vector<std::string> names;
       std::filesystem::path directory;
+      // Explicit inspected target. Empty retains the legacy host-only reader.
+      NativeSourcePlatform machinePlatform{};
     };
     // The produced ELF must retain its declared, relative runtime closure.
     std::vector<RuntimeRequirement> runtimeRequirements{};

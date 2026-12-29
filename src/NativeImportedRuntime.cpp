@@ -12,8 +12,16 @@ namespace vix::engine::native::detail
     constexpr std::uintmax_t libraryLimit = 64 * 1024 * 1024;
     // These are platform/compiler runtimes, not a fallback package provider.
     // Other backends must define their own explicit platform policy.
-    bool linux_platform_runtime(std::string_view name)
+    bool platform_runtime(std::string_view name, const NativeSourcePlatform &platform)
     {
+      if (platform.operatingSystem == NativeOperatingSystem::android)
+      {
+        // libc++_shared is a toolchain library, not an Android OS library. It
+        // must be an explicit provider if required by an imported closure.
+        constexpr std::array names{"libc.so", "libm.so", "libdl.so", "liblog.so", "libandroid.so", "libz.so"};
+        return std::find(names.begin(), names.end(), name) != names.end();
+      }
+      if (platform.operatingSystem != NativeOperatingSystem::linux_) return false;
       constexpr std::array names{"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
           "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"};
       return std::find(names.begin(), names.end(), name) != names.end();
@@ -58,7 +66,7 @@ namespace vix::engine::native::detail
   ImportedRuntimeLibraries inspect_imported_runtimes(NativeBuildPlan &plan,
       const std::map<std::string, const NativeTarget *> &targets,
       const std::set<std::string> &selected, NativeBuildRole role,
-      InputFingerprintSession &observations)
+      InputFingerprintSession &observations, const NativeSourcePlatform &platform)
   {
     ImportedRuntimeLibraries libraries;
     std::map<std::string, std::string> names;
@@ -75,10 +83,10 @@ namespace vix::engine::native::detail
       if (libraries.size() >= 256)
       { fail(name, "selected imported runtime closure exceeds 256 libraries"); return {}; }
       const auto &declaration = *target.runtime;
-      if (linux_platform_runtime(declaration.name))
+      if (platform_runtime(declaration.name, platform))
       { fail(name, "an imported provider cannot replace a platform runtime"); return {}; }
       for (const auto &system : declaration.system)
-        if (!linux_platform_runtime(system))
+        if (!platform_runtime(system, platform))
         { fail(name, "unsupported platform runtime dependency: " + system); return {}; }
       const auto [owner, unique] = names.emplace(declaration.name, name);
       if (!unique)
@@ -102,7 +110,7 @@ namespace vix::engine::native::detail
       total += size;
       const auto before = observations.sha256_file_identity_bounded(file, libraryLimit);
       std::string diagnostic;
-      const auto dynamic = before ? inspect_elf_dynamic(file, diagnostic) : std::nullopt;
+      const auto dynamic = before ? inspect_elf_dynamic(file, platform, diagnostic) : std::nullopt;
       // A fresh observation must not reuse evidence preceding binary inspection.
       const auto after = sha256_file_bounded(file, libraryLimit);
       if (!before || !after || before != after || !dynamic)
@@ -137,7 +145,7 @@ namespace vix::engine::native::detail
   }
   fs::path prepare_imported_runtime(NativeBuildPlan &plan, const std::string &consumer,
       const ImportedRuntimeLibraries &libraries, const std::map<std::string, const NativeTarget *> &targets,
-      bool retainSnapshot)
+      bool retainSnapshot, const NativeSourcePlatform &platform)
   {
     if (libraries.empty()) return {};
     RuntimeBundle bundle;
@@ -161,6 +169,7 @@ namespace vix::engine::native::detail
     requirement.artifact = plan.buildRoot / linux_native_artifact_names(*targets.at(consumer)).primary;
     requirement.searchPath = "$ORIGIN/" + directory.lexically_relative(plan.buildRoot).generic_string();
     requirement.directory = directory;
+    requirement.machinePlatform = platform;
     for (const auto &[name, source] : bundle.libraries)
     { (void)source; requirement.names.push_back(name); }
     plan.runtimeRequirements.push_back(std::move(requirement));

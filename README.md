@@ -201,7 +201,8 @@ scripts or missing/incompatible libraries fail explicitly. Limits are 512 files,
 128 MiB per runtime file, 256 MiB total runtime bytes, 128 search roots, 4,096
 observations and 16 KiB per supported linker script. It does not execute printed
 commands, enumerate a whole SDK, promise a hermetic compiler closure, deploy
-Android runtime libraries or execute target programs. Cross-target shared imports,
+Android runtime libraries or execute target programs. Android shared imports use
+the explicit runtime-closure contract below. Other cross-target shared imports,
 sanitizers and IPO still require their separate backend capability contracts.
 
 Explicit non-Linux triples can emit `preprocessed`, `assembly`, `object` and
@@ -1335,8 +1336,8 @@ retains its Linux host ELF64 admission policy. This metadata API does not enable
 cross shared imports by itself or establish complete runtime/ABI compatibility.
 The caller binds its result to source content and file observations.
 
-The current Linux ELF64 backend checks the actual host architecture, shared
-object type, SONAME and `DT_NEEDED` entries. Every non-platform dependency must
+The Linux backend and explicitly selected Android targets check the actual
+selected architecture, shared-object type, SONAME and `DT_NEEDED` entries. Every non-platform dependency must
 belong to this target's declared `uses` closure as an imported shared provider.
 Platform dependencies require explicit `runtime.system` declarations from the
 backend's finite C/C++ platform-runtime policy. Arbitrary third-party names do
@@ -1345,6 +1346,15 @@ conflict with another selected provider, SDK runtime or compiled shared target.
 Imported search paths must be absent or exactly `$ORIGIN`; absolute paths,
 implicit working-directory lookup and undeclared runtime dependencies fail.
 Imports depending on pending, locally compiled shared targets are not supported.
+
+Android imports admit `libc.so`, `libm.so`, `libdl.so`, `liblog.so`,
+`libandroid.so` and `libz.so` as explicitly declared OS dependencies. Other OS
+library policies still require SDK-aware admission. `libc++_shared.so` is not an
+OS dependency: a library needing it declares a transitive imported provider.
+If an import and the selected target driver provide the same runtime SONAME,
+their contents must match; a different provider fails before compiler/linker
+execution. Compiler-only emission does not materialize an unused runtime closure.
+The existing runtime publication bounds and ownership rules apply unchanged.
 
 Each consumer's imported closure is materialized through the existing runtime
 publisher under `.vix-runtime/<content-fingerprint>`, with its existing ownership
@@ -1355,7 +1365,10 @@ needs these libraries must retain the declared relative runtime search path.
 Missing owned copies can be materialized again; externally corrupted copies are
 reported, not silently trusted or repaired. This is not a loader sandbox: caller
 runtime environment overrides and dynamic `dlopen` behavior remain outside this
-static dependency contract. Host generator cache keys also bind the actual
+static dependency contract. Android deployment remains the caller's
+responsibility; in particular, Android supports `DT_RUNPATH` from API 24 onward,
+so a retained ELF search path is not proof of loader behavior on earlier devices.
+No Android target execution is implicit. Host generator cache keys also bind the actual
 materialized loader inputs, including those required by transitive host
 libraries. Mutation during execution cannot admit a generated result under an
 unchanged import-source identity. The platform runtime ABI must be compatible with the

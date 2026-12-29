@@ -18,12 +18,12 @@ namespace vix::engine::native::detail
   ImportedRuntimeLibraries inspect_imported_runtimes(NativeBuildPlan &plan,
       const std::map<std::string, const NativeTarget *> &targets,
       const std::set<std::string> &selected, NativeBuildRole role,
-      InputFingerprintSession &observations);
+      InputFingerprintSession &observations, const NativeSourcePlatform &platform);
   // Materialize the selected consumer's declared closure through the existing
   // runtime publisher, retaining inputs through process execution/publication.
   std::filesystem::path prepare_imported_runtime(NativeBuildPlan &plan,
       const std::string &consumer, const ImportedRuntimeLibraries &libraries,
       const std::map<std::string, const NativeTarget *> &targets,
-      bool retainSnapshot);
+      bool retainSnapshot, const NativeSourcePlatform &platform);
 }
 #endif

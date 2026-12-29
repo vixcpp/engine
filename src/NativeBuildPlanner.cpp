@@ -1083,7 +1083,7 @@ namespace vix::engine::native
     }
     if (role == NativeBuildRole::target && std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return targets.at(name)->hostTool; }))
     { plan.issues.push_back("host-tool targets are built for the host through generator references, not as target artifacts"); return plan; }
-    if (cross && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+    if (cross && selectedPlatform.operatingSystem != NativeOperatingSystem::android && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
         const auto &target = *targets.at(name); return target.artifact && target.kind == TargetKind::shared_library;
       }))
     { plan.issues.push_back("cross-target shared imports require target-aware runtime metadata, which is not yet supported"); return plan; }
@@ -1484,7 +1484,7 @@ namespace vix::engine::native
     for (const auto &source : generatedSourcePaths) namespacePolicy->generatedDirectories.insert(source.parent_path());
     plan.includeNamespacePolicy = namespacePolicy;
     detail::IncludeNamespaceSession includeNamespaces(*namespacePolicy, inputFingerprints);
-    const auto importedRuntimes = detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints);
+    const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints, selectedPlatform) : detail::ImportedRuntimeLibraries{};
     if (!plan.issues.empty()) return plan;
     const auto compilationPolicy =
         vix::engine::resolve_gnu_compilation_policy(profile, diagnostics);
@@ -2117,7 +2117,7 @@ namespace vix::engine::native
         return true;
       }
       const auto importedRuntimeDirectory = target.kind == TargetKind::static_library ? fs::path{} :
-          detail::prepare_imported_runtime(plan, name, importedRuntimes, targets, retainInputSnapshot);
+          detail::prepare_imported_runtime(plan, name, importedRuntimes, targets, retainInputSnapshot, selectedPlatform);
       if (!plan.issues.empty()) return false;
       std::vector<std::string> linkLibraries;
       std::vector<std::string> sdkLinkOptions;
@@ -2382,6 +2382,15 @@ namespace vix::engine::native
             toolFingerprints, observation, environment);
         if (!runtime.valid()) { plan.issues.push_back(runtime.issue); return false; }
         targetRuntimeIdentity = std::move(runtime.identity);
+        for (const auto &input : runtime.files)
+        {
+          std::string inspection;
+          const auto dynamic = inspect_elf_dynamic(input.path, selectedPlatform, inspection);
+          if (!dynamic || !dynamic->sharedLibrary || !dynamic->soname) continue;
+          for (const auto &[provider, library] : importedRuntimes)
+            if (library.declaration.name == *dynamic->soname && library.sha256 != input.sha256)
+            { plan.issues.push_back("imported runtime conflicts with the selected target toolchain library: " + provider); return false; }
+        }
         for (const auto &input : runtime.files)
         {
           const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(), [&](const auto &known) { return known.path == input.path; });
@@ -3023,13 +3032,13 @@ namespace vix::engine::native
                            link_input_evidence(publication.commandHash,
                                                publication.linkInputs, identities));
     }
-#if defined(__linux__)
     for (const auto &requirement : plan.runtimeRequirements)
     {
       auto candidate = requirement.artifact;
       for (const auto &publication : plan.publications)
         if (publication.finalPath == candidate) { candidate = publication.temporaryPath; break; }
-      const auto dynamic = inspect_elf_dynamic(candidate, diagnostic);
+      const auto dynamic = requirement.machinePlatform.operatingSystem && requirement.machinePlatform.architecture ?
+          inspect_elf_dynamic(candidate, requirement.machinePlatform, diagnostic) : inspect_elf_dynamic(candidate, diagnostic);
       if (!dynamic || (std::any_of(requirement.names.begin(), requirement.names.end(),
               [&](const auto &name) { return dynamic->needs_library(name); }) &&
           !dynamic->has_search_path(requirement.searchPath)))
@@ -3038,6 +3047,7 @@ namespace vix::engine::native
         discard_unpublished(); return false;
       }
     }
+#if defined(__linux__)
     if (plan.sdkUsage && !plan.sdkUsage->managedLibraries.empty())
     {
       bool needsManagedRuntime = false;
