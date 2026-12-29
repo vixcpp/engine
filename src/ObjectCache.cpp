@@ -48,6 +48,7 @@
 #include "FileReplacement.hpp"
 #include "ContentHashStream.hpp"
 #include "WindowsInputFile.hpp"
+#include "WindowsNamespace.hpp"
 
 namespace vix::engine
 {
@@ -900,6 +901,8 @@ namespace vix::engine
     return std::string{*readable ? "lookup-entry-v1:readable:" : "lookup-entry-v1:unreadable:"} +
         (*searchable ? "searchable:" : "unsearchable:") + std::to_string(static_cast<std::uintmax_t>(value.st_mode)) + ":" +
         std::to_string(static_cast<std::uintmax_t>(value.st_uid)) + ":" + std::to_string(static_cast<std::uintmax_t>(value.st_gid));
+#elif defined(_WIN32)
+    return detail::windows_namespace_entry_identity(path);
 #else
     (void)path;
     return std::nullopt;
@@ -921,6 +924,8 @@ namespace vix::engine
         std::to_string(static_cast<std::uintmax_t>(::getegid()));
     for (const auto group : groups) identity += ":" + std::to_string(static_cast<std::uintmax_t>(group));
     return identity;
+#elif defined(_WIN32)
+    return detail::windows_namespace_access_identity();
 #else
     return std::nullopt;
 #endif

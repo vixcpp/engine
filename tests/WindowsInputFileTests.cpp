@@ -1,4 +1,5 @@
 #include "../src/WindowsInputFile.hpp"
+#include "../src/WindowsNamespace.hpp"
 #include "../src/ContentHashStream.hpp"
 #include "../src/FileReplacement.hpp"
 #include <vix/engine/ObjectCache.hpp>
@@ -99,6 +100,33 @@ int main()
     require(absent && !absent->present && !absent->link.exists, "missing Windows input acquired an invented identity");
     const auto directory = d::observe_windows_input(root.path, false);
     require(directory && !directory->present && directory->link.directory, "Windows directory was mistaken for regular input content");
+    const auto principal = recovered.namespace_access_identity();
+    require(principal && recovered.namespace_access_identity() == principal,
+        "Windows primary security principal has no stable bounded observation");
+    const auto permissions = recovered.namespace_entry_identity(path);
+    require(permissions && recovered.namespace_entry_identity(path) == permissions &&
+        recovered.namespace_entry_identity(root.path).has_value(), "Windows lookup permissions cannot be observed");
+    write(path, b);
+    require(recovered.namespace_entry_identity(path) == permissions,
+        "ordinary byte changes contaminated the Windows namespace permission identity");
+    require(recovered.namespace_entry_identity(root.path / "missing") == "lookup-entry-v1:windows:missing",
+        "missing Windows lookup entry has no explicit identity");
+    const auto attributes = GetFileAttributesW(path.c_str());
+    require(attributes != INVALID_FILE_ATTRIBUTES && SetFileAttributesW(path.c_str(), attributes | FILE_ATTRIBUTE_READONLY),
+        "cannot change fixture lookup attributes");
+    const auto changedPermissions = recovered.namespace_entry_identity(path);
+    const auto restoredAttributes = SetFileAttributesW(path.c_str(), attributes);
+    require(restoredAttributes && changedPermissions && changedPermissions != permissions &&
+        recovered.namespace_entry_identity(path) == permissions, "Windows lookup attributes did not invalidate and recover their identity");
+    auto invalid = path.native(); invalid.push_back(L'\0'); invalid += L"suffix";
+    require(!d::observe_windows_input(fs::path{invalid}, true),
+        "an embedded NUL path silently observed a different Windows file");
+    {
+      require(ImpersonateSelf(SecurityImpersonation), "cannot enter fixture thread impersonation");
+      struct Revert { ~Revert() { RevertToSelf(); } } revert;
+      require(!recovered.namespace_access_identity(), "thread impersonation certified a different subprocess primary principal");
+    }
+    require(recovered.namespace_access_identity() == principal, "primary security observation failed to recover after impersonation");
     require(!recovered.sha256_file_identity_bounded(path, a.size() - 1), "Windows leased hashing ignored its input size limit");
     std::cout << checks << " Windows handle/input identity checks passed\n";
   }

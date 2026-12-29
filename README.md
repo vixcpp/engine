@@ -509,6 +509,15 @@ reparse providers and unreliable reads are rejected. These observations do not
 establish an operational MSVC build backend. Cache manifest paths use UTF-8
 without a locale-dependent conversion; failed input hashes cannot form keys.
 
+Windows include namespace observations bind the owner/group/DACL descriptor,
+file attributes and an actual read-access observation. The effective primary
+token's user, integrity level, groups, restrictions, privileges and relevant
+execution settings have a bounded identity, checked against token mutation.
+These queries do not enable privileges or modify access controls. Thread
+impersonation and AppContainer execution are explicitly unsupported for this
+observation backend; a child compiler uses the primary process token. Unknown
+or inaccessible security metadata fails observation instead of implying trust.
+
 Native final-artifact planning also fingerprints the actual archive tool and
 compiler-resolved linker. `NativeBuildInputSnapshot` retains the driver's
 ordered linker selection; full validation rechecks it at execution and

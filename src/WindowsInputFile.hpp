@@ -41,7 +41,7 @@ namespace vix::engine::detail
     bool operator==(const WindowsInputFacts &) const = default;
   };
   inline bool windows_missing_input(DWORD error) noexcept
-  { return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_INVALID_NAME; }
+  { return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND; }
   inline bool windows_input_facts_match(WindowsInputFacts left, WindowsInputFacts right)
   {
     // A metadata-only handle may not be authorized to query a change journal.
@@ -86,6 +86,8 @@ namespace vix::engine::detail
   }
   inline std::shared_ptr<WindowsInputHandle> windows_open_input(const std::filesystem::path &path, bool follow, bool content)
   {
+    if (path.empty() || path.native().find(L'\0') != std::wstring::npos)
+    { SetLastError(ERROR_INVALID_NAME); return {}; }
     // No inheritable handle and no write sharing for content readers. This
     // refuses an existing writer and prevents in-place changes for the lease's
     // lifetime. Delete sharing preserves atomic replacement by path; callers
@@ -93,9 +95,13 @@ namespace vix::engine::detail
     const DWORD access = static_cast<DWORD>(content ? GENERIC_READ : FILE_READ_ATTRIBUTES);
     const DWORD sharing = static_cast<DWORD>(content ? FILE_SHARE_READ | FILE_SHARE_DELETE : FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
     const DWORD flags = static_cast<DWORD>(FILE_FLAG_BACKUP_SEMANTICS | (follow ? 0u : FILE_FLAG_OPEN_REPARSE_POINT));
-    const auto handle = CreateFileW(path.c_str(), access, sharing, nullptr, OPEN_EXISTING, flags, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return {};
-    return std::make_shared<WindowsInputHandle>(handle);
+    // Allocate the owner before acquiring a native resource so an allocation
+    // failure cannot leak an open handle. Preserve the actual open error.
+    auto owner = std::make_shared<WindowsInputHandle>(INVALID_HANDLE_VALUE);
+    owner->value = CreateFileW(path.c_str(), access, sharing, nullptr, OPEN_EXISTING, flags, nullptr);
+    if (owner->value == INVALID_HANDLE_VALUE)
+    { const auto error = GetLastError(); owner.reset(); SetLastError(error); return {}; }
+    return owner;
   }
   struct WindowsInputObservation
   {

@@ -260,6 +260,9 @@ add_library(vix_engine STATIC ${VIX_ENGINE_SOURCES})
 add_library(vix::engine ALIAS vix_engine)
 target_link_libraries(vix_engine PRIVATE vix::env vix::path)
 target_link_libraries(vix_engine PUBLIC vix_diagnostics)
+if(WIN32)
+  target_link_libraries(vix_engine PRIVATE advapi32)
+endif()
 
 target_compile_features(
   vix_engine
