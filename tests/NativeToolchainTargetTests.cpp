@@ -19,6 +19,20 @@ namespace
 int main()
 {
   using O = n::NativeOperatingSystem; using A = n::NativeArchitecture;
+  {
+    n::NativeToolchainIdentity missing;
+    auto finding = n::native_toolchain_observation_diagnostic(missing, n::NativeLanguage::c);
+    require(finding && finding->domainCode == "compiler_missing" && finding->category == vix::diagnostics::Category::toolchain &&
+        finding->severity == vix::diagnostics::Severity::error && finding->title.starts_with("native C compilation requires"),
+        "missing compiler was confused with a demonstrated target/data-layout mismatch");
+    missing.compilerPath = "configured-compiler"; missing.compilerProgramsIssue = "incomplete driver evidence";
+    finding = n::native_toolchain_observation_diagnostic(missing, n::NativeLanguage::cxx);
+    require(finding && finding->domainCode == "compiler_program_observation" && finding->title.find("incomplete driver evidence") != std::string::npos,
+        "compiler program observation failure lost its common diagnostic and original reason");
+    missing.compilerProgramsIssue.clear();
+    finding = n::native_toolchain_observation_diagnostic(missing, n::NativeLanguage::c);
+    require(finding && finding->domainCode == "compiler_facts_unavailable", "unobserved compiler facts were interpreted as an ABI contradiction");
+  }
   target("x86_64-linux-gnu", O::linux_, A::x86_64);
   target("x86_64-unknown-linux-gnu", O::linux_, A::x86_64);
   target("aarch64-linux-gnu", O::linux_, A::aarch64);

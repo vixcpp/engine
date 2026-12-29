@@ -69,6 +69,11 @@ int main(int argc, char **argv)
         return 0;
       }
     const auto mode = read(fs::path{argv[0]}.parent_path() / "mode");
+    if (mode == "cancel-c-probe")
+    {
+      { std::ofstream entered(fs::absolute(argv[0]).parent_path() / "c-probe-entered"); entered << "entered"; }
+      std::this_thread::sleep_for(std::chrono::seconds{3});
+    }
     if (mode == "timeout") std::this_thread::sleep_for(std::chrono::seconds{3});
     if (mode == "replace")
     {
@@ -266,6 +271,29 @@ int main(int argc, char **argv)
         rejected.diagnostic.find("data layouts") != std::string::npos,
         "the independent build API executed tasks with incompatible C/C++ data layouts");
     fs::remove(tools.path / "mode");
+  }
+  {
+    Root mixed;
+    { std::ofstream manifest(mixed.path / "vix.toml");
+      manifest << "format=2\n[project]\nname='cancel-c-probe'\n[[targets]]\nname='core'\nkind='static'\nsources=['unit.c','unit.cpp']\n"; }
+    { std::ofstream source(mixed.path / "unit.c"); source << "int c_value(void){return 41;}\n"; }
+    { std::ofstream source(mixed.path / "unit.cpp"); source << "int cpp_value(){return 42;}\n"; }
+    { std::ofstream mode(tools.path / "mode"); mode << "cancel-c-probe"; }
+    std::atomic<bool> stop{false};
+    vix::engine::NativeBuildRequest request; request.projectRoot = mixed.path;
+    request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = compiler.string(); request.stopRequested = &stop;
+    request.controls.emit = n::parse_native_artifact_selection("object").kinds;
+    auto future = std::async(std::launch::async, [&] { return vix::engine::Engine{}.build(request); });
+    const auto entered = tools.path / "c-probe-entered";
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{10};
+    while (!fs::exists(entered) && future.wait_for(std::chrono::milliseconds{0}) != std::future_status::ready &&
+        std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    const bool reached = fs::exists(entered); stop.store(true);
+    const auto interrupted = future.get();
+    fs::remove(tools.path / "mode"); fs::remove(entered);
+    require(reached && interrupted.execution.status == vix::engine::ExecutionStatus::Cancelled &&
+        interrupted.execution.exitCode == 130 && interrupted.execution.tasksRun == 0 && interrupted.emittedArtifacts.empty(),
+        "interrupted secondary C compiler probe became an unavailable-facts or ABI-mismatch failure");
   }
   const auto compilerOnly = n::native_toolchain_identity(project.path, compiler.string(), &observation,
       n::NativeLanguage::cxx, nullptr, state.path, nullptr, n::NativeToolchainProbeMode::compiler_only);

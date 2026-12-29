@@ -1240,6 +1240,8 @@ namespace vix::engine::native
           NativeToolchainProbeMode::standard_library, targetToolchain ? targetToolchain->sysroot : fs::path{});
       const auto &cTools = cToolchain ? *cToolchain : *cObservation;
       cToolchain = &cTools;
+      if (const auto finding = native_toolchain_observation_diagnostic(cTools, NativeLanguage::c))
+      { plan.issues.push_back(finding->title); return plan; }
       if ((!cross && !native_linux_host_toolchain_compatible(cTools)) ||
           (targetToolchain && (!cTools.dataLayout.valid() || !targetToolchain->dataLayout.valid() || cTools.dataLayout != targetToolchain->dataLayout)))
       { plan.issues.push_back("native C and C++ compiler data layouts must match the selected build context"); return plan; }
@@ -1925,7 +1927,7 @@ namespace vix::engine::native
         }
         detail::NativeCompileCommandInput commandInput{
             .compiler = isC ? plan.cCompiler : plan.compiler,
-            .language = language, .forceLanguage = target.language.has_value(),
+            .language = language, .forceLanguage = isC || target.language.has_value(),
             .cxxStandard = cxxStandard,
             .cStandard = cStandard,
             .policy = isC ? cPolicy : cxxPolicy, .options = compile, .threads = threads,

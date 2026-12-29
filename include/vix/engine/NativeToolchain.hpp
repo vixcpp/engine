@@ -5,9 +5,14 @@
 #include <vix/engine/Process.hpp>
 #include <vix/engine/NativeProject.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
+#include <vix/engine/Diagnostic.hpp>
 namespace vix::engine { class InputFingerprintSession; }
 namespace vix::engine::native
 {
+  // Common observation failures, before comparing a compiler with a requested
+  // target/SDK. Does not execute a tool or infer an unavailable backend cause.
+  [[nodiscard]] std::optional<vix::diagnostics::Diagnostic> native_toolchain_observation_diagnostic(
+      const NativeToolchainIdentity &identity, NativeLanguage language);
   // Compiler-only probing establishes no standard-library or SDK ABI facts.
   enum class NativeToolchainProbeMode { standard_library, compiler_only };
   // Compare reported GNU-compatible driver facts and the observed conventional

@@ -493,11 +493,11 @@ namespace vix::engine
       const auto tools = native::native_toolchain_identity(root,
           languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cancelled()) return result;
-      if (!tools.compilerProgramsIssue.empty())
+      if (tools.compilerPath.starts_with("unresolved-sha256:") || !tools.compilerProgramsIssue.empty())
       {
-        fail(result, "cannot observe selected native compiler programs: " + tools.compilerProgramsIssue, ExecutionStatus::Unsupported, 2);
-        result.execution.diagnostics.back().category = vix::diagnostics::Category::toolchain;
-        result.execution.diagnostics.back().domainCode = "compiler_program_observation";
+        const auto finding = native::native_toolchain_observation_diagnostic(tools, primaryLanguage);
+        fail(result, finding->title, ExecutionStatus::Unsupported, 2);
+        result.execution.diagnostics.back() = *finding;
         return result;
       }
       if (!request.sysroot.empty() && tools.compilerFamily == "unknown")
@@ -523,6 +523,14 @@ namespace vix::engine
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
             native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
+      if (cancelled()) return result;
+      if (cTools)
+        if (const auto finding = native::native_toolchain_observation_diagnostic(*cTools, native::NativeLanguage::c))
+        {
+          fail(result, finding->title, ExecutionStatus::Unsupported, 2);
+          result.execution.diagnostics.back() = *finding;
+          return result;
+        }
       if (cTools && (!cTools->dataLayout.valid() || cTools->dataLayout != tools.dataLayout))
       { fail(result, "native C and C++ compiler data layouts must match the selected build context", ExecutionStatus::Unsupported, 2); return result; }
       if (cTools && request.targetTriple && (!native::native_compiler_targets_equivalent(*request.targetTriple, cTools->compilerTarget) || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))

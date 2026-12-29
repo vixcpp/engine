@@ -37,6 +37,8 @@ namespace
 }
 int main()
 {
+  // c-shared exports C99 while its private implementation requires C17.
+  // Both language assertions below must remain effective for their owners.
   constexpr auto manifest = R"(format=2
 [project]
 name="mixed"
@@ -68,7 +70,13 @@ uses={private=["c-shared"]}
 [[targets]]
 name="c-shared"
 kind="shared"
+c-standard="c99"
 sources=["shared.c"]
+uses={private=["c-implementation"]}
+[[targets]]
+name="c-implementation"
+kind="interface"
+c-standard="c17"
 [[targets]]
 name="forced-cxx"
 kind="static"
@@ -98,6 +106,8 @@ sources=["as-cxx.c"]
   request.jobs = 2;
   auto built = Engine{}.build(request);
   check(built); run(built, "app", "41\n"); run(built, "pure", "pure-c\n");
+  assert(built.plan.minimumCStandards.at("pure") == n::CStandard::c99 &&
+      built.plan.minimumCStandards.at("c-shared") == n::CStandard::c17);
   bool pureDriver = false, mixedDriver = false;
   for (const auto &task : built.plan.tasks)
   {
@@ -167,6 +177,23 @@ sources=["as-cxx.c"]
   const auto restoredCompiler = Engine{}.build(request);
   check(restoredCompiler);
   assert(restoredCompiler.context.id == onlyC.context.id && restoredCompiler.plan.tasks.empty());
+  // A driver that defaults to C++ can still implement the declared C compiler
+  // contract. Its successful -x c metadata probe must match real compilation.
+  request.cCompiler = VIX_ENGINE_TEST_COMPILER;
+  const auto cxxDefaultDriver = Engine{}.build(request);
+  check(cxxDefaultDriver); run(cxxDefaultDriver, "pure", "pure-c\n");
+  bool observedCCompilation = false;
+  for (const auto &task : cxxDefaultDriver.plan.tasks)
+    if (task.kind == BuildTaskKind::Compile)
+    {
+      observedCCompilation = true;
+      const auto language = std::find(task.command.begin(), task.command.end(), "-x");
+      assert(language != task.command.end() && language + 1 != task.command.end() && *(language + 1) == "c");
+    }
+  assert(observedCCompilation);
+  const auto cxxDefaultWarm = Engine{}.build(request);
+  check(cxxDefaultWarm); assert(cxxDefaultWarm.execution.tasksRun == 0);
+  request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
   request.profile = "debug";
   request.diagnosticMode = SanitizerMode::AddressUndefined;
   const auto sanitized = Engine{}.build(request);

@@ -783,6 +783,34 @@ namespace vix::engine::native
       return identity;
     }
 
+  std::optional<vix::diagnostics::Diagnostic> native_toolchain_observation_diagnostic(
+      const NativeToolchainIdentity &identity, NativeLanguage language)
+  {
+    const std::string prefix = language == NativeLanguage::c ? "native C compilation requires " : "native C++ compilation requires ";
+    vix::diagnostics::Diagnostic finding;
+    finding.identity = "engine.native_build"; finding.code = "engine.native_build";
+    finding.origin = "native toolchain observation"; finding.severity = vix::diagnostics::Severity::error;
+    finding.category = vix::diagnostics::Category::toolchain;
+    if (identity.compilerPath.empty() || identity.compilerPath.starts_with("unresolved-sha256:"))
+    {
+      finding.domainCode = "compiler_missing";
+      finding.title = prefix + "an available compiler; the selected executable was not found";
+    }
+    else if (!identity.compilerProgramsIssue.empty())
+    {
+      finding.domainCode = "compiler_program_observation";
+      finding.title = prefix + "verified execution tools: " + identity.compilerProgramsIssue;
+    }
+    else if (identity.compilerFamily.empty() || identity.compilerFamily == "unknown" || identity.compilerTarget.empty() ||
+        identity.compilerTarget == "unknown" || !identity.dataLayout.valid())
+    {
+      finding.domainCode = "compiler_facts_unavailable";
+      finding.title = prefix + "complete compiler, target and data-layout observations";
+    }
+    else return std::nullopt;
+    return finding;
+  }
+
   std::string native_toolchain_identity_material(const NativeToolchainIdentity &tool)
   {
     auto result = tool.compilerPath + "\n" + tool.compilerFamily + "\n" + tool.compilerVersion + "\n" + tool.compilerTarget + "\n" +
