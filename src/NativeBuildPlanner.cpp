@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeArtifactNaming.hpp"
+#include "NativeArchiver.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include "NativePathDefinitions.hpp"
 #include "IncludeNamespace.hpp"
@@ -203,7 +204,7 @@ namespace vix::engine::native
       if (const auto linkFlags = native_environment_value(environment, "LDFLAGS");
           linkFlags && !linkFlags.value().empty())
         material += std::string{"LDFLAGS="} + linkFlags.value() + "\n";
-      const auto archiver = resolve_native_environment_tool("AR", "ar", workingDirectory, environment);
+      const auto archiver = detail::resolve_native_archiver(compiler, compilerTarget, workingDirectory, environment);
       material += "archiver_file=" + (archiver ? vix::engine::executable_file_identity(
           archiver->string(), workingDirectory, environment, fingerprints, toolObservations) : "unresolved-archiver") + "\n";
       std::string linker;
@@ -955,8 +956,6 @@ namespace vix::engine::native
     { plan.issues.push_back("native host tools must match the supported host platform"); return plan; }
     const bool foreignIntermediate = selectedPlatform.operatingSystem != NativeOperatingSystem::linux_;
     const bool objectDisassembly = native_disassembly_uses_objects(controls);
-    if (cross && requests_native_artifact(controls, NativeArtifactKind::disassembly) && !objectDisassembly)
-    { plan.issues.push_back("cross-target disassembly requires an explicit target inspector, which is not yet supported"); return plan; }
     const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
     plan.role = role;
@@ -1032,6 +1031,15 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+    if (foreignIntermediate && produceFinal)
+    {
+      if (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ||
+          std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+            const auto kind = targets.at(name)->kind;
+            return kind != TargetKind::static_library && kind != TargetKind::interface_library;
+          }))
+      { plan.issues.push_back("non-Linux executable/shared-library and Windows final targets require intermediate-only emission; this backend currently publishes only non-Windows static archives"); return plan; }
+    }
     if (role == NativeBuildRole::target && std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return targets.at(name)->hostTool; }))
     { plan.issues.push_back("host-tool targets are built for the host through generator references, not as target artifacts"); return plan; }
     if (cross && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
@@ -1245,8 +1253,8 @@ namespace vix::engine::native
     const auto archiverPath = [&]() -> const std::optional<fs::path> & {
       if (!selectedArchiver)
       {
-        selectedArchiver = resolve_native_environment_tool("AR", "ar", plan.projectRoot, environment);
-        if (!selectedArchiver) plan.issues.push_back("native archiver was not found");
+        selectedArchiver = detail::resolve_native_archiver(plan.compiler, targetToolchain ? targetToolchain->compilerTarget : std::string_view{}, plan.projectRoot, environment);
+        if (!selectedArchiver) plan.issues.push_back(foreignIntermediate ? "native target archiver was not found; select a compatible AR or provide llvm-ar beside the compiler or on PATH" : "native archiver was not found");
       }
       return selectedArchiver;
     };
@@ -1704,6 +1712,8 @@ namespace vix::engine::native
       auto requestedRequirements = compile;
       if (const auto field = detail::merge_compile_options(extra.requirements, requestedRequirements, hasCxx))
       { plan.issues.push_back("compiler arguments contradict native requirement '" + std::string{*field} + "' for target " + name); return false; }
+      if (selectedPlatform.operatingSystem == NativeOperatingSystem::wasi && requestedRequirements.exceptions.value_or(false))
+      { plan.issues.push_back("WASI exception requirements need a qualified target exception runtime; this backend does not provide one: " + name + ".compile.exceptions"); return false; }
       const bool portablePic = selectedPlatform.operatingSystem != NativeOperatingSystem::windows &&
           selectedPlatform.operatingSystem != NativeOperatingSystem::wasi;
       if (!portablePic && requestedRequirements.pic.value_or(false))
@@ -2526,7 +2536,7 @@ namespace vix::engine::native
         machineInputs.push_back({artifact.target, artifact.path, artifact.kind == TargetKind::static_library,
             targets.at(artifact.target)->artifact.has_value()});
       if (!inspector) plan.issues.push_back(cross ?
-          "cross-target object disassembly requires a compatible llvm-objdump in the compiler directory or selected PATH" :
+          "cross-target disassembly requires a compatible llvm-objdump in the compiler directory or selected PATH" :
           "disassembly requires a compatible objdump executable in the selected tool environment");
       else for (std::size_t inputIndex = 0; inputIndex < machineInputs.size(); ++inputIndex)
       {

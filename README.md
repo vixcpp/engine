@@ -146,9 +146,11 @@ the driver's configured triple remains unchanged. x32 and AArch64 ILP32 require
 an explicit backend contract and are not admitted as ordinary 64-bit targets.
 
 The existing `AR` selection controls target archives; `HOST_AR` independently
-controls host archives. Cross SDK requirements, imported shared-library runtime
-metadata, explicit sysroot overrides and cross final-artifact disassembly are not implemented
-by this API yet. Unsupported combinations fail explicitly. The CLI forwards
+controls host archives. For non-Linux archives, an explicit `AR` takes precedence;
+otherwise Engine selects `llvm-ar` beside the configured compiler or on the
+selected `PATH`, binding that selection to tool identity. Cross SDK requirements,
+imported shared-library runtime metadata and explicit sysroot overrides are not
+implemented by this API yet. Unsupported combinations fail explicitly. The CLI forwards
 `-p`/`--platform` assertions to this same native model; standalone cross builds
 require explicit emission. External CMake toolchain options are unchanged.
 Actual cross tests require installed target drivers and inspect the target
@@ -176,9 +178,12 @@ Clang fixtures produce COFF for Windows, Mach-O for macOS, ARM64 ELF for
 Android and WebAssembly for WASI. These are cross compilation tests, without
 execution or SDK/runtime qualification. Windows object filenames use `.obj`.
 The compiler-only probe has separate records and leaves standard-library/ABI
-fields unknown; it never substitutes a host SDK. Foreign final artifacts,
-`all`, link maps, final-artifact disassembly, sanitizers and IPO remain unsupported. Explicit
-PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly.
+fields unknown; it never substitutes a host SDK. macOS, Android and WASI static
+targets can also publish archives, including `-e all`, through the common archive
+and transactional publication pipeline. Their executable/shared-library links,
+Windows final artifacts, link maps, sanitizers and IPO remain unsupported. Explicit
+PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly;
+WASI exception requests require an exception runtime this backend does not provide.
 This capability uses the existing native task, dependency and artifact pipeline;
 it does not implement the MSVC `cl` backend.
 
@@ -187,7 +192,10 @@ does not request linkage or archiving. Reports identify the published object,
 its content and the inspection tool; they do not describe a final executable.
 Cross-format inspection requires a compatible `llvm-objdump` next to the
 compiler or on its selected PATH. A missing tool or failed inspection is an
-error. `disassembly` alone retains final-artifact inspection semantics.
+error. `disassembly` alone retains final-artifact inspection semantics. Compatible
+cross-target archives, static imports and already supported Linux cross-linked
+artifacts can be inspected this way, without
+executing target code or establishing SDK/runtime/full ABI compatibility.
 
 `DependencyFile.hpp` also exposes explicitly selected MSVC
 `/sourceDependencies` Version 1.2 parsing and file-input validation. These

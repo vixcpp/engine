@@ -121,12 +121,12 @@ int main()
     for (const auto *emission : {"artifact", "all", "disassembly", "link-map", "object,artifact"})
     {
       controls.emit = n::parse_native_artifact_selection(emission).kinds;
-      require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).find("intermediate-only") != std::string::npos,
-          "an unavailable final-artifact backend was admitted by a frontend-independent query");
+      require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
+          "target-only admission must defer the archive/link operation kind to resolved targets");
     }
     controls.emit.reset();
-    require(!n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
-        "implicit final emission bypassed target capabilities");
+    require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
+        "implicit final emission must be checked against resolved target operation kinds");
   }
   controls.emit = n::parse_native_artifact_selection("object").kinds;
   controls.linkerArguments = {"-lm"};

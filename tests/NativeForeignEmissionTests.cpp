@@ -160,6 +160,13 @@ namespace
       request.controls.compilerArguments = {"-fPIC"};
       const auto pic = engine.build(request);
       require(!pic.success() && pic.diagnostic.find("PIC") != std::string::npos, "opaque PIC flags bypassed the target capability check");
+      if (kind == 3)
+      {
+        request.controls.compilerArguments = {"-fexceptions"};
+        const auto exceptions = engine.build(request);
+        require(!exceptions.success() && exceptions.diagnostic.find("exception runtime") != std::string::npos,
+            "an unqualified WASI exception runtime was inferred from compiler flag acceptance");
+      }
       request.controls.compilerArguments = {"-pthread"};
       const auto threads = engine.build(request);
       require(!threads.success() && threads.diagnostic.find("thread") != std::string::npos, "unqualified thread flags were silently accepted");
@@ -178,9 +185,114 @@ namespace
         "unqualified foreign IPO inputs were accepted");
     write(project.path / "vix.toml", originalManifest);
     request.controls.emit = n::parse_native_artifact_selection("artifact").kinds;
-    const auto unsupported = engine.build(request);
-    require(unsupported.execution.status == ExecutionStatus::Unsupported && unsupported.diagnostic.find("intermediate-only") != std::string::npos,
-        "an unavailable foreign final-artifact backend was accepted");
+    if (kind == 0)
+    {
+      const auto unsupported = engine.build(request);
+      require(unsupported.execution.status == ExecutionStatus::Unsupported && unsupported.diagnostic.find("intermediate-only") != std::string::npos,
+          "an unavailable Windows final-artifact backend was accepted");
+    }
+    else if (!resolve_executable_on_path("llvm-ar", project.path))
+    {
+      const auto unavailable = engine.build(request);
+      require(!unavailable.success() && unavailable.diagnostic.find("archiver") != std::string::npos,
+          "a missing target archiver was silently substituted with host ar");
+      std::cout << triple << ": archive production NOT RUN (llvm-ar unavailable)\n";
+    }
+    else
+    {
+      const auto archive = [](const NativeBuildResult &result) -> const n::NativeEmittedArtifact & {
+        const auto found = std::find_if(result.emittedArtifacts.begin(), result.emittedArtifacts.end(),
+            [](const auto &item) { return item.category == n::NativeArtifactKind::artifact; });
+        require(found != result.emittedArtifacts.end(), "foreign archive was not returned"); return *found;
+      };
+      const auto firstArchive = engine.build(request); check(firstArchive);
+      const auto information = n::inspect_native_artifact(archive(firstArchive).path);
+      require(information.valid() && information.archive && information.machines.size() == 1 &&
+          n::native_artifact_target_issue(information, n::native_source_platform_from_compiler_target(triple), true).empty(),
+          "foreign static artifact lost its actual member format or architecture");
+      require(std::any_of(firstArchive.plan.tasks.begin(), firstArchive.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Archive; }) &&
+          std::none_of(firstArchive.plan.tasks.begin(), firstArchive.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Link; }),
+          "foreign static publication did not use the existing archive task");
+      const auto publishedTime = fs::last_write_time(archive(firstArchive).path);
+      request.controls.emit = n::parse_native_artifact_selection("all").kinds;
+      const auto all = engine.build(request); check(all);
+      require(all.emittedArtifacts.size() == 4 && fs::last_write_time(archive(all).path) == publishedTime,
+          "adding compiler inspection outputs unnecessarily republished the foreign archive");
+      const auto allWarm = engine.build(request); check(allWarm);
+      require(allWarm.execution.tasksRun == 0, "unchanged foreign all emission repeated compiler or archive work");
+      request.controls.emit = n::parse_native_artifact_selection("artifact").kinds;
+      const auto archiveWarm = engine.build(request); check(archiveWarm);
+      require(archiveWarm.execution.tasksRun == 0, "unchanged foreign archive repeated compiler or archiver work");
+      write(project.path / "value.h", "#define VALUE 42\n"); fs::last_write_time(project.path / "value.h", time);
+      const auto different = engine.build(request); check(different);
+      require(archive(different).contentIdentity != archive(firstArchive).contentIdentity,
+          "a restored-time mutation left an obsolete foreign archive");
+      write(project.path / "value.h", "#define VALUE 41\n"); fs::last_write_time(project.path / "value.h", time);
+      const auto rollback = engine.build(request); check(rollback);
+      require(archive(rollback).contentIdentity == archive(firstArchive).contentIdentity &&
+          std::none_of(rollback.plan.tasks.begin(), rollback.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) &&
+          std::any_of(rollback.plan.tasks.begin(), rollback.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Archive; }),
+          "foreign archive rollback did not republish its restored cached object");
+      require(engine.build(request).execution.tasksRun == 0, "qualified foreign archive rollback repeated work");
+      {
+        Root emptySearch;
+        auto noArchiver = request;
+        noArchiver.environment = n::NativeToolchainEnvironment{{{"PATH", emptySearch.path.string()}}};
+        const auto missing = engine.build(noArchiver);
+        require(!missing.success() && missing.diagnostic.find("archiver") != std::string::npos,
+            "a missing foreign archive tool escaped its closed environment through host ar");
+      }
+      const auto savedTime = fs::last_write_time(archive(rollback).path);
+      {
+        Root brokenTools;
+        Environment brokenAr("AR", (brokenTools.path / "missing archive tool").string());
+        const auto unavailable = engine.build(request);
+        require(!unavailable.success() && unavailable.diagnostic.find("archiver") != std::string::npos,
+            "an explicitly unavailable AR was replaced by a fallback tool");
+        require(fs::last_write_time(archive(rollback).path) == savedTime,
+            "failed archiver admission replaced an earlier qualified archive");
+      }
+      // An imported archive is the provider's immutable file, not an output
+      // Engine may rewrite while producing another target's artifacts.
+      const auto provided = project.path / "provided archive.a";
+      fs::copy_file(archive(rollback).path, provided);
+      const auto providedTime = fs::last_write_time(provided);
+      auto imported = request; imported.sourceProject = n::NativeProject{};
+      imported.sourceProject->format = 2; imported.sourceProject->name = "provided-archive";
+      n::NativeTarget provider; provider.name = "provided"; provider.kind = n::TargetKind::static_library;
+      provider.artifact = provided.filename().string(); imported.sourceProject->targets.push_back(provider);
+      imported.target = "provided";
+      const auto reused = engine.build(imported); check(reused);
+      require(reused.execution.tasksRun == 0 && archive(reused).path == provided &&
+          archive(reused).contentIdentity == archive(rollback).contentIdentity && fs::last_write_time(provided) == providedTime,
+          "foreign static import was republished, rewritten or confused with a compiled target");
+
+      if (resolve_executable_on_path("llvm-objdump", project.path))
+      {
+        request.controls.emit = n::parse_native_artifact_selection("disassembly").kinds;
+        const auto inspected = engine.build(request); check(inspected);
+        require(inspected.emittedArtifacts.size() == 1 && inspected.emittedArtifacts.front().producer.find("archive") != std::string::npos,
+            "foreign archive inspection lost its provenance");
+        std::ifstream input(inspected.emittedArtifacts.front().path);
+        const std::string text{std::istreambuf_iterator<char>{input}, {}};
+        require(text.find("Disassembly of section") != std::string::npos &&
+            (text.find("41") != std::string::npos || text.find("0x29") != std::string::npos),
+            "foreign archive inspector did not read the published machine code");
+        const auto inspectedWarm = engine.build(request); check(inspectedWarm);
+        require(inspectedWarm.execution.tasksRun == 0, "unchanged foreign archive inspection repeated work");
+      }
+      // Executable linkage remains unavailable without its platform SDK/runtime
+      // backend. Archive support must not infer that capability.
+      auto executable = request;
+      executable.controls.emit = n::parse_native_artifact_selection("artifact").kinds;
+      executable.sourceProject = n::NativeProject{};
+      executable.sourceProject->format = 2; executable.sourceProject->name = "unsupported-link";
+      n::NativeTarget target; target.name = "app"; target.kind = n::TargetKind::executable; target.sources = {"unit.c"};
+      executable.sourceProject->targets.push_back(target); executable.target = "app";
+      const auto unavailable = engine.build(executable);
+      require(!unavailable.success() && unavailable.diagnostic.find("intermediate-only") != std::string::npos,
+          "foreign static archive support silently enabled an executable backend");
+    }
     request.controls.emit = n::parse_native_artifact_selection("object").kinds;
     {
       Root sdk; fs::create_directory(sdk.path / "include");
@@ -199,7 +311,7 @@ int main()
 {
   Root home;
   Environment selectedHome("HOME", home.path.string()), flags("CXXFLAGS", ""), cFlags("CFLAGS", ""), cppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""),
-      cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cxx("CPLUS_INCLUDE_PATH", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
+      ar("AR", ""), cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cxx("CPLUS_INCLUDE_PATH", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
   qualify("x86_64-pc-windows-msvc", 0);
   qualify("arm64-apple-darwin", 1);
   qualify("aarch64-unknown-linux-android24", 2);

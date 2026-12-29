@@ -218,9 +218,21 @@ generated-includes=[{generator="header",visibility="private"}]
     require(!invalidRole.success() && invalidRole.diagnostic.find("host-tool") != std::string::npos,
         "a host tool was built as a target artifact");
     select(request, "disassembly");
-    const auto unsupported = engine.build(request);
-    require(!unsupported.success() && unsupported.diagnostic.find("target inspector") != std::string::npos,
-        "unsupported cross inspection was silently accepted");
+    const auto inspected = engine.build(request);
+    if (resolve_executable_on_path("llvm-objdump", root.path))
+    {
+      check(inspected);
+      require(inspected.emittedArtifacts.size() == 1 && inspected.emittedArtifacts.front().producer.find("llvm-objdump") != std::string::npos,
+          "cross executable disassembly lost inspector provenance");
+      std::ifstream report(inspected.emittedArtifacts.front().path);
+      const std::string text{std::istreambuf_iterator<char>{report}, {}};
+      require(text.find("Disassembly of section") != std::string::npos && text.find("main") != std::string::npos,
+          "cross executable inspection did not contain its target instructions");
+      const auto inspectedWarm = engine.build(request); check(inspectedWarm);
+      require(inspectedWarm.execution.tasksRun == 0, "unchanged cross executable inspection repeated work");
+    }
+    else require(!inspected.success() && inspected.diagnostic.find("llvm-objdump") != std::string::npos,
+        "unavailable cross inspector was silently substituted");
   }
 }
 int main()

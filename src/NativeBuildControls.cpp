@@ -113,8 +113,8 @@ namespace vix::engine::native
         to_string(*platform.architecture) == "unknown")
       return "native target must identify a known operating system and architecture";
     if (platform.operatingSystem != NativeOperatingSystem::linux_ &&
-        (native_emission_requires_final_artifact(controls) || mode != SanitizerMode::None || compilerCheck))
-      return "non-Linux native targets require intermediate-only emission without sanitizers or compiler checks; final-artifact backends remain unsupported";
+        (mode != SanitizerMode::None || compilerCheck))
+      return "non-Linux native targets require intermediate-only or static-archive emission without sanitizers or compiler checks";
     return {};
   }
 

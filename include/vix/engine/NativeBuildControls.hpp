@@ -68,6 +68,7 @@ namespace vix::engine::native
   [[nodiscard]] std::string gnu_native_build_controls_issue(const NativeBuildControls &controls, SanitizerMode mode);
   // Target-stage admission shared by Engine and its frontends. This is a
   // pure backend restriction check, not a probe or a runtime-availability claim.
+  // Final archive versus linker support is checked after target resolution.
   // Driver argument safety and target-specific requirements are validated too
   // by the normal planning pipeline; an empty result alone is not a build proof.
   [[nodiscard]] std::string gnu_native_target_capability_issue(const NativeSourcePlatform &platform,
