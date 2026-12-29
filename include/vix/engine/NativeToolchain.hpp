@@ -4,19 +4,25 @@
 #include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/engine/NativeProject.hpp>
+namespace vix::engine { class InputFingerprintSession; }
 namespace vix::engine::native
 {
   [[nodiscard]] std::string native_platform_identity();
+  // One compiler identity representation for native planners and frontends.
+  [[nodiscard]] std::string native_toolchain_identity_material(const NativeToolchainIdentity &identity);
   // Capability gate of the current Linux native backend, not a claim that a
   // selected target runtime is installed. Android/WASI are distinct targets.
   [[nodiscard]] bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity);
   // An empty selection uses CXX/CC for the selected language, then the platform
   // default driver. Language-specific observations have separate cache records.
+  // Optional fingerprints belong to this planning phase only; execution and
+  // publication require fresh observations.
   [[nodiscard]] NativeToolchainIdentity native_toolchain_identity(
       const std::filesystem::path &projectRoot, std::string_view compiler = {},
       const process::ObservationOptions *observation = nullptr,
       NativeLanguage language = NativeLanguage::cxx,
       const NativeToolchainEnvironment *environment = nullptr,
-      const std::filesystem::path &stateDirectory = {});
+      const std::filesystem::path &stateDirectory = {},
+      InputFingerprintSession *fingerprints = nullptr);
 }
 #endif

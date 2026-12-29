@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <stdexcept>
@@ -41,6 +42,16 @@ int main(int argc, char **argv)
   {
     const auto mode = read(fs::path{argv[0]}.parent_path() / "mode");
     if (mode == "timeout") std::this_thread::sleep_for(std::chrono::seconds{3});
+    if (mode == "replace")
+    {
+      const auto compiler = fs::absolute(argv[0]);
+      const auto replacement = compiler.parent_path() / "replacement";
+      fs::copy_file(compiler, replacement);
+      { std::ofstream tail(replacement, std::ios::binary | std::ios::app); tail.put('x'); }
+      fs::last_write_time(replacement, fs::last_write_time(compiler));
+      fs::rename(replacement, compiler);
+      fs::remove(compiler.parent_path() / "mode");
+    }
     std::string arguments;
     for (int index = 1; index < argc; ++index) arguments += std::string{argv[index]} + '\n';
     const std::string input{std::istreambuf_iterator<char>{std::cin}, {}};
@@ -92,6 +103,50 @@ int main(int argc, char **argv)
       std::chrono::steady_clock::now() - begin < std::chrono::seconds{2},
       "timed-out compiler process was not retired without certifying its identity");
   fs::remove(tools.path / "mode");
+  Root changedState;
+  { std::ofstream mode(tools.path / "mode"); mode << "replace"; }
+  const auto changedDuringProbe = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+      n::NativeLanguage::cxx, nullptr, changedState.path);
+  require(changedDuringProbe.compilerFamily == "unknown" && changedDuringProbe.executableContentIdentity.empty() &&
+      !fs::exists(n::native_toolchain_identity_cache_path(changedState.path)),
+      "compiler replacement during probing certified mismatched facts and bytes");
+  const auto retried = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+      n::NativeLanguage::cxx, nullptr, changedState.path);
+  require(retried.compilerFamily == "clang" && !retried.executableContentIdentity.empty(),
+      "a stable compiler could not recover after an interrupted identity observation");
+  Root invalidState;
+  const auto cache = n::native_toolchain_identity_cache_path(invalidState.path);
+  fs::create_directories(cache.parent_path());
+  { std::ofstream oversized(cache); oversized << std::string(1024 * 1024, 'x'); }
+  const auto recovered = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+      n::NativeLanguage::cxx, nullptr, invalidState.path);
+  require(recovered.compilerFamily == "clang" && fs::file_size(cache) < 16 * 1024,
+      "oversized identity metadata did not recover through a bounded fresh probe");
+  Root concurrentState;
+  const auto observe = [&] {
+    return n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, concurrentState.path);
+  };
+  auto left = std::async(std::launch::async, observe);
+  auto right = std::async(std::launch::async, observe);
+  const auto leftIdentity = left.get(), rightIdentity = right.get();
+  require(leftIdentity.compilerFamily == "clang" && rightIdentity.compilerFamily == "clang" &&
+      leftIdentity.executableContentIdentity == rightIdentity.executableContentIdentity,
+      "concurrent probes did not preserve complete compiler identity facts");
+  const auto concurrentCache = n::native_toolchain_identity_cache_path(concurrentState.path);
+  require(fs::file_size(concurrentCache) < 16 * 1024 && observe().compilerFamily == "clang",
+      "concurrent identity publication left invalid persistent metadata");
+  for (const auto &entry : fs::directory_iterator(concurrentCache.parent_path()))
+    require(!entry.path().filename().string().starts_with(".vix-toolchain-identity-"),
+        "compiler identity publication leaked an owned staging directory");
+  Root unrelated;
+  const auto external = unrelated.path / "maintainer data";
+  { std::ofstream original(external); original << "preserved"; }
+  fs::remove(cache); fs::create_symlink(external, cache);
+  const auto aliasedCache = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+      n::NativeLanguage::cxx, nullptr, invalidState.path);
+  require(aliasedCache.compilerFamily == "clang" && read(external) == "preserved" && fs::is_symlink(cache),
+      "compiler cache writing followed an unrelated metadata symlink");
   vix::engine::ExecutableSearchEnvironment search;
   search.path = tools.path.string();
   require(vix::engine::resolve_executable_on_path(compiler.filename(), project.path, search) == compiler,

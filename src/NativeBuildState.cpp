@@ -42,6 +42,11 @@ namespace vix::engine::native
         append_field(canonical, std::to_string(toolchain.executableSize));
         append_field(canonical, std::to_string(toolchain.executableMtimeTicks));
       }
+      if (!toolchain.executableContentIdentity.empty())
+      {
+        append_field(canonical, "compiler-content-v1");
+        append_field(canonical, toolchain.executableContentIdentity);
+      }
       if (!toolchain.buildEnvironmentIdentity.empty())
         append_field(canonical, toolchain.buildEnvironmentIdentity);
       append_field(canonical, generator);
@@ -207,6 +212,7 @@ namespace vix::engine::native
         << "libstdcxx_abi = " << toml_string(context.toolchain.libstdcxxAbi) << "\n"
         << "build_environment_identity = " << toml_string(context.toolchain.buildEnvironmentIdentity) << "\n"
         << "compiler_executable_stat_available = " << (context.toolchain.executableStatAvailable ? "true" : "false") << "\n"
+        << "compiler_executable_content_identity = " << toml_string(context.toolchain.executableContentIdentity) << "\n"
         << "compiler_executable_size = " << context.toolchain.executableSize << "\n"
         << "compiler_executable_mtime_ticks = " << context.toolchain.executableMtimeTicks << "\n"
         << "generator = " << toml_string(context.generator) << "\n"

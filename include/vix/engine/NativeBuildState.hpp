@@ -22,6 +22,8 @@ namespace vix::engine::native
     std::string cxxStandardLibrary;
     std::string libstdcxxAbi;
     std::string buildEnvironmentIdentity{};
+    // Existing local content fingerprint, not an authentication claim.
+    std::string executableContentIdentity{};
   };
 
   struct NativeBuildStateContext

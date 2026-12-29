@@ -56,8 +56,7 @@ namespace vix::engine
     }
     std::string tool_identity(const native::NativeToolchainIdentity &tool)
     {
-      return tool.compilerPath + "\n" + tool.compilerFamily + "\n" + tool.compilerVersion + "\n" + tool.compilerTarget + "\n" +
-          tool.cxxStandardLibrary + "\n" + tool.libstdcxxAbi + "\n" + std::to_string(tool.executableSize) + ":" + std::to_string(tool.executableMtimeTicks);
+      return native::native_toolchain_identity_material(tool);
     }
   }
   NativePreparationResult Engine::prepare_native_inputs(const NativePreparationRequest &request,
@@ -147,6 +146,7 @@ namespace vix::engine
         [&](const auto &node) { return request.plan.hostNodes.contains(node); });
     native::NativeToolchainEnvironment hostEnvironment;
     native::NativeToolchainIdentity hostTools;
+    InputFingerprintSession hostProbeInputs;
     std::optional<native::NativeToolchainIdentity> hostCTools;
     if (needsHost)
     {
@@ -174,13 +174,13 @@ namespace vix::engine
       const auto cxx = request.host.compiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CXX").value_or("")) : request.host.compiler;
       const auto c = request.host.cCompiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CC").value_or("")) : request.host.cCompiler;
       hostTools = native::native_toolchain_identity(request.projectRoot, languages.cxx ? cxx : c, &observation,
-          languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c, &hostEnvironment, request.stateDirectory);
+          languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs);
       if (cancelled()) return result;
       const auto hostIdentity = native::native_platform_identity();
       if (!native::native_linux_host_toolchain_compatible(hostTools))
       { fail(result, "host tool compiler must target the supported Linux host; target artifacts cannot be executed as host tools"); return result; }
       if (languages.c)
-        hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment, request.stateDirectory) : hostTools;
+        hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs) : hostTools;
       if (cancelled()) return result;
       if (hostCTools && !native::native_linux_host_toolchain_compatible(*hostCTools))
       { fail(result, "host C compiler must target the supported Linux host"); return result; }
@@ -299,13 +299,23 @@ namespace vix::engine
       }
       if (!hostBatch.empty())
       {
+        InputFingerprintSession compilerInputs;
         auto inputs = preparedFor(native::NativeBuildRole::host);
         std::set<std::string> roots; for (const auto &node : hostBatch) roots.insert(request.plan.hostNodes.at(node));
         native::NativeProject project; project.format = 2; project.name = "native-host-tools";
         const auto plan = [&] {
+          if (compilerInputs.file_content_identity(hostTools.compilerPath) != hostTools.executableContentIdentity ||
+              (hostCTools && compilerInputs.file_content_identity(hostCTools->compilerPath) != hostCTools->executableContentIdentity))
+          {
+            native::NativeBuildPlan invalid;
+            invalid.issues.push_back("selected host compiler changed after toolchain observation"); return invalid;
+          }
           auto planned = native::plan_resolved_native_graph(project, request.plan.targets, request.projectRoot, result.hostContext->backendDir,
               hostTools.compilerPath, tool_identity(hostTools), request.host.profile, SanitizerMode::None, {}, {}, hostTools.libstdcxxAbi,
-              {}, &observation, hostCTools ? &*hostCTools : nullptr, roots, nullptr, &inputs, &hostEnvironment, native::NativeBuildRole::host);
+              {}, &observation, hostCTools ? &*hostCTools : nullptr, roots, nullptr, &inputs, &hostEnvironment, native::NativeBuildRole::host, nullptr, {}, &compilerInputs);
+          if (compilerInputs.file_content_identity(hostTools.compilerPath) != hostTools.executableContentIdentity ||
+              (hostCTools && compilerInputs.file_content_identity(hostCTools->compilerPath) != hostCTools->executableContentIdentity))
+          { planned.issues.push_back("selected host compiler changed during planning"); }
           planned.configurationInputs.insert(planned.configurationInputs.end(), request.configurationInputs.begin(), request.configurationInputs.end());
           return planned;
         };
@@ -314,6 +324,7 @@ namespace vix::engine
         if (!admit(execute_native_plan(build, options, signals))) return result;
         // A post-publication cache-only plan observes the complete final .d
         // closure, including headers first discovered by this compilation.
+        compilerInputs = InputFingerprintSession{};
         auto verified = plan();
         if (!verified.valid() || !verified.tasks.empty())
         {

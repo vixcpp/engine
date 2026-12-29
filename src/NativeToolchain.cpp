@@ -1,7 +1,9 @@
 #include <vix/engine/NativeToolchain.hpp>
+#include "FileReplacement.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/env/GetOr.hpp>
 #include <nlohmann/json.hpp>
@@ -17,34 +19,50 @@ namespace vix::engine::native
   namespace fs = std::filesystem;
   namespace
   {
-    bool write_text(const fs::path &path, const std::string &text)
+    constexpr std::size_t identityCacheLimit = 16 * 1024;
+    std::optional<std::string> read_identity_cache(const fs::path &path)
     {
       std::error_code error;
-      fs::create_directories(path.parent_path(), error);
-      if (error)
-        return false;
-      std::ofstream output(path, std::ios::binary | std::ios::trunc);
-      if (!output)
-        return false;
-      output.write(text.data(), static_cast<std::streamsize>(text.size()));
-      output.flush();
-      return output.good();
+      const auto status = fs::symlink_status(path, error);
+      if (error || !fs::is_regular_file(status)) return std::nullopt;
+      std::ifstream input(path, std::ios::binary);
+      if (!input) return std::nullopt;
+      std::string bytes(identityCacheLimit + 1, '\0');
+      input.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+      const auto count = input.gcount();
+      if (input.bad() || count < 0 || static_cast<std::size_t>(count) > identityCacheLimit) return std::nullopt;
+      bytes.resize(static_cast<std::size_t>(count)); return bytes;
     }
 
     bool write_text_if_changed(const fs::path &path, const std::string &text, bool &changed)
     {
-      std::ifstream existing(path, std::ios::binary);
-      if (existing)
+      if (text.size() > identityCacheLimit) return false;
+      std::error_code error;
+      fs::create_directories(path.parent_path(), error);
+      if (error) return false;
+      const auto status = fs::symlink_status(path, error);
+      if (error == std::errc::no_such_file_or_directory) error.clear();
+      if (error || (fs::exists(status) && !fs::is_regular_file(status))) return false;
+      if (read_identity_cache(path) == text) { changed = false; return true; }
+      fs::path staging;
+      for (unsigned attempt = 0; attempt < 100; ++attempt)
       {
-        const std::string old{std::istreambuf_iterator<char>{existing}, std::istreambuf_iterator<char>{}};
-        if (old == text)
-        {
-          changed = false;
-          return true;
-        }
+        const auto candidate = path.parent_path() / (".vix-toolchain-identity-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate, error)) { staging = candidate; break; }
+        if (error) return false;
       }
-      changed = true;
-      return write_text(path, text);
+      if (staging.empty()) return false;
+      struct Cleanup
+      {
+        fs::path path;
+        ~Cleanup() { std::error_code ignored; fs::remove_all(path, ignored); }
+      } cleanup{staging};
+      const auto pending = staging / "identity.json";
+      std::ofstream output(pending, std::ios::binary | std::ios::trunc);
+      output.write(text.data(), static_cast<std::streamsize>(text.size())); output.close();
+      if (!output || !vix::engine::detail::replace_file(pending, path, error)) return false;
+      changed = true; return true;
     }
 
   }
@@ -129,7 +147,7 @@ namespace vix::engine::native
     NativeToolchainIdentity native_toolchain_identity(const fs::path &projectRoot,
         std::string_view selectedCompiler, const process::ObservationOptions *observation,
         NativeLanguage language, const NativeToolchainEnvironment *environment,
-        const fs::path &stateDirectory)
+        const fs::path &stateDirectory, InputFingerprintSession *fingerprints)
     {
 #ifdef _WIN32
       (void)observation;
@@ -170,6 +188,18 @@ namespace vix::engine::native
         }
       }
 
+      std::optional<std::string> compilerObservation;
+      if (!identity.compilerPath.starts_with("unresolved-sha256:"))
+      {
+        InputFingerprintSession ownedInputs;
+        auto &inputs = fingerprints ? *fingerprints : ownedInputs;
+        compilerObservation = inputs.file_observation_identity(identity.compilerPath);
+        const auto content = inputs.file_content_identity(identity.compilerPath);
+        if (!content || !inputs.valid())
+        { identity.compilerFamily = "unknown"; return identity; }
+        identity.executableContentIdentity = *content;
+      }
+
       auto identityCache = native_toolchain_identity_cache_path(stateDirectory.empty() ? projectRoot : stateDirectory);
       if (language == NativeLanguage::c) identityCache += ".c";
       if (environment)
@@ -184,15 +214,16 @@ namespace vix::engine::native
         std::error_code cacheError;
         if (fs::is_regular_file(identityCache, cacheError) && !cacheError)
         {
-          std::ifstream input(identityCache, std::ios::binary);
+          const auto input = read_identity_cache(identityCache);
           try
           {
-            const auto cached = nlohmann::json::parse(input, nullptr, false, true);
+            const auto cached = input ? nlohmann::json::parse(*input, nullptr, false, true) : nlohmann::json{};
             if (cached.is_object() && !cached.is_discarded() &&
-                cached.value("schema", std::string{}) == "native-toolchain-identity-v2" &&
+                cached.value("schema", std::string{}) == "native-toolchain-identity-v3" &&
                 cached.value("compiler_path", std::string{}) == identity.compilerPath &&
                 cached.value("executable_size", std::uintmax_t{}) == identity.executableSize &&
                 cached.value("executable_mtime_ticks", std::int64_t{}) == identity.executableMtimeTicks &&
+                cached.value("executable_content_identity", std::string{}) == identity.executableContentIdentity &&
                 cached.contains("compiler_family") && cached.at("compiler_family").is_string() &&
                 cached.contains("compiler_version") && cached.at("compiler_version").is_string() &&
                 cached.contains("compiler_target") && cached.at("compiler_target").is_string() &&
@@ -269,6 +300,20 @@ namespace vix::engine::native
         }
       }
 #endif
+      if (!identity.executableContentIdentity.empty())
+      {
+        InputFingerprintSession current;
+        const bool unchanged = compilerObservation
+            ? current.file_observation_identity(identity.compilerPath) == compilerObservation
+            : current.file_content_identity(identity.compilerPath) == identity.executableContentIdentity;
+        if (!unchanged)
+        {
+          identity.compilerFamily = "unknown"; identity.compilerVersion = "unknown";
+          identity.compilerTarget = "unknown"; identity.cxxStandardLibrary = "unknown";
+          identity.libstdcxxAbi = "unknown"; identity.executableContentIdentity.clear();
+          return identity;
+        }
+      }
       if (identity.compilerFamily.empty()) identity.compilerFamily = "unknown";
       if (identity.compilerVersion.empty()) identity.compilerVersion = "unknown";
       if (identity.compilerTarget.empty()) identity.compilerTarget = "unknown";
@@ -281,10 +326,11 @@ namespace vix::engine::native
         try
         {
           nlohmann::json cached{
-            {"schema", "native-toolchain-identity-v2"},
+            {"schema", "native-toolchain-identity-v3"},
             {"compiler_path", identity.compilerPath},
             {"executable_size", identity.executableSize},
             {"executable_mtime_ticks", identity.executableMtimeTicks},
+            {"executable_content_identity", identity.executableContentIdentity},
             {"compiler_family", identity.compilerFamily},
             {"compiler_version", identity.compilerVersion},
             {"compiler_target", identity.compilerTarget},
@@ -298,5 +344,13 @@ namespace vix::engine::native
       }
       return identity;
     }
+
+  std::string native_toolchain_identity_material(const NativeToolchainIdentity &tool)
+  {
+    auto result = tool.compilerPath + "\n" + tool.compilerFamily + "\n" + tool.compilerVersion + "\n" + tool.compilerTarget + "\n" +
+        tool.cxxStandardLibrary + "\n" + tool.libstdcxxAbi + "\n" + std::to_string(tool.executableSize) + ":" + std::to_string(tool.executableMtimeTicks);
+    if (!tool.executableContentIdentity.empty()) result += "\ncompiler-content-v1:" + tool.executableContentIdentity;
+    return result;
+  }
 
 }

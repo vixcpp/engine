@@ -20,6 +20,7 @@
 #include <vix/engine/ExecutionResult.hpp>
 #include <vix/engine/SanitizerMode.hpp>
 
+namespace vix::engine { class InputFingerprintSession; }
 namespace vix::engine::native
 {
   struct NativeToolchainIdentity;
@@ -154,6 +155,9 @@ namespace vix::engine::native
     std::map<std::string, std::string> targetNames;
     std::vector<Publication> publications;
     std::vector<NativeConfigurationInput> configurationInputs;
+    // Verified tool bytes are stable only within this operation. Fresh native
+    // file observations reject replacements before execution/publication.
+    std::shared_ptr<const std::map<std::filesystem::path, std::string>> compilerObservations{};
     std::shared_ptr<const NativeIncludeNamespacePolicy> includeNamespacePolicy{};
     std::shared_ptr<const std::map<std::filesystem::path, std::string>> includeNamespaceDirectoryObservations{};
     std::shared_ptr<const std::map<std::filesystem::path, std::string>> includeNamespaceFileObservations{};
@@ -231,6 +235,8 @@ namespace vix::engine::native
       const NativeToolchainEnvironment *environment = nullptr);
 
   // Plans validated package-free native manifest targets into Engine tasks.
+  // Optional compilerInputs share verified tool bytes from the same planning
+  // phase. They are not borrowed across execution or publication.
   [[nodiscard]] NativeBuildPlan plan_native_project(
       const NativeProject &project, const std::filesystem::path &projectRoot,
       const std::filesystem::path &buildRoot, std::string compiler,
@@ -247,7 +253,8 @@ namespace vix::engine::native
       const NativeToolchainEnvironment *environment = nullptr,
       NativeBuildRole role = NativeBuildRole::target,
       const NativeBuildControls *controls = nullptr,
-      const std::filesystem::path &projectedOutput = {});
+      const std::filesystem::path &projectedOutput = {},
+      InputFingerprintSession *compilerInputs = nullptr);
 
   [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
       const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
@@ -267,7 +274,8 @@ namespace vix::engine::native
       const NativeToolchainEnvironment *environment = nullptr,
       NativeBuildRole role = NativeBuildRole::target,
       const NativeBuildControls *controls = nullptr,
-      const std::filesystem::path &projectedOutput = {});
+      const std::filesystem::path &projectedOutput = {},
+      InputFingerprintSession *compilerInputs = nullptr);
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

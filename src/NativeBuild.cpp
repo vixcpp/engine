@@ -456,8 +456,9 @@ namespace vix::engine
       if (!languages.valid())
       { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
+      InputFingerprintSession compilerInputs;
       const auto tools = native::native_toolchain_identity(root,
-          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, nullptr, stateOwner);
+          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, nullptr, stateOwner, &compilerInputs);
       if (cancelled()) return result;
       const auto platform = native::native_platform_identity();
       if (!native::native_linux_host_toolchain_compatible(tools))
@@ -468,12 +469,9 @@ namespace vix::engine
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
-            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner);
+            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner, &compilerInputs);
       const auto compiler = tools.compilerPath;
-      const auto identity = tools.compilerPath + "\n" + tools.compilerFamily + "\n" +
-          tools.compilerVersion + "\n" + tools.compilerTarget + "\n" +
-          tools.cxxStandardLibrary + "\n" + tools.libstdcxxAbi + "\n" +
-          std::to_string(tools.executableSize) + ":" + std::to_string(tools.executableMtimeTicks);
+      const auto identity = native::native_toolchain_identity_material(tools);
       auto contextTools = tools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr));
       if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + root.generic_string());
@@ -509,19 +507,30 @@ namespace vix::engine
           result.execution = result.preparation.execution; result.diagnostic = result.preparation.diagnostic; return result;
         }
         generated = &result.preparation.inputs;
+        // Producer execution ends the earlier compiler observation phase.
+        compilerInputs = InputFingerprintSession{};
       }
+      if (compilerInputs.file_content_identity(tools.compilerPath) != tools.executableContentIdentity ||
+          (cTools && compilerInputs.file_content_identity(cTools->compilerPath) != cTools->executableContentIdentity))
+      { fail(result, "selected native compiler changed after toolchain observation"); return result; }
       const auto prefix = request.usage ? request.usage->prefix : std::filesystem::path{};
       if (resolvedTargets->empty())
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
             identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr,
             compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
-            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}));
+            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs);
       else
         result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
             requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets,
             compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
-            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}));
+            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs);
+      if (compilerInputs.file_content_identity(tools.compilerPath) != tools.executableContentIdentity ||
+          (cTools && compilerInputs.file_content_identity(cTools->compilerPath) != cTools->executableContentIdentity))
+      {
+        std::string ignored; (void)native::publish_native_plan_outputs(result.plan, result.execution, ignored);
+        fail(result, "selected native compiler changed during planning"); return result;
+      }
       result.plan.configurationInputs.insert(result.plan.configurationInputs.end(), configurationInputs.begin(), configurationInputs.end());
       if (workspace) native::name_workspace_artifacts(result.plan, *workspace, request.target);
       if (request.outputPath && result.plan.valid() && result.plan.emittedArtifacts.size() + result.plan.inspections.size() != 1)

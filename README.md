@@ -145,6 +145,23 @@ The existing `execution.tasksRun` counter counts successful scheduled tasks;
 `taskResults` carries failure and process-start facts, and `plan.cachedObjects`
 identifies compile-cache hits.
 
+Native compiler identities bind the selected executable's current bytes using
+the common local file fingerprint, in addition to its selected path and compiler
+facts. Persistent probe records require that content identity; legacy records
+are reprobed. Compiler byte changes separate build contexts and compilation
+keys even when size and modification time are restored. Returning to identical
+compiler bytes can reuse the matching context. `native_toolchain_identity_material`
+provides the shared representation used by Engine, host tools and frontends.
+This is local build identity, not compiler authenticity or complete SDK/runtime
+provenance; script wrappers still require fresh probing. Probe records are
+bounded to 16 KiB, reject metadata symlinks, and are atomically
+replaced through an owned staging directory. Concurrent complete records remain
+safe optimization hints; normal Engine builds retain their transaction lock.
+A compiler replaced during observation cannot certify mismatched probe facts.
+Optional `InputFingerprintSession` arguments share tool byte observations within
+one planning phase. Engine starts fresh phases after producer execution and at
+publication; no persistent metadata-only shortcut is introduced.
+
 GCC/Clang identity probes use an explicitly empty stdin stream and run from the
 owning project directory, independently of frontend stdin. The observation is
 bounded to 1 MiB and at most 15 seconds; tighter caller limits remain effective.

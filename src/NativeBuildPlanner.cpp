@@ -821,6 +821,7 @@ namespace vix::engine::native
   {
     InputFingerprintSession observations;
     if (!native_inputs_match(plan.configurationInputs, diagnostic, &observations)) return false;
+    if (!namespace_observations_match(plan.compilerObservations, observations, diagnostic, "native compiler")) return false;
     for (const auto &files : plan.generatedFileSets)
       if (!files || !vix::engine::detail::generated_file_set_matches(*files, observations))
       { diagnostic = "prepared generated output set changed during native build"; return false; }
@@ -871,7 +872,7 @@ namespace vix::engine::native
                       NativeBuildRole role = NativeBuildRole::target,
                       const NativeBuildControls *requestedControls = nullptr,
                       const std::map<std::string, fs::path> &argumentRoots = {},
-                      const fs::path &projectedOutput = {})
+                      const fs::path &projectedOutput = {}, InputFingerprintSession *compilerInputs = nullptr)
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
@@ -1255,8 +1256,27 @@ namespace vix::engine::native
     std::set<fs::path> generatedSourcePaths;
     for (const auto &source : plan.configuredSources) generatedSourcePaths.insert(source.path);
     for (const auto &source : plan.generatedSources) generatedSourcePaths.insert(source.path);
+    vix::engine::InputFingerprintSession inputFingerprints;
+    auto &toolFingerprints = compilerInputs ? *compilerInputs : inputFingerprints;
+    const auto compilerBefore = toolFingerprints.file_observation_identity(plan.compiler);
+    const auto cCompilerBefore = plan.cCompiler.empty() ? compilerBefore : toolFingerprints.file_observation_identity(plan.cCompiler);
+    const auto compilerContent = toolFingerprints.file_content_identity(plan.compiler);
+    const auto cCompilerContent = plan.cCompiler.empty() || plan.cCompiler == plan.compiler
+        ? compilerContent : toolFingerprints.file_content_identity(plan.cCompiler);
+    if (!compilerContent || !cCompilerContent || !toolFingerprints.valid())
+    { plan.issues.push_back("cannot observe selected native compiler content"); return plan; }
+    auto compilerObservations = std::make_shared<std::map<fs::path, std::string>>();
+    const auto retainCompiler = [&](const fs::path &path, const std::optional<std::string> &before) {
+      const auto after = toolFingerprints.file_observation_identity(path);
+      if (!before || !after || *before != *after) return false;
+      compilerObservations->emplace(path, *after); return true;
+    };
+    if (!retainCompiler(plan.compiler, compilerBefore) ||
+        (!plan.cCompiler.empty() && !retainCompiler(plan.cCompiler, cCompilerBefore)))
+    { plan.issues.push_back("native compiler changed or cannot be observed reliably during planning"); return plan; }
+    plan.compilerObservations = std::move(compilerObservations);
     const std::string buildFingerprint = sha256_hex(
-        (role == NativeBuildRole::host ? std::string{"host\n"} : std::string{}) + plan.compilerIdentity + "\n" + std::string{profile} + "\n" +
+        (role == NativeBuildRole::host ? std::string{"host\n"} : std::string{}) + plan.compilerIdentity + "\ncompiler-content-v1:" + *compilerContent + ":" + *cCompilerContent + "\n" + std::string{profile} + "\n" +
         std::to_string(static_cast<int>(diagnostics)) + "\n" +
         plan.projectRoot.generic_string() + "\n" +
         (sdkPrefix.empty()
@@ -1275,7 +1295,6 @@ namespace vix::engine::native
       plan.issues.emplace_back("cannot initialize native Engine object cache");
       return plan;
     }
-    vix::engine::InputFingerprintSession inputFingerprints;
     auto namespacePolicy = std::make_shared<NativeIncludeNamespacePolicy>();
     namespacePolicy->excludedDirectories = {plan.projectRoot / ".vix", plan.buildRoot};
     if (!projectedOutput.empty())
@@ -2425,7 +2444,7 @@ namespace vix::engine::native
       const std::optional<NativeSdkUsage> &usage,
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const TestRegistration *compileTest, const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput)
+      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput, InputFingerprintSession *compilerInputs)
   {
     NativeFeatureConfiguration configured;
     const auto *effective = &project;
@@ -2443,7 +2462,7 @@ namespace vix::engine::native
     return plan_native_project_impl(*effective, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, false,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role, controls, {}, projectedOutput);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role, controls, {}, projectedOutput, compilerInputs);
   }
 
   NativeBuildPlan plan_resolved_native_graph(
@@ -2457,7 +2476,7 @@ namespace vix::engine::native
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const std::set<std::string> &defaultTargets, const TestRegistration *compileTest,
       const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput)
+      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput, InputFingerprintSession *compilerInputs)
   {
     NativeBuildPlan invalid;
     std::map<std::string, fs::path> argumentRoots;
@@ -2573,7 +2592,7 @@ namespace vix::engine::native
     return plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput, compilerInputs);
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,
