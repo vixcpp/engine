@@ -1074,7 +1074,8 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
-    if (foreignIntermediate && produceFinal && selectedPlatform.operatingSystem != NativeOperatingSystem::android)
+    if (foreignIntermediate && produceFinal && selectedPlatform.operatingSystem != NativeOperatingSystem::android &&
+        selectedPlatform.operatingSystem != NativeOperatingSystem::wasi)
     {
       if (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ||
           std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
@@ -1083,6 +1084,13 @@ namespace vix::engine::native
           }))
       { plan.issues.push_back("non-Linux executable/shared-library and Windows final targets require intermediate-only emission; this backend currently publishes only non-Windows static archives"); return plan; }
     }
+    if (selectedPlatform.operatingSystem == NativeOperatingSystem::wasi && produceFinal && targetToolchain &&
+        targetToolchain->compilerTarget.find("-wasip2") != std::string::npos &&
+        std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return targets.at(name)->kind == TargetKind::executable; }))
+    { plan.issues.push_back("WASI Preview2 executables require component-aware linkage and publication; a core WebAssembly module does not establish that contract"); return plan; }
+    if (selectedPlatform.operatingSystem == NativeOperatingSystem::wasi && produceFinal &&
+        std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return targets.at(name)->kind == TargetKind::shared_library; }))
+    { plan.issues.push_back("WASI shared libraries and shared imports require an explicit dynamic-linking/runtime contract; select a static library or module"); return plan; }
     if (role == NativeBuildRole::target && std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return targets.at(name)->hostTool; }))
     { plan.issues.push_back("host-tool targets are built for the host through generator references, not as target artifacts"); return plan; }
     if (cross && selectedPlatform.operatingSystem != NativeOperatingSystem::android && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
@@ -1151,7 +1159,8 @@ namespace vix::engine::native
       const auto found = conditionalSources.find(target.name);
       return found == conditionalSources.end() ? target.sources : found->second;
     };
-    if (selectedPlatform.operatingSystem == NativeOperatingSystem::android && produceFinal &&
+    if ((selectedPlatform.operatingSystem == NativeOperatingSystem::android ||
+        (selectedPlatform.operatingSystem == NativeOperatingSystem::wasi && !native_disables_default_libraries(controls, environmentLinkOptions))) && produceFinal &&
         std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
           const auto &target = *targets.at(name);
           return !target.artifact && (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library);
@@ -1162,7 +1171,9 @@ namespace vix::engine::native
               return source_language(target, source) == NativeLanguage::cxx;
             });
           }) && targetToolchain->cxxStandardLibrary != "libc++")))
-    { plan.issues.push_back("Android final artifacts require observed NDK-compatible target headers and runtimes; intermediate-only emission does not establish this capability"); return plan; }
+    { plan.issues.push_back(selectedPlatform.operatingSystem == NativeOperatingSystem::android ?
+        "Android final artifacts require observed NDK-compatible target headers and runtimes; intermediate-only emission does not establish this capability" :
+        "WASI final modules require observed compatible target headers and runtime inputs; compiler-only emission does not establish this capability"); return plan; }
     if (compileTest)
     {
       const auto found = targets.find(compileTest->target);
@@ -1192,7 +1203,7 @@ namespace vix::engine::native
     {
       const auto &target = *targets.at(name);
       if (target.kind == TargetKind::interface_library || target.artifact) continue;
-      const auto names = detail::linux_native_artifact_names(target);
+      const auto names = detail::native_artifact_names(target, *selectedPlatform.operatingSystem);
       if (names.primary.size() > 255 || names.runtime.size() > 255)
       { plan.issues.push_back("native artifact filename exceeds 255 bytes: " + name + ".output-name"); return plan; }
       artifactNames.emplace(name, names);
@@ -1327,7 +1338,7 @@ namespace vix::engine::native
           if ((role == NativeBuildRole::target && producer.hostTool) || (producer.artifact && producer.artifactRole != role))
           { plan.issues.push_back("artifact definition producer role is incompatible with its build context: " + name + "." + reference.name); return plan; }
           location = producer.artifact ? (plan.projectRoot / *producer.artifact).lexically_normal() :
-              plan.buildRoot / detail::linux_native_artifact_names(producer).primary;
+              plan.buildRoot / detail::native_artifact_names(producer, *selectedPlatform.operatingSystem).primary;
         }
         else if (!reference.source.empty())
         {
@@ -1778,9 +1789,9 @@ namespace vix::engine::native
       const bool portablePic = selectedPlatform.operatingSystem != NativeOperatingSystem::windows &&
           selectedPlatform.operatingSystem != NativeOperatingSystem::wasi;
       if (!portablePic && requestedRequirements.pic.value_or(false))
-      { plan.issues.push_back("explicit PIC is not supported by the selected COFF or WASI intermediate backend"); return false; }
+      { plan.issues.push_back("explicit PIC is not supported by the selected COFF or WASI backend"); return false; }
       if (!portablePic && (threads || std::find(extra.arguments.begin(), extra.arguments.end(), "-pthread") != extra.arguments.end()))
-      { plan.issues.push_back("thread requirements need a qualified target runtime for this intermediate backend"); return false; }
+      { plan.issues.push_back("thread requirements need a qualified target runtime for the selected backend"); return false; }
       compile.pic = compile.pic.value_or(portablePic &&
           (target.kind == TargetKind::static_library || target.kind == TargetKind::shared_library));
       // Explicit owner policy wins over inherited policy; private overrides
@@ -2355,8 +2366,8 @@ namespace vix::engine::native
           linkArgv.push_back("-shared");
           linkArgv.insert(linkArgv.end(), {"-Xlinker", "-soname", "-Xlinker", artifactNames.at(name).runtime});
         }
-        if (target.kind == TargetKind::executable ||
-            target.kind == TargetKind::shared_library)
+        if (selectedPlatform.operatingSystem != NativeOperatingSystem::wasi &&
+            (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library))
           linkArgv.push_back("-Wl,-rpath,$ORIGIN");
         for (const auto &object : objects)
           linkArgv.push_back(object.string());
@@ -2385,7 +2396,7 @@ namespace vix::engine::native
       emit(NativeArtifactKind::artifact, targetOutput, {}, linkArgv,
           target.kind == TargetKind::static_library ? "native archive operation" : "native linker operation");
       std::string targetRuntimeIdentity;
-      if ((selectedPlatform.operatingSystem == NativeOperatingSystem::android ||
+      if ((selectedPlatform.operatingSystem == NativeOperatingSystem::android || selectedPlatform.operatingSystem == NativeOperatingSystem::wasi ||
           (selectedPlatform.operatingSystem == NativeOperatingSystem::linux_ && targetToolchain && !targetToolchain->sysroot.empty())) &&
           target.kind != TargetKind::static_library)
       {

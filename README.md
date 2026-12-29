@@ -233,6 +233,30 @@ Android runtime libraries or execute target programs. Android shared imports use
 the explicit runtime-closure contract below. Other cross-target shared imports,
 sanitizers and IPO still require their separate backend capability contracts.
 
+WASI core modules use the same native graph, archive tasks, scheduler and
+transactional artifact publisher. Executable targets produce `.wasm` files;
+static dependencies remain self-contained archives. Driver-selected CRT and
+library contents are validated as WebAssembly inputs, preserving wasm32/wasm64
+separation. ELF runtime search-path options are not injected. `all`, dependency
+reports, link maps and ordinary incremental reuse retain their shared contracts.
+Default-library builds require usable target headers and driver-selected runtime
+inputs. When the caller explicitly selects `-nostdlib` or `-nodefaultlibs`, through
+linker arguments or `LDFLAGS`, compiler facts remain independent of an installed
+C++ SDK. Such projects must provide their entry point and all required symbols;
+this does not supply a replacement libc/libc++ or establish runtime execution.
+For example, with preconfigured target drivers and an available linker:
+
+```sh
+CC=wasm32-wasi-clang CXX=wasm32-wasi-clang++ AR=llvm-ar \
+  vix build app -p wasm32-unknown-wasi -l -nostdlib -fuse-ld=/path/to/wasm-ld -e artifact,link-map
+```
+
+No target runner is selected implicitly. Shared libraries/imports, unqualified
+thread/exception runtimes and sanitizers fail explicitly. Preview2 executable
+components require a component-aware publication contract; core-module output is
+not accepted as proof of that capability. Real WASI SDK/runtime execution and
+Preview2 linkage remain separate qualification/implementation requirements.
+
 Explicit non-Linux triples can emit `preprocessed`, `assembly`, `object` and
 `dependencies` with a preconfigured GNU-compatible driver. The Linux-hosted
 Clang fixtures produce COFF for Windows, Mach-O for macOS, ARM64 ELF for

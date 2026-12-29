@@ -12,7 +12,7 @@ namespace vix::engine::native::detail
     std::string issue;
     [[nodiscard]] bool valid() const noexcept { return issue.empty() && !identity.empty(); }
   };
-  // Bounded ELF driver-selected CRT/library closure. Caller-owned object and
+  // Bounded ELF/WebAssembly driver-selected CRT/library closure. Caller-owned object and
   // library operands are already tracked separately. No link or user source
   // compilation is performed by this metadata query. Supported linker scripts
   // are limited to INPUT/GROUP/AS_NEEDED file lists and OUTPUT_FORMAT; other

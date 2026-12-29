@@ -151,7 +151,12 @@ namespace vix::engine::native::detail
       if (name.empty() || name.find_first_of("/\\\0", 0, 3) != name.npos) return false;
       std::vector<std::string> candidates;
       if (name.front() == ':') candidates.emplace_back(name.substr(1));
-      else { if (!staticOnly) candidates.push_back("lib" + std::string{name} + ".so"); candidates.push_back("lib" + std::string{name} + ".a"); }
+      else
+      {
+        if (!staticOnly && platform.operatingSystem != NativeOperatingSystem::wasi)
+          candidates.push_back("lib" + std::string{name} + ".so");
+        candidates.push_back("lib" + std::string{name} + ".a");
+      }
       for (const auto &root : roots) for (const auto &candidate : candidates)
       {
         const auto path = root / candidate;
@@ -183,6 +188,8 @@ namespace vix::engine::native::detail
         if (!issue.empty()) { result.issue = "selected runtime artifact is incompatible: " + issue; return false; }
         return true;
       }
+      if (platform.operatingSystem == NativeOperatingSystem::wasi)
+      { result.issue = "selected WASI runtime input is not a valid WebAssembly object or archive: " + declared.string(); return false; }
       if (size > 16384) return false;
       std::ifstream stream(declared, std::ios::binary);
       std::string script(static_cast<std::size_t>(size), '\0'); stream.read(script.data(), static_cast<std::streamsize>(script.size()));

@@ -315,7 +315,7 @@ namespace
       executable.sourceProject->targets.push_back(target); executable.target = "app";
       const auto unavailable = engine.build(executable);
       require(!unavailable.success() && unavailable.execution.tasksRun == 0 &&
-          (kind == 2 ? unavailable.diagnostic.find("runtime") != std::string::npos || unavailable.diagnostic.find("SDK") != std::string::npos :
+          (kind >= 2 ? unavailable.diagnostic.find("runtime") != std::string::npos || unavailable.diagnostic.find("SDK") != std::string::npos || unavailable.diagnostic.find("linker") != std::string::npos :
             unavailable.diagnostic.find("intermediate-only") != std::string::npos),
           "foreign executable was admitted without its required SDK/runtime or failed for an unrelated reason");
     }

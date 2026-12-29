@@ -58,6 +58,10 @@ namespace vix::engine::native
 
   [[nodiscard]] bool requests_native_artifact(const NativeBuildControls &controls, NativeArtifactKind kind) noexcept;
   [[nodiscard]] bool native_emission_requires_final_artifact(const NativeBuildControls &controls) noexcept;
+  // Explicit or inherited driver option policy only; this does not establish runtime availability
+  // or suppress validation of the actual linker inputs and published output.
+  [[nodiscard]] bool native_disables_default_libraries(const NativeBuildControls &controls,
+      const std::vector<std::string> &inheritedArguments = {}) noexcept;
   // Explicit object+disassembly inspects each selected object's machine code,
   // without implying linkage. Disassembly alone retains final-artifact semantics.
   [[nodiscard]] bool native_disassembly_uses_objects(const NativeBuildControls &controls) noexcept;

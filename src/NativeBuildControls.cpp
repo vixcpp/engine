@@ -60,6 +60,12 @@ namespace vix::engine::native
         requests_native_artifact(controls, NativeArtifactKind::link_map) ||
         (requests_native_artifact(controls, NativeArtifactKind::disassembly) && !native_disassembly_uses_objects(controls));
   }
+  bool native_disables_default_libraries(const NativeBuildControls &controls, const std::vector<std::string> &inheritedArguments) noexcept
+  {
+    for (const auto *arguments : {&controls.linkerArguments, &inheritedArguments})
+      if (std::any_of(arguments->begin(), arguments->end(), [](const auto &option) { return option == "-nostdlib" || option == "-nodefaultlibs"; })) return true;
+    return false;
+  }
   bool native_disassembly_uses_objects(const NativeBuildControls &controls) noexcept
   {
     return requests_native_artifact(controls, NativeArtifactKind::object) &&

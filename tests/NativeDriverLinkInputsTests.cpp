@@ -117,6 +117,22 @@ int main(int argc, char **argv)
     auto foreign = platform; foreign.architecture = platform.architecture == n::NativeArchitecture::aarch64 ? n::NativeArchitecture::x86_64 : n::NativeArchitecture::aarch64;
     const auto mismatch = collect(foreign); require(!mismatch.valid() && mismatch.issue.find("incompatible") != std::string::npos,
         "runtime with a contradictory machine architecture was accepted");
+    // wasm-ld's -l lookup uses archives, even when an ELF .so is present in
+    // the same directory. This is an admission fixture, not a WASI SDK.
+    const auto wasm = root.path / "memory.o";
+    write(wasm, std::string{"\0asm\1\0\0\0\5\3\1\0\0", 13});
+    archive.argv = {VIX_ENGINE_TEST_ARCHIVER, "rcs", (root.path / "libraries/libwasi.a").string(), wasm.string()};
+    require(process::execute(archive).success(), "cannot produce WASI lookup fixture archive");
+    fs::copy_file(machine, root.path / "libraries/libwasi.so");
+    write(evidence, libraryRoot + " -lwasi");
+    const n::NativeSourcePlatform wasi{n::NativeOperatingSystem::wasi, n::NativeArchitecture::wasm32};
+    const auto wasiInputs = collect(wasi);
+    require(wasiInputs.valid() && wasiInputs.files.size() == 1 && wasiInputs.files.front().path.filename() == "libwasi.a",
+        "WASI runtime lookup selected an ELF dynamic library instead of its archive");
+    write(root.path / "libraries/libwasi.a", "INPUT(-lactual)");
+    const auto invalidWasi = collect(wasi);
+    require(!invalidWasi.valid() && invalidWasi.issue.find("WebAssembly object or archive") != std::string::npos,
+        "WASI runtime admission interpreted a GNU linker script");
     std::cout << "driver-selected runtime closure: content, lookup state, scripts, failures, ownership and machine admission passed\n";
   }
   catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

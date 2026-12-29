@@ -34,6 +34,14 @@ namespace vix::engine::native::detail
     return names;
   }
 
+  inline NativeArtifactNames native_artifact_names(const NativeTarget &target, NativeOperatingSystem platform, std::string_view resolvedName = {})
+  {
+    auto names = linux_native_artifact_names(target, resolvedName);
+    if (platform == NativeOperatingSystem::wasi && target.kind == TargetKind::executable)
+    { names.primary += ".wasm"; names.runtime = names.primary; }
+    return names;
+  }
+
   // Reserve one producer's primary file, receipt and all aliases in a context.
   // A caller aborts its admission transaction if any reservation conflicts.
   inline bool reserve_native_artifact_names(const NativeArtifactNames &names,

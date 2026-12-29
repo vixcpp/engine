@@ -71,6 +71,11 @@ int main()
       "all includes inspections or duplicates were retained");
   for (const auto invalid : {"", ",object", "object,", "object,,assembly", " object", "ALL", "unknown"})
     require(!n::parse_native_artifact_selection(invalid).valid(), "malformed artifact selection was accepted");
+  n::NativeBuildControls defaults;
+  require(!n::native_disables_default_libraries(defaults), "ordinary linkage suppressed default runtime validation");
+  defaults.linkerArguments = {"-nostdlib"}; require(n::native_disables_default_libraries(defaults), "explicit -nostdlib policy was lost");
+  defaults.linkerArguments = {"-nostdlib++"}; require(!n::native_disables_default_libraries(defaults), "C++ library suppression also erased C runtime requirements");
+  require(n::native_disables_default_libraries(defaults, {"-nodefaultlibs"}), "inherited default-library suppression was ignored");
   Root root, cache;
   tests::EnvGuard home("HOME"); home.set(cache.path.string());
   write(root.path / "value.hpp", "inline constexpr int value=41;\n");
