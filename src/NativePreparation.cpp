@@ -1,6 +1,7 @@
 #include <vix/engine/Engine.hpp>
 #include "NativeArtifactNaming.hpp"
 #include "NativePathDefinitions.hpp"
+#include "NativePlatformEnvironment.hpp"
 #include <vix/engine/InterruptionScope.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/NativeToolchain.hpp>
@@ -47,8 +48,12 @@ namespace vix::engine
       for (const auto *name : {"PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TMP", "TEMP", "TMPDIR"})
         if (const auto value = vix::env::get(name)) result.variables.emplace_back(name, value.value());
       for (const auto *name : {"AR", "LDFLAGS", "CFLAGS", "CPPFLAGS", "CXXFLAGS", "CPATH", "C_INCLUDE_PATH",
-          "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "INCLUDE", "LIB", "LIBPATH", "SDKROOT"})
+          "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX"})
         if (const auto value = vix::env::get(std::string{"HOST_"} + name)) result.variables.emplace_back(name, value.value());
+      for (const auto names : {std::span<const std::string_view>{native::detail::apple_tool_environment},
+          std::span<const std::string_view>{native::detail::windows_tool_environment}})
+        for (const auto name : names)
+          if (const auto value = vix::env::get(std::string{"HOST_"} + std::string{name})) result.variables.emplace_back(name, value.value());
       const auto epoch = vix::env::get("HOST_SOURCE_DATE_EPOCH");
       if (epoch) result.variables.emplace_back("SOURCE_DATE_EPOCH", epoch.value());
       else if (const auto common = vix::env::get("SOURCE_DATE_EPOCH")) result.variables.emplace_back("SOURCE_DATE_EPOCH", common.value());

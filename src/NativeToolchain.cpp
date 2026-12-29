@@ -3,6 +3,7 @@
 #include "CompilerProbeInputs.hpp"
 #include "CompilerDriverCommand.hpp"
 #include "AndroidSdkLayout.hpp"
+#include "NativePlatformEnvironment.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -440,6 +441,16 @@ namespace vix::engine::native
         const auto value = native_environment_value(environment, name);
         probeEnvironment += std::string{name} + ':' + (value ? std::to_string(value->size()) + ':' + *value : "absent") + '\n';
       }
+      // The reported target is not known until this probe. Include platform
+      // selectors in probe reuse without guessing them from the executable
+      // name. Artifact contexts below use the actual selected target's inputs.
+      const auto appendProbeEnvironment = [&](std::string_view name) {
+        const auto value = native_environment_value(environment, name);
+        probeEnvironment += std::string{name} + ':' + (value ? std::to_string(value->size()) + ':' + *value : "absent") + '\n';
+      };
+      for (const auto name : detail::apple_tool_environment)
+        if (name != "SDKROOT" && name != "MACOSX_DEPLOYMENT_TARGET") appendProbeEnvironment(name);
+      for (const auto name : detail::windows_tool_environment) appendProbeEnvironment(name);
       const auto probeEnvironmentIdentity = sha256_hex(probeEnvironment);
       // A script may select its real compiler or flags from the environment
       // without changing its own file. Reprobe it before using SDK ABI data.

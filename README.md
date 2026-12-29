@@ -152,6 +152,16 @@ selected `PATH`, binding that selection to tool identity. Cross-target Vix SDK u
 further backend support. Unsupported combinations fail explicitly. The CLI forwards
 `-p`/`--platform` assertions to this same native model; standalone cross builds
 require explicit emission. External CMake toolchain options are unchanged.
+Platform tool environment inputs participate in the selected target's build
+identity: Apple SDK/developer-toolchain/deployment selectors, and Windows
+include/library paths and compiler/linker option variables. They do not by
+themselves separate unrelated Linux or Android artifact contexts. Metadata probe
+reuse also observes these selectors before a compiler's target is known.
+Host generators receive these settings only through the existing explicit
+`HOST_` environment boundary (for example `HOST_DEVELOPER_DIR` or `HOST_INCLUDE`),
+or their closed host environment. This is not automatic SDK discovery,
+provisioning or a hermetic wrapper-environment guarantee.
+
 `NativeBuildRequest.sysroot` selects a GNU-compatible target SDK root; relative
 paths belong to `projectRoot`. `host.sysroot` independently selects the host
 root and is never inherited from the target. CLI `build --sysroot PATH` uses the

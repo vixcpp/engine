@@ -89,7 +89,8 @@ int main(int argc, char **argv)
         report << '\n';
       }
     std::cout << "clang version 17.0.0\nTarget: x86_64-unknown-linux-gnu\n"
-                 "#define __GLIBCXX__ 20260101\n#define _GLIBCXX_USE_CXX11_ABI 1\n";
+                 "#define __GLIBCXX__ 20260101\n#define _GLIBCXX_USE_CXX11_ABI ";
+    std::cout << (mode == "platform-environment" && n::native_environment_value(nullptr, "DEVELOPER_DIR") == "sdk-b" ? 0 : 1) << '\n';
     std::cout << "#define __SIZEOF_POINTER__ " << (mode == "layout-mismatch" ? (sizeof(void *) == 8 ? 4 : 8) : sizeof(void *))
               << "\n#define __SIZEOF_LONG__ " << sizeof(long) << "\n#define __CHAR_BIT__ " << CHAR_BIT
               << "\n#define __BYTE_ORDER__ " << (std::endian::native == std::endian::little ? "__ORDER_LITTLE_ENDIAN__" : "__ORDER_BIG_ENDIAN__") << '\n';
@@ -404,6 +405,26 @@ int main(int argc, char **argv)
     const auto logicalAfter = n::native_toolchain_identity(project.path, VIX_ENGINE_TEST_COMPILER, nullptr,
         n::NativeLanguage::cxx, nullptr, logicalState.path);
     require(logicalAfter.libstdcxxAbi == "0", "SDK probe cached a lexical sibling instead of its compiler-observed input");
+  }
+  {
+    Root selectedState;
+    vix::engine::tests::EnvGuard developer("DEVELOPER_DIR");
+    { std::ofstream mode(tools.path / "mode"); mode << "platform-environment"; }
+    developer.set("sdk-a");
+    const auto first = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(first.libstdcxxAbi == "1", "selected compiler environment fixture did not establish its original facts");
+    const auto platformEvidence = read(tools.path / "probe-record");
+    const auto warm = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(warm.libstdcxxAbi == "1" && read(tools.path / "probe-record") == platformEvidence,
+        "unchanged platform environment did not reuse verified compiler facts");
+    developer.set("sdk-b");
+    const auto changed = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
+        n::NativeLanguage::cxx, nullptr, selectedState.path);
+    require(changed.libstdcxxAbi == "0" && changed.predefinedMacrosIdentity != first.predefinedMacrosIdentity,
+        "compiler facts ignored a changed developer-toolchain selector");
+    fs::remove(tools.path / "mode");
   }
   std::cout << "native toolchain probe tests passed\n";
 }

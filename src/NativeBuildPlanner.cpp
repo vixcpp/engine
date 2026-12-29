@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeArtifactNaming.hpp"
+#include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include "NativePathDefinitions.hpp"
@@ -205,6 +206,11 @@ namespace vix::engine::native
       if (const auto linkFlags = native_environment_value(environment, "LDFLAGS");
           linkFlags && !linkFlags.value().empty())
         material += std::string{"LDFLAGS="} + linkFlags.value() + "\n";
+      for (const auto name : detail::native_platform_tool_environment(compilerTarget))
+      {
+        const auto value = native_environment_value(environment, name);
+        material += std::string{name} + ':' + (value ? std::to_string(value->size()) + ':' + *value : "absent") + '\n';
+      }
       const auto archiver = detail::resolve_native_archiver(compiler, compilerTarget, workingDirectory, environment);
       material += "archiver_file=" + (archiver ? vix::engine::executable_file_identity(
           archiver->string(), workingDirectory, environment, fingerprints, toolObservations) : "unresolved-archiver") + "\n";
