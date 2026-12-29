@@ -86,14 +86,20 @@ namespace vix::engine::native
         return (input.gcount() == static_cast<std::streamsize>(bytes.size()) && !input.bad()) || fail("cannot read native artifact header");
       }
       bool machine(NativeObjectFormat format, std::optional<NativeArchitecture> architecture,
-          std::optional<std::uint32_t> width, std::string order)
+          std::optional<std::uint32_t> width, std::string order,
+          std::vector<NativeAppleBuildVersion> appleVersions = {})
       {
         result.machineEvidenceComplete = result.machineEvidenceComplete && architecture.has_value() && width.has_value();
-        NativeMachineInfo entry{format, architecture, width, std::move(order)};
+        NativeMachineInfo entry{format, architecture, width, std::move(order), std::move(appleVersions)};
         if (std::none_of(result.machines.begin(), result.machines.end(), [&](const auto &previous) {
               return previous.format == entry.format && previous.architecture == entry.architecture &&
-                  previous.pointerBytes == entry.pointerBytes && previous.byteOrder == entry.byteOrder;
-            })) result.machines.push_back(std::move(entry));
+                  previous.pointerBytes == entry.pointerBytes && previous.byteOrder == entry.byteOrder &&
+                  previous.appleBuildVersions == entry.appleBuildVersions;
+            }))
+        {
+          if (result.machines.size() >= 256) return fail("native artifact exceeds its machine-variant inspection limit");
+          result.machines.push_back(std::move(entry));
+        }
         return true;
       }
       bool inspect(std::uint64_t base, std::uint64_t length, unsigned depth)
@@ -164,8 +170,64 @@ namespace vix::engine::native
         {
           const bool little = magic32 == 0xfeedface || magic32 == 0xfeedfacf;
           const bool wide = magic32 == 0xfeedfacf || magic32 == 0xcffaedfe;
-          if (length < (wide ? 32u : 28u)) return fail("native Mach-O header is truncated");
-          return machine(NativeObjectFormat::macho, macho_arch(integer(bytes, 4, 4, little)), wide ? 8u : 4u, little ? "little" : "big");
+          const std::uint64_t headerSize = wide ? 32u : 28u;
+          if (length < headerSize) return fail("native Mach-O header is truncated");
+          const auto commands = integer(bytes, 16, 4, little), commandBytes = integer(bytes, 20, 4, little);
+          if (commands > 65536 || commandBytes > length - headerSize || commands > commandBytes / 8)
+            return fail("native Mach-O load command table is invalid");
+          std::vector<NativeAppleBuildVersion> versions;
+          std::uint64_t cursor = headerSize;
+          for (std::uint64_t index = 0; index < commands; ++index)
+          {
+            std::array<unsigned char, 24> command{};
+            if (cursor > headerSize + commandBytes || 8 > headerSize + commandBytes - cursor ||
+                !read(base + cursor, std::span{command}.first(8))) return fail("native Mach-O load command is truncated");
+            const auto kind = integer(command, 0, 4, little), commandSize = integer(command, 4, 4, little);
+            if (commandSize < 8 || commandSize % (wide ? 8u : 4u) || commandSize > headerSize + commandBytes - cursor)
+              return fail("native Mach-O load command size is invalid");
+            std::optional<NativeAppleBuildVersion> version;
+            if (kind == 0x32) // LC_BUILD_VERSION
+            {
+              if (commandSize < 24 || !read(base + cursor + 8, std::span{command}.subspan(8, 16)))
+                return fail("native Mach-O build-version command is truncated");
+              const auto tools = integer(command, 20, 4, little);
+              if (tools > (commandSize - 24) / 8 || 24 + tools * 8 != commandSize)
+                return fail("native Mach-O build-version tool table is invalid");
+              version = NativeAppleBuildVersion{static_cast<std::uint32_t>(integer(command, 8, 4, little)),
+                  static_cast<std::uint32_t>(integer(command, 12, 4, little)), static_cast<std::uint32_t>(integer(command, 16, 4, little))};
+            }
+            else if (kind == 0x24 || kind == 0x25 || kind == 0x2f || kind == 0x30)
+            {
+              if (commandSize != 16 || !read(base + cursor + 8, std::span{command}.subspan(8, 8)))
+                return fail("native Mach-O minimum-version command is invalid");
+              version = NativeAppleBuildVersion{kind == 0x24 ? 1u : kind == 0x25 ? 2u : kind == 0x2f ? 3u : 4u,
+                  static_cast<std::uint32_t>(integer(command, 8, 4, little)), static_cast<std::uint32_t>(integer(command, 12, 4, little))};
+            }
+            if (version)
+            {
+              const auto previous = std::find_if(versions.begin(), versions.end(),
+                  [&](const auto &entry) { return entry.platform == version->platform; });
+              if (previous != versions.end() && *previous != *version)
+                return fail("native Mach-O has conflicting platform version commands");
+              if (previous == versions.end())
+              {
+                if (versions.size() >= 32) return fail("native Mach-O exceeds its platform inspection limit");
+                versions.push_back(*version);
+              }
+            }
+            cursor += commandSize;
+          }
+          if (cursor != headerSize + commandBytes) return fail("native Mach-O load command count does not cover its table");
+          if (versions.size() > 1)
+          {
+            if ((integer(bytes, 24, 4, little) & 0x08000000) == 0)
+              return fail("native Mach-O declares multiple platforms without simulator support");
+            for (const auto &version : versions)
+              if (version.platform != 1 && version.platform != 6 && version.platform != 7 && version.platform != 8 && version.platform != 9)
+                return fail("native Mach-O simulator-support platform is incompatible");
+          }
+          return machine(NativeObjectFormat::macho, macho_arch(integer(bytes, 4, 4, little)), wide ? 8u : 4u,
+              little ? "little" : "big", std::move(versions));
         }
         if (magic32 == 0xbebafeca || magic32 == 0xbfbafeca || magic32 == 0xcafebabe || magic32 == 0xcafebabf)
         {
@@ -200,7 +262,7 @@ namespace vix::engine::native
                 return fail("native universal Mach-O member contradicts its declared CPU");
             auto sliceMachines = std::move(result.machines); result.machines = std::move(previousMachines);
             for (const auto &member : sliceMachines)
-              if (!machine(member.format, member.architecture, member.pointerBytes, member.byteOrder)) return false;
+              if (!machine(member.format, member.architecture, member.pointerBytes, member.byteOrder, member.appleBuildVersions)) return false;
           }
           return true;
         }
@@ -260,6 +322,11 @@ namespace vix::engine::native
     {
       if (universal && entry.architecture != platform.architecture) continue;
       selectedSlice = true;
+      if (platform.operatingSystem == NativeOperatingSystem::macos && entry.format == NativeObjectFormat::macho &&
+          !entry.appleBuildVersions.empty() &&
+          std::none_of(entry.appleBuildVersions.begin(), entry.appleBuildVersions.end(),
+              [](const auto &version) { return version.platform == 1; }))
+        return "Mach-O platform metadata is incompatible with the selected macOS target";
       const bool compatible = entry.format == NativeObjectFormat::llvm_bitcode ||
           ((platform.operatingSystem == NativeOperatingSystem::linux_ || platform.operatingSystem == NativeOperatingSystem::android) && entry.format == NativeObjectFormat::elf) ||
           (platform.operatingSystem == NativeOperatingSystem::windows && (entry.format == NativeObjectFormat::coff || entry.format == NativeObjectFormat::pe)) ||

@@ -1374,6 +1374,7 @@ namespace vix::engine::native
     { plan.issues.push_back("compiler metadata inputs changed after their observed probe"); return plan; }
     const std::string buildFingerprint = sha256_hex(
         std::string{"native-machine-output-validation-v1\n"} +
+        (selectedPlatform.operatingSystem == NativeOperatingSystem::macos ? std::string{"native-apple-platform-validation-v1\n"} : std::string{}) +
         (role == NativeBuildRole::host ? std::string{"host\n"} : std::string{}) + plan.compilerIdentity + "\ncompiler-content-v1:" + *compilerContent + ":" + *cCompilerContent + "\n" + std::string{profile} + "\n" +
         std::to_string(static_cast<int>(diagnostics)) + "\n" +
         plan.projectRoot.generic_string() + "\n" +

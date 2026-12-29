@@ -165,6 +165,15 @@ compatibility. Bitcode and WebAssembly retain unknown machine facts when their
 headers cannot establish them. Thin archives require a declared external member
 closure and remain unsupported. Limits are 65,536 archive members, 64 universal
 slices, nesting depth 3 and 16 MiB of inspected header bytes.
+Mach-O inspection also retains reported Apple platform IDs, minimum deployment
+versions and SDK versions from modern and legacy load commands. These are
+artifact-reported facts, not identification of an installed SDK or proof of ABI
+compatibility. A known iOS/simulator-only object is rejected for a macOS target;
+unknown deployment metadata remains unavailable. Platform facts stay associated
+with their archive members and selected universal slices. Multiple platforms
+follow the `MH_SIM_SUPPORT` contract. Bounds also include 65,536 load commands,
+32 platform facts per machine and 256 distinct machine variants. Native macOS
+output-validation receipts from before this policy are requalified once.
 
 The native planner validates imported static libraries before execution and
 new machine outputs before publication. An incompatible output cannot certify

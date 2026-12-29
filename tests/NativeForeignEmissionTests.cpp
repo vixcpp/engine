@@ -1,6 +1,7 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/ContentHash.hpp>
 #include <vix/env/Env.hpp>
 #include <algorithm>
 #include <array>
@@ -266,6 +267,29 @@ namespace
       require(reused.execution.tasksRun == 0 && archive(reused).path == provided &&
           archive(reused).contentIdentity == archive(rollback).contentIdentity && fs::last_write_time(provided) == providedTime,
           "foreign static import was republished, rewritten or confused with a compiled target");
+      if (kind == 1)
+      {
+        const auto iosSource = project.path / "device source.c", iosObject = project.path / "device.o";
+        const auto iosArchive = project.path / "device archive.a";
+        write(iosSource, "int device_value(void){return 41;}\n");
+        process::Command compile;
+        compile.argv = {VIX_ENGINE_TEST_FOREIGN_CLANG, "--target=arm64-apple-ios14.0", "-x", "c", "-c",
+            iosSource.string(), "-o", iosObject.string()};
+        require(process::execute(compile).success(), "cannot produce actual iOS platform fixture");
+        const auto selectedAr = resolve_executable_on_path("llvm-ar", project.path);
+        require(selectedAr.has_value(), "the qualified Apple archive tool disappeared");
+        process::Command pack; pack.argv = {selectedAr->string(), "rcs", iosArchive.string(), iosObject.string()};
+        require(process::execute(pack).success(), "cannot archive actual iOS platform fixture");
+        const auto before = sha256_file(iosArchive);
+        const auto beforeTime = fs::last_write_time(iosArchive);
+        imported.sourceProject->targets.front().artifact = iosArchive.filename().string();
+        const auto incompatible = engine.build(imported);
+        require(!incompatible.success() && incompatible.execution.tasksRun == 0 &&
+            incompatible.diagnostic.find("platform") != std::string::npos,
+            "native macOS import admitted an actual iOS archive of the same architecture");
+        require(before && sha256_file(iosArchive) == before && fs::last_write_time(iosArchive) == beforeTime,
+            "rejected provider archive was repaired or modified");
+      }
 
       if (resolve_executable_on_path("llvm-objdump", project.path))
       {

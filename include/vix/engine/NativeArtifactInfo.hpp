@@ -10,12 +10,22 @@
 namespace vix::engine::native
 {
   enum class NativeObjectFormat { elf, coff, pe, macho, wasm, llvm_bitcode };
+  struct NativeAppleBuildVersion
+  {
+    // Mach-O platform IDs (1 is macOS). Packed versions use major:16,
+    // minor:8, patch:8 bits; an absent/zero SDK does not identify an SDK tree.
+    std::uint32_t platform{0}, minimumVersion{0}, sdkVersion{0};
+    bool operator==(const NativeAppleBuildVersion &) const = default;
+  };
   struct NativeMachineInfo
   {
     NativeObjectFormat format;
     std::optional<NativeArchitecture> architecture;
     std::optional<std::uint32_t> pointerBytes;
     std::string byteOrder;
+    // Observed LC_BUILD_VERSION / LC_VERSION_MIN_* facts. Multiple platforms
+    // require the Mach-O MH_SIM_SUPPORT contract. Empty means unavailable.
+    std::vector<NativeAppleBuildVersion> appleBuildVersions{};
   };
   struct NativeArtifactInfo
   {
@@ -29,7 +39,8 @@ namespace vix::engine::native
     [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
   };
   // Reads bounded format headers, never executes a tool or maps a whole file.
-  // Limits: 65,536 archive members, 64 universal slices, depth 3, 16 MiB read.
+  // Limits: 65,536 archive members/load commands, 64 universal slices, depth 3,
+  // 256 distinct machine variants, 32 Apple platform facts, 16 MiB read.
   // The caller binds these observations to its existing content fingerprint.
   [[nodiscard]] NativeArtifactInfo inspect_native_artifact(const std::filesystem::path &path);
   // Rejects demonstrated format/architecture contradictions. Unknown bitcode
