@@ -190,6 +190,17 @@ with their archive members and selected universal slices. Multiple platforms
 follow the `MH_SIM_SUPPORT` contract. Bounds also include 65,536 load commands,
 32 platform facts per machine and 256 distinct machine variants. Native macOS
 output-validation receipts from before this policy are requalified once.
+WebAssembly import/memory metadata supplies an observed address width when all
+reported memories use one model. Contradictory wasm32/wasm64 objects, modules and
+archive members are rejected. Empty and mixed-memory modules retain unknown
+pointer facts. The reader skips code/data payloads, uses a 4 KiB buffer, accepts
+padded valid integer encodings and rejects truncated/overflowing metadata.
+Limits are 65,536 sections/imports/memories and 4,096 bytes per import name within
+the existing 16 MiB total read budget. This is structural admission, not full
+WebAssembly validation, instruction analysis or a WASI runtime qualification.
+WASI receipts predating this memory-admission policy are requalified once; other
+platforms retain their existing native validation identity.
+
 
 The native planner validates imported static libraries before execution and
 new machine outputs before publication. An incompatible output cannot certify

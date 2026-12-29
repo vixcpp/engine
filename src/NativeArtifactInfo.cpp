@@ -102,6 +102,117 @@ namespace vix::engine::native
         }
         return true;
       }
+      // Bounded structural memory evidence, not instruction validation or a
+      // complete WebAssembly ABI/feature checker. Code/data sections are skipped.
+      bool wasm_memory(std::uint64_t base, std::uint64_t length)
+      {
+        struct Cursor
+        {
+          Reader &owner;
+          std::uint64_t position, end, bufferedAt{0};
+          std::size_t buffered{0};
+          std::array<unsigned char, 4096> buffer{};
+          bool byte(unsigned char &value)
+          {
+            if (position >= end) return owner.fail("WebAssembly metadata is truncated");
+            if (!buffered || position < bufferedAt || position - bufferedAt >= buffered)
+            {
+              bufferedAt = position;
+              buffered = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), end - position));
+              if (!owner.read(position, std::span{buffer}.first(buffered))) return false;
+            }
+            value = buffer[static_cast<std::size_t>(position++ - bufferedAt)]; return true;
+          }
+          bool number(unsigned bits, std::uint64_t &value)
+          {
+            value = 0;
+            for (unsigned shift = 0; shift < bits; shift += 7)
+            {
+              unsigned char encoded = 0; if (!byte(encoded)) return false;
+              const unsigned payload = encoded & 127u;
+              if (bits - shift < 7 && payload >= (1u << (bits - shift))) return owner.fail("WebAssembly integer exceeds its encoding width");
+              value |= static_cast<std::uint64_t>(payload) << shift;
+              if (!(encoded & 128u)) return true;
+            }
+            return owner.fail("WebAssembly integer encoding is unterminated");
+          }
+          bool name()
+          {
+            std::uint64_t nameBytes = 0;
+            if (!number(32, nameBytes)) return false;
+            if (nameBytes > 4096 || nameBytes > end - position) return owner.fail("WebAssembly import name exceeds its bounded metadata extent");
+            position += nameBytes; return true;
+          }
+          bool type()
+          {
+            unsigned char value = 0; if (!byte(value)) return false;
+            if ((value >= 0x7b && value <= 0x7f) || value == 0x70 || value == 0x6f) return true;
+            return owner.fail("unsupported WebAssembly import value/reference type");
+          }
+          bool limits(unsigned &models, bool memory)
+          {
+            unsigned char flags = 0; if (!byte(flags)) return false;
+            if (flags > 7 || ((flags & 2u) && !(flags & 1u))) return owner.fail("unsupported or invalid WebAssembly memory/table limits");
+            std::uint64_t minimum = 0, maximum = 0;
+            if (!number(flags & 4u ? 64u : 32u, minimum) || ((flags & 1u) && !number(flags & 4u ? 64u : 32u, maximum))) return false;
+            if ((flags & 1u) && maximum < minimum) return owner.fail("WebAssembly memory/table maximum precedes its minimum");
+            if (memory) models |= flags & 4u ? 2u : 1u;
+            return true;
+          }
+        };
+        Cursor cursor{*this, base + 8, base + length};
+        const auto fileEnd = cursor.end;
+        unsigned models = 0;
+        bool imported = false, defined = false;
+        for (unsigned sections = 0; cursor.position < fileEnd; ++sections)
+        {
+          if (sections >= 65536) return fail("WebAssembly exceeds its metadata section limit");
+          unsigned char id = 0; std::uint64_t sectionBytes = 0;
+          if (!cursor.byte(id) || !cursor.number(32, sectionBytes)) return false;
+          if (sectionBytes > fileEnd - cursor.position) return fail("WebAssembly section extent is truncated");
+          const auto sectionEnd = cursor.position + sectionBytes;
+          cursor.end = sectionEnd;
+          if (id == 2 || id == 5)
+          {
+            if ((id == 2 && imported) || (id == 5 && defined)) return fail("WebAssembly repeats memory/import metadata");
+            if (id == 2) imported = true; else defined = true;
+            std::uint64_t entries = 0;
+            if (!cursor.number(32, entries)) return false;
+            if (entries > 65536) return fail("WebAssembly exceeds its memory/import metadata limit");
+            for (std::uint64_t index = 0; index < entries; ++index)
+            {
+              if (id == 5) { if (!cursor.limits(models, true)) return false; continue; }
+              if (!cursor.name() || !cursor.name()) return false;
+              unsigned char kind = 0; std::uint64_t ignored = 0;
+              if (!cursor.byte(kind)) return false;
+              if (kind == 0) { if (!cursor.number(32, ignored)) return false; }
+              else if (kind == 1) { if (!cursor.type() || !cursor.limits(models, false)) return false; }
+              else if (kind == 2) { if (!cursor.limits(models, true)) return false; }
+              else if (kind == 3)
+              {
+                unsigned char mutable_ = 0;
+                if (!cursor.type() || !cursor.byte(mutable_)) return false;
+                if (mutable_ > 1) return fail("invalid WebAssembly imported global mutability");
+              }
+              else if (kind == 4)
+              {
+                unsigned char attribute = 0;
+                if (!cursor.byte(attribute) || !cursor.number(32, ignored)) return false;
+                if (attribute) return fail("unsupported WebAssembly imported tag attribute");
+              }
+              else return fail("unsupported WebAssembly import descriptor");
+            }
+            if (cursor.position != sectionEnd) return fail("WebAssembly memory/import metadata has trailing bytes");
+          }
+          cursor.position = sectionEnd; cursor.end = fileEnd;
+        }
+        // No memory, or mixed memory models, cannot establish one C/C++ pointer
+        // ABI. Never infer a width from the WebAssembly magic or a feature name.
+        const auto architecture = models == 1 ? std::optional{NativeArchitecture::wasm32} :
+            models == 2 ? std::optional{NativeArchitecture::wasm64} : std::nullopt;
+        return machine(NativeObjectFormat::wasm, architecture,
+            architecture ? std::optional{machine_width(*architecture)} : std::nullopt, "little");
+      }
       bool inspect(std::uint64_t base, std::uint64_t length, unsigned depth)
       {
         if (depth > 3) return fail("native artifact nesting exceeds its inspection limit");
@@ -161,7 +272,7 @@ namespace vix::engine::native
         if (integer(bytes, 0, 4) == 0x6d736100)
         {
           if (integer(bytes, 4, 4) != 1) return fail("unsupported WebAssembly binary version");
-          return machine(NativeObjectFormat::wasm, std::nullopt, std::nullopt, "little");
+          return wasm_memory(base, length);
         }
         if (integer(bytes, 0, 4) == 0xdec04342 || integer(bytes, 0, 4) == 0x0b17c0de)
           return machine(NativeObjectFormat::llvm_bitcode, std::nullopt, std::nullopt, {});
@@ -306,7 +417,8 @@ namespace vix::engine::native
   NativeArtifactInfo inspect_native_artifact(const std::filesystem::path &path)
   {
     Reader reader(path);
-    if (reader.result.valid()) (void)reader.inspect(0, reader.size, 0);
+    if (reader.result.valid() && !reader.inspect(0, reader.size, 0) && reader.result.issue.empty())
+      reader.result.issue = "native artifact metadata could not be inspected completely";
     if (reader.result.machines.empty()) reader.result.machineEvidenceComplete = false;
     return std::move(reader.result);
   }

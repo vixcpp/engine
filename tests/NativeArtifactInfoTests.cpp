@@ -174,6 +174,70 @@ int main(int argc, char **argv)
   const auto wasm = inspect(std::string{"\0asm\1\0\0\0", 8});
   require(wasm.valid() && !wasm.machineEvidenceComplete && !wasm.machines.front().pointerBytes &&
       n::native_artifact_target_issue(wasm, {O::wasi, A::wasm32}).empty(), "WebAssembly magic invented a memory width");
+  const std::string wasmHeader{"\0asm\1\0\0\0", 8};
+  const auto section = [&](unsigned id, std::string payload) {
+    std::string bytes{static_cast<char>(id)}; auto size = payload.size();
+    do { const auto next = size & 127; size >>= 7; bytes += static_cast<char>(next | (size ? 128 : 0)); } while (size);
+    return bytes + payload;
+  };
+  const auto memory32 = section(5, std::string{"\1\0\0", 3});
+  const auto memory64 = section(5, std::string{"\1\4\0", 3});
+  for (const bool wide : {false, true})
+  {
+    const auto actual = inspect(wasmHeader + (wide ? memory64 : memory32));
+    require(actual.valid() && actual.machineEvidenceComplete && actual.machines.front().pointerBytes == (wide ? 8u : 4u), "declared WebAssembly memory width was not observed");
+    require(n::native_artifact_target_issue(actual, {O::wasi, wide ? A::wasm32 : A::wasm64}).find("architecture") != std::string::npos,
+        "demonstrably incompatible WebAssembly memory model was accepted");
+    std::string imports{"\1\3", 2}; imports += "env"; imports += '\6'; imports += "memory";
+    imports += '\2'; imports += wide ? '\4' : '\0'; imports += '\0';
+    const auto importedMemory = inspect(wasmHeader + section(2, imports));
+    require(importedMemory.valid() && importedMemory.machineEvidenceComplete && importedMemory.machines.front().pointerBytes == (wide ? 8u : 4u),
+        "imported WebAssembly memory width was not observed");
+  }
+  const auto mixedMemory = inspect(wasmHeader + section(5, std::string{"\2\0\0\4\0", 5}));
+  require(mixedMemory.valid() && !mixedMemory.machineEvidenceComplete && !mixedMemory.machines.front().pointerBytes,
+      "mixed WebAssembly memories invented one C/C++ pointer ABI");
+  for (const auto &malformedWasm : {
+      wasmHeader + memory32 + memory64,
+      wasmHeader + section(5, std::string{"\1\1\2\1", 4}),
+      wasmHeader + section(5, std::string{"\1\2\0", 3}),
+      wasmHeader + section(5, std::string{"\1\0\xff\xff\xff\xff\x1f", 7}),
+      wasmHeader + std::string{"\0\xff\xff\xff\xff\x7f", 6},
+      wasmHeader + section(5, std::string{"\1\4", 2}),
+      wasmHeader + section(5, std::string{"\1\4", 2} + std::string(9, static_cast<char>(255)) + std::string{"\2", 1}),
+      wasmHeader + section(2, std::string{"\1\x81\x20", 3} + std::string(4097, 'x')),
+      wasmHeader + section(2, std::string{"\1\0\0\xff", 4})})
+    require(!inspect(malformedWasm).valid(), "malformed WebAssembly memory metadata was accepted");
+  auto sectionFlood = wasmHeader;
+  for (unsigned index = 0; index < 65537; ++index) sectionFlood += section(0, {});
+  require(!inspect(sectionFlood).valid(), "WebAssembly metadata section budget was not enforced");
+  const auto mixedWasmArchive = inspect("!<arch>\n" + archive_member("a.o/", wasmHeader + memory32) + archive_member("b.o/", wasmHeader + memory64));
+  require(mixedWasmArchive.valid() && n::native_artifact_target_issue(mixedWasmArchive, {O::wasi, A::wasm32}, true).find("architecture") != std::string::npos,
+      "an archive with conflicting WebAssembly memory models bypassed target validation");
+#ifdef VIX_TEST_ARTIFACT_WASM_COMPILER
+  {
+    const auto source = root.path / "wasm.c"; write(source, "int value(int*p){return *p;}\n");
+    for (const bool wide : {false, true})
+    {
+      const auto object = root.path / (wide ? "memory64.o" : "memory32.o");
+      vix::engine::process::Command compile; compile.argv = {VIX_TEST_ARTIFACT_WASM_COMPILER, wide ? "--target=wasm64-wasi" : "--target=wasm32-wasi", "-x", "c", "-c", source.string(), "-o", object.string()};
+      require(vix::engine::process::execute(compile).success(), "available Clang could not emit actual WebAssembly memory fixture");
+      const auto information = n::inspect_native_artifact(object);
+      require(information.valid() && information.machineEvidenceComplete && information.machines.front().pointerBytes == (wide ? 8u : 4u),
+          "actual Clang WebAssembly object memory model was not observed");
+#ifdef VIX_TEST_ARTIFACT_WASM_LINKER
+      const auto module = root.path / (wide ? "memory64.wasm" : "memory32.wasm");
+      compile.argv = {VIX_TEST_ARTIFACT_WASM_COMPILER, wide ? "--target=wasm64-wasi" : "--target=wasm32-wasi", "-x", "c", "-nostdlib",
+          "-fuse-ld=" VIX_TEST_ARTIFACT_WASM_LINKER, "-Wl,--no-entry", "-Wl,--export=value", source.string(), "-o", module.string()};
+      require(vix::engine::process::execute(compile).success(), "available Clang/wasm-ld could not link runtime-free WebAssembly module");
+      const auto linked = n::inspect_native_artifact(module);
+      require(linked.valid() && linked.machineEvidenceComplete && linked.machines.front().pointerBytes == (wide ? 8u : 4u) &&
+          n::native_artifact_target_issue(linked, {O::wasi, wide ? A::wasm32 : A::wasm64}).find("architecture") != std::string::npos,
+          "actual linked WebAssembly module bypassed memory model admission");
+#endif
+    }
+  }
+#endif
   const auto bitcode = inspect(std::string{"BC\xc0\xde\0\0\0\0", 8});
   require(bitcode.valid() && !bitcode.machineEvidenceComplete && n::native_artifact_target_issue(bitcode, {O::linux_, A::x86_64}).empty(), "bitcode falsely certified an architecture or lost LTO compatibility");
   const auto empty = inspect("!<arch>\n"); require(empty.valid() && empty.archive, "empty self-contained archive lost compatibility");
