@@ -6,6 +6,8 @@
 #include <vix/env/GetOr.hpp>
 #include <nlohmann/json.hpp>
 #include <fstream>
+#include <algorithm>
+#include <chrono>
 #include <iterator>
 #if defined(__linux__)
 #include <features.h>
@@ -217,18 +219,25 @@ namespace vix::engine::native
         vix::engine::process::Command probe;
         probe.argv = {identity.compilerPath, "-v", "-dM", "-include",
                       language == NativeLanguage::c ? "stddef.h" : "string",
-                      "-E", "-x", language == NativeLanguage::c ? "c" : "c++", "/dev/null"};
+                      "-E", "-x", language == NativeLanguage::c ? "c" : "c++", "-"};
+        probe.workingDirectory = projectRoot;
         probe.environment.emplace_back("LC_ALL", "C");
         if (environment) environment->apply(probe);
+        // Probing owns an empty source stream. Never inherit a terminal or a
+        // caller's program input, and retire descendants before accepting facts.
+        auto options = observation ? *observation : process::ObservationOptions{};
+        options.standardInput = std::string_view{};
+        options.ownProcessGroup = true;
+        options.retireDescendantsOnExit = true;
+        options.retainedBytes = std::min(options.retainedBytes, std::size_t{1024 * 1024});
+        if (options.timeout == std::chrono::milliseconds::zero() || options.timeout > std::chrono::seconds{15})
+          options.timeout = std::chrono::seconds{15};
+        const auto observed = process::observe(probe, options);
         process::Result result;
-        if (observation)
-        {
-          const auto observed = process::observe(probe, *observation);
-          result.started = observed.started && observed.evidenceComplete && observed.captureComplete && !observed.interrupted;
-          result.exitCode = observed.exitCode;
-          result.output = observed.stdoutEvidence + observed.stderrEvidence;
-        }
-        else result = process::execute(probe);
+        result.started = observed.started && observed.evidenceComplete && observed.captureComplete &&
+            observed.inputComplete && !observed.interrupted && !observed.timedOut;
+        result.exitCode = observed.exitCode;
+        result.output = observed.stdoutEvidence + observed.stderrEvidence;
         if (result.success())
         {
           const std::string_view output{result.output};

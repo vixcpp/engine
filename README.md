@@ -145,6 +145,13 @@ The existing `execution.tasksRun` counter counts successful scheduled tasks;
 `taskResults` carries failure and process-start facts, and `plan.cachedObjects`
 identifies compile-cache hits.
 
+GCC/Clang identity probes use an explicitly empty stdin stream and run from the
+owning project directory, independently of frontend stdin. The observation is
+bounded to 1 MiB and at most 15 seconds; tighter caller limits remain effective.
+Probe descendants are owned and retired. Truncated, interrupted, timed-out or
+incomplete evidence cannot populate the compiler identity cache. This probing
+contract does not add native support for an otherwise unsupported toolchain.
+
 `CXXFLAGS` and `CPPFLAGS` are rejected when nonempty because their effects are
 not yet represented by the native manifest contract. Supported explicit linker
 options and archiver selection retain their existing environment semantics.

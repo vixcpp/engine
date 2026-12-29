@@ -71,7 +71,10 @@ namespace vix::engine
   std::optional<fs::path> resolve_executable_on_path(const fs::path &name, const fs::path &workingDirectory,
       const ExecutableSearchEnvironment &environment)
   {
-    if (name.empty() || name.native().find(fs::path::value_type{}) != fs::path::string_type::npos)
+    if (name.empty() || name.native().find(fs::path::value_type{}) != fs::path::string_type::npos ||
+        workingDirectory.native().find(fs::path::value_type{}) != fs::path::string_type::npos ||
+        (environment.path && environment.path->find('\0') != std::string::npos) ||
+        (environment.pathExtensions && environment.pathExtensions->find('\0') != std::string::npos))
       return std::nullopt;
     const auto names = executable_candidates(name, environment);
     auto selected = [&](const fs::path &directory) -> std::optional<fs::path>
