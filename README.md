@@ -1469,6 +1469,32 @@ without output identities require a new successful compilation; cache keys and
 input-fingerprint formats are unchanged. This local derived-artifact check does
 not replace cryptographic package verification.
 
+Native compilation also observes the names, file types, symlink bindings and
+access permissions of its explicit include search trees, source directories and
+`CPATH` / language-specific include environment. These bounded, recursive
+namespace identities detect newly preferred headers and negative `__has_include`
+queries even when directory timestamps are restored. They do not hash every
+header's bytes: opened dependencies retain the common ObjectCache fingerprints.
+A coherent planning session shares catalogs between translation units; execution
+and publication create fresh observations. Scopes that actually compile also
+retain temporary file-identity observations, so a newly discovered header cannot
+change during compilation and then certify the wrong cache input identity.
+The input identity checked after compilation is carried through publication,
+rather than recalculated against potentially different inputs after renaming.
+
+Namespace observations are never persistent metadata trust. Their limits are
+1,048,576 entries, 65,536 directory nodes, 64 MiB of charged observations and
+4,194,304 traversal visits per phase. Generated directories additionally retain
+their existing 4,096-entry and 4 MiB per-directory limits. Unreadable or excessive
+search trees fail explicitly; callers should use specific source/include roots.
+Engine-owned build state is excluded and cannot be a compiler dependency unless
+provided as verified package sources or declared generated inputs. An explicit
+standalone output, its ownership receipt and runtime storage are also outputs,
+not source inputs; publishing them does not invalidate their own warm build.
+Compiler builtin/system search discovery still belongs to toolchain integration;
+these observations do not certify unsupported native backends or arbitrary
+concurrent filesystem writers.
+
 `disassembly` inspects a successfully published executable or shared library
 using `objdump -d` from the selected tool environment. It executes no user
 program. Static archives, interface libraries and imported artifacts are

@@ -10,6 +10,7 @@
 #include <vix/engine/ArtifactPublication.hpp>
 #include <vix/engine/DependencyFile.hpp>
 #include "GeneratedFilesOperation.hpp"
+#include "IncludeNamespace.hpp"
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
@@ -150,7 +151,8 @@ namespace vix::engine
       (void)native::publish_native_plan_outputs(plan, result.execution, cleanupDiagnostic);
       return result;
     }
-    if (!native::native_plan_configuration_matches(plan, result.diagnostic))
+    if (!(plan.tasks.empty() ? native::detail::native_configuration_matches_without_namespaces(plan, result.diagnostic) :
+          native::native_plan_configuration_matches(plan, result.diagnostic)))
     {
       fail(result, result.diagnostic);
       // A valid, ownership-checked plan can already own empty staging
@@ -174,7 +176,7 @@ namespace vix::engine
     if (result.execution.success() && ((options.stopRequested && options.stopRequested->load()) ||
         (signals && signals->signal())))
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
-    if (result.execution.success() && !native::native_plan_configuration_matches(plan, result.diagnostic))
+    if (result.execution.success() && !native::detail::native_configuration_matches_without_namespaces(plan, result.diagnostic))
       fail(result, result.diagnostic);
     if (result.execution.status == ExecutionStatus::Failed && result.diagnostic.empty())
       for (const auto &[id, check] : plan.compilerChecks)
@@ -513,13 +515,13 @@ namespace vix::engine
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
             identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr,
             compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
-            request.controls.empty() ? nullptr : &request.controls);
+            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}));
       else
         result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
             requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets,
             compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
-            request.controls.empty() ? nullptr : &request.controls);
+            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}));
       result.plan.configurationInputs.insert(result.plan.configurationInputs.end(), configurationInputs.begin(), configurationInputs.end());
       if (workspace) native::name_workspace_artifacts(result.plan, *workspace, request.target);
       if (request.outputPath && result.plan.valid() && result.plan.emittedArtifacts.size() + result.plan.inspections.size() != 1)

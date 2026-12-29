@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -40,6 +41,15 @@ namespace vix::engine::native
     std::optional<std::uintmax_t> maximumBytes{};
   };
 
+  struct NativeIncludeNamespacePolicy
+  {
+    // Engine-owned state is not a source search tree. Verified package source
+    // roots and declared generated directories can reside inside that storage.
+    std::set<std::filesystem::path> excludedDirectories;
+    std::set<std::filesystem::path> sourceRoots;
+    std::set<std::filesystem::path> generatedDirectories;
+  };
+
   struct NativeBuildInputSnapshot
   {
     // Existing ObjectCache input identity, not metadata-only persistent trust.
@@ -50,6 +60,7 @@ namespace vix::engine::native
       std::filesystem::path generatedSourceDirectory;
       std::set<std::filesystem::path> generatedDirectories;
       std::string identity;
+      std::shared_ptr<const NativeIncludeNamespacePolicy> policy{};
     };
     std::vector<IncludeNamespace> includeNamespaces;
     // Published runtime artifacts retained across later execution stages.
@@ -143,6 +154,9 @@ namespace vix::engine::native
     std::map<std::string, std::string> targetNames;
     std::vector<Publication> publications;
     std::vector<NativeConfigurationInput> configurationInputs;
+    std::shared_ptr<const NativeIncludeNamespacePolicy> includeNamespacePolicy{};
+    std::shared_ptr<const std::map<std::filesystem::path, std::string>> includeNamespaceDirectoryObservations{};
+    std::shared_ptr<const std::map<std::filesystem::path, std::string>> includeNamespaceFileObservations{};
     // Execution inputs are verified after all tool processes finish, before
     // admitting any output. They are not rehashed for each individual rename.
     std::vector<NativeConfigurationInput> toolchainInputs;
@@ -232,7 +246,8 @@ namespace vix::engine::native
       const NativeGeneratedInputs *generated = nullptr,
       const NativeToolchainEnvironment *environment = nullptr,
       NativeBuildRole role = NativeBuildRole::target,
-      const NativeBuildControls *controls = nullptr);
+      const NativeBuildControls *controls = nullptr,
+      const std::filesystem::path &projectedOutput = {});
 
   [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
       const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
@@ -251,7 +266,8 @@ namespace vix::engine::native
       const NativeGeneratedInputs *generated = nullptr,
       const NativeToolchainEnvironment *environment = nullptr,
       NativeBuildRole role = NativeBuildRole::target,
-      const NativeBuildControls *controls = nullptr);
+      const NativeBuildControls *controls = nullptr,
+      const std::filesystem::path &projectedOutput = {});
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

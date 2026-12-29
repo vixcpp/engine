@@ -1,6 +1,7 @@
 #include <vix/engine/ArtifactPublication.hpp>
 #include "FileReplacement.hpp"
 #include "ArtifactDirectoryLock.hpp"
+#include "ArtifactPublicationPaths.hpp"
 
 #include <vix/engine/ContentHash.hpp>
 #include <sstream>
@@ -39,8 +40,6 @@ namespace vix::engine
   namespace
   {
     std::atomic<unsigned long long> temporaryCounter{0};
-    std::string publication_lock_key(const std::string &value)
-    { return detail::artifact_directory_lock_key(value); }
     using DirectoryLock = detail::ArtifactDirectoryLock;
 
     struct TemporaryFiles
@@ -282,7 +281,7 @@ namespace vix::engine
         return false;
       }
       bool createdTop = false;
-      const fs::path top = parent / ".vix-runtime";
+      const fs::path top = detail::runtime_bundle_root(parent);
       if (!ensure_runtime_directory(top, createdTop, diagnostic)) return false;
       bool createdBundle = false;
       const fs::path directory = top / bundle.sdkFingerprint;
@@ -533,8 +532,7 @@ namespace vix::engine
       result.diagnostic = "standalone output collides with its source or build artifact";
       return result;
     }
-    const auto key = publication_lock_key(final.string());
-    const fs::path receipt = parent / (".vix-output-" + key + ".json");
+    const fs::path receipt = detail::standalone_receipt_path(final);
     ec.clear();
     const auto receiptStatus = status_without_following(receipt, ec);
     if (ec || (fs::exists(receiptStatus) && !fs::is_regular_file(receiptStatus)))

@@ -4,6 +4,8 @@
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeArtifactNaming.hpp"
 #include "NativePathDefinitions.hpp"
+#include "IncludeNamespace.hpp"
+#include "ArtifactPublicationPaths.hpp"
 #include "NativeImportedRuntime.hpp"
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
@@ -148,118 +150,35 @@ namespace vix::engine::native
       return sha256_hex(material);
     }
 
-    // Atomic replacement changes a generated source directory's timestamp.
-    // Observe its bounded name/type namespace instead: source and dependency
-    // bytes still use the normal verified object-cache input identities.
-    std::optional<std::string> generated_directory_namespace(const fs::path &path)
-    {
-      std::error_code error;
-      const auto status = fs::symlink_status(path, error);
-      if (error || !fs::is_directory(status) || fs::is_symlink(status)) return std::nullopt;
-      const auto before = fs::last_write_time(path, error);
-      if (error) return std::nullopt;
-      std::vector<std::string> records;
-      std::size_t bytes = 0;
-      fs::directory_iterator entry(path, error), end;
-      if (error) return std::nullopt;
-      for (; entry != end; entry.increment(error))
-      {
-        if (error || records.size() >= 4096) return std::nullopt;
-        const auto encodedName = entry->path().filename().generic_u8string();
-        const std::string name{encodedName.begin(), encodedName.end()};
-        auto record = std::to_string(name.size()) + ":" + name;
-        const auto type = entry->symlink_status(error);
-        if (error) return std::nullopt;
-        if (fs::is_regular_file(type)) record += "=file";
-        else if (fs::is_directory(type)) record += "=directory";
-        else if (fs::is_symlink(type))
-        {
-          const auto target = fs::read_symlink(entry->path(), error).generic_u8string();
-          if (error) return std::nullopt;
-          record += "=symlink:" + std::to_string(target.size()) + ":";
-          record.append(target.begin(), target.end());
-        }
-        else return std::nullopt;
-        if (record.size() > 4 * 1024 * 1024 - bytes) return std::nullopt;
-        bytes += record.size(); records.push_back(std::move(record));
-      }
-      if (error || fs::last_write_time(path, error) != before || error) return std::nullopt;
-      std::sort(records.begin(), records.end());
-      std::string material;
-      material.reserve(bytes);
-      for (const auto &record : records) material += std::to_string(record.size()) + ":" + record;
-      return sha256_hex(material);
-    }
-
     std::string include_directory_identity(const std::vector<fs::path> &paths,
-        const fs::path &generatedSourceDirectory = {}, const std::set<fs::path> &generatedDirectories = {})
+        detail::IncludeNamespaceSession &names)
     {
       VIX_PLAN_COUNT(includeIdentityRequests);
       VIX_PLAN_TIMER(includeIdentityNs);
-      std::string material;
+      std::string material{"native-include-search-v2\n"};
       for (const auto &path : paths)
       {
-        std::error_code ec;
-        const auto directory = fs::weakly_canonical(path, ec);
-        material += ec ? path.lexically_normal().string() : directory.string();
-        material.push_back('=');
-        ec.clear();
-        if ((!generatedSourceDirectory.empty() && path == generatedSourceDirectory) || generatedDirectories.contains(directory))
-        {
-          const auto names = generated_directory_namespace(path);
-          if (!names) return {};
-          material += "generated-namespace:" + *names;
-        }
-        else
-        {
-          const auto changed = fs::last_write_time(path, ec);
-          material += ec ? "missing" : vix::engine::file_time_ticks_decimal(changed);
-        }
-        material.push_back('\n');
+        const auto identity = names.identity(path);
+        if (!identity) return {};
+        const auto encoded = path.generic_u8string();
+        material += std::to_string(encoded.size()) + ":";
+        material.append(encoded.begin(), encoded.end());
+        material += ":" + *identity + "\n";
       }
-      return material;
+      return sha256_hex(material);
     }
 
-    std::vector<fs::path> include_candidate_directories(
-        const std::vector<fs::path> &includeDirectories,
-        const std::vector<fs::path> &dependencies)
+    bool namespace_observations_match(const std::shared_ptr<const std::map<fs::path, std::string>> &observed,
+        InputFingerprintSession &inputs, std::string &diagnostic, std::string_view subject = "native include search path")
     {
-      VIX_PLAN_COUNT(candidateDirectoryRequests);
-      VIX_PLAN_TIMER(candidateDirectoryNs);
-      std::vector<fs::path> candidates;
-      std::set<fs::path> seen(includeDirectories.begin(), includeDirectories.end());
-      std::vector<std::string> prefixes;
-      prefixes.reserve(includeDirectories.size());
-      for (const auto &directory : includeDirectories)
+      if (!observed) return true;
+      for (const auto &[path, expected] : *observed)
       {
-        auto prefix = directory.lexically_normal().generic_string();
-        if (!prefix.ends_with('/'))
-          prefix.push_back('/');
-        prefixes.push_back(std::move(prefix));
+        const auto actual = inputs.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:"));
+        if (!actual || *actual != expected)
+        { diagnostic = std::string{subject} + " changed after observation: " + path.string(); return false; }
       }
-      for (const auto &dependency : dependencies)
-      {
-        const auto dep = dependency.lexically_normal().generic_string();
-        for (std::size_t found = 1; found < includeDirectories.size(); ++found)
-        {
-          if (!dep.starts_with(prefixes[found]))
-            continue;
-          const auto separator = dep.find_last_of('/');
-          if (separator == std::string::npos ||
-              separator < prefixes[found].size())
-            continue;
-          const fs::path parent{dep.substr(prefixes[found].size(),
-                                           separator - prefixes[found].size())};
-          for (std::size_t earlier = 0; earlier < found; ++earlier)
-          {
-            const auto candidate =
-                (includeDirectories[earlier] / parent).lexically_normal();
-            if (seen.insert(candidate).second)
-              candidates.push_back(candidate);
-          }
-        }
-      }
-      return candidates;
+      return true;
     }
 
     std::string compiler_environment_identity(std::string_view compiler,
@@ -849,7 +768,7 @@ namespace vix::engine::native
   }
 
   static bool input_snapshot_matches(const NativeBuildInputSnapshot &snapshot,
-      std::string &diagnostic, InputFingerprintSession &observations)
+      std::string &diagnostic, InputFingerprintSession &observations, bool checkNamespaces = true)
   {
     if (!native_inputs_match(snapshot.configurationInputs, diagnostic, &observations)) return false;
     for (const auto &[file, expected] : snapshot.files)
@@ -874,9 +793,22 @@ namespace vix::engine::native
       if (error || actual != expected)
       { diagnostic = "native published artifact alias changed after its observation: " + alias.string(); return false; }
     }
-    for (const auto &names : snapshot.includeNamespaces)
-      if (include_directory_identity(names.paths, names.generatedSourceDirectory, names.generatedDirectories) != names.identity)
-      { diagnostic = "native build include namespace changed after its observation"; return false; }
+    if (checkNamespaces)
+    {
+      NativeIncludeNamespacePolicy empty;
+      std::shared_ptr<const NativeIncludeNamespacePolicy> selectedPolicy;
+      std::unique_ptr<detail::IncludeNamespaceSession> names;
+      for (const auto &record : snapshot.includeNamespaces)
+      {
+        if (!names || selectedPolicy != record.policy)
+        {
+          selectedPolicy = record.policy;
+          names = std::make_unique<detail::IncludeNamespaceSession>(record.policy ? *record.policy : empty, observations);
+        }
+        if (include_directory_identity(record.paths, *names) != record.identity)
+        { diagnostic = names->issue().empty() ? "native include search path changed during compilation or after observation" : names->issue(); return false; }
+      }
+    }
     return true;
   }
   bool native_input_snapshot_matches(const NativeBuildInputSnapshot &snapshot, std::string &diagnostic)
@@ -885,17 +817,23 @@ namespace vix::engine::native
     return input_snapshot_matches(snapshot, diagnostic, observations);
   }
 
-  bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic)
+  static bool native_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic, bool checkNamespaces)
   {
     InputFingerprintSession observations;
     if (!native_inputs_match(plan.configurationInputs, diagnostic, &observations)) return false;
     for (const auto &files : plan.generatedFileSets)
       if (!files || !vix::engine::detail::generated_file_set_matches(*files, observations))
       { diagnostic = "prepared generated output set changed during native build"; return false; }
-    if (!input_snapshot_matches(plan.inputSnapshot, diagnostic, observations)) return false;
-    for (const auto &snapshot : plan.inheritedInputSnapshots) if (!input_snapshot_matches(snapshot, diagnostic, observations)) return false;
+    if (!input_snapshot_matches(plan.inputSnapshot, diagnostic, observations, checkNamespaces)) return false;
+    for (const auto &snapshot : plan.inheritedInputSnapshots)
+      if (!input_snapshot_matches(snapshot, diagnostic, observations, checkNamespaces)) return false;
+    if (checkNamespaces && !namespace_observations_match(plan.includeNamespaceDirectoryObservations, observations, diagnostic)) return false;
     return true;
   }
+  bool native_plan_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic)
+  { return native_configuration_matches(plan, diagnostic, true); }
+  bool detail::native_configuration_matches_without_namespaces(const NativeBuildPlan &plan, std::string &diagnostic)
+  { return native_configuration_matches(plan, diagnostic, false); }
 
   std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation, const fs::path &workingDirectory,
@@ -932,7 +870,8 @@ namespace vix::engine::native
                       const NativeToolchainEnvironment *environment = nullptr,
                       NativeBuildRole role = NativeBuildRole::target,
                       const NativeBuildControls *requestedControls = nullptr,
-                      const std::map<std::string, fs::path> &argumentRoots = {})
+                      const std::map<std::string, fs::path> &argumentRoots = {},
+                      const fs::path &projectedOutput = {})
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
@@ -1337,6 +1276,41 @@ namespace vix::engine::native
       return plan;
     }
     vix::engine::InputFingerprintSession inputFingerprints;
+    auto namespacePolicy = std::make_shared<NativeIncludeNamespacePolicy>();
+    namespacePolicy->excludedDirectories = {plan.projectRoot / ".vix", plan.buildRoot};
+    if (!projectedOutput.empty())
+    {
+      std::error_code error;
+      const auto parent = fs::canonical(projectedOutput.parent_path(), error);
+      if (error) { plan.issues.push_back("standalone output directory must already exist"); return plan; }
+      const auto output = parent / projectedOutput.filename();
+      namespacePolicy->excludedDirectories.insert(output);
+      namespacePolicy->excludedDirectories.insert(vix::engine::detail::standalone_receipt_path(output));
+      namespacePolicy->excludedDirectories.insert(vix::engine::detail::runtime_bundle_root(parent));
+    }
+    namespacePolicy->sourceRoots.insert(plan.projectRoot);
+    for (const auto &[name, root] : argumentRoots)
+    {
+      (void)name;
+      namespacePolicy->sourceRoots.insert(root);
+      namespacePolicy->excludedDirectories.insert(root / ".vix");
+    }
+    if (sdkUsage)
+      for (const auto &[component, usage] : sdkUsage->components)
+      {
+        (void)component;
+        for (const auto &include : usage.includes) namespacePolicy->sourceRoots.insert(include);
+      }
+    namespacePolicy->generatedDirectories = plan.generatedDirectories;
+    for (const auto &[name, groups] : configuredIncludes)
+    {
+      (void)name;
+      for (const auto &group : groups)
+        for (const auto &path : group.paths) namespacePolicy->generatedDirectories.insert(fs::path{path});
+    }
+    for (const auto &source : generatedSourcePaths) namespacePolicy->generatedDirectories.insert(source.parent_path());
+    plan.includeNamespacePolicy = namespacePolicy;
+    detail::IncludeNamespaceSession includeNamespaces(*namespacePolicy, inputFingerprints);
     const auto importedRuntimes = detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints);
     if (!plan.issues.empty()) return plan;
     const auto compilationPolicy =
@@ -1716,10 +1690,30 @@ namespace vix::engine::native
             .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories});
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
-        const auto generatedSourceDirectory = generatedSourcePaths.contains(source) ? source.parent_path() : fs::path{};
-        const std::string includeIdentity = include_directory_identity(includeDirectories, generatedSourceDirectory, plan.generatedDirectories);
+        // Environment search roots remain environment settings, not injected
+        // -I options. Observe their namespace without changing compiler priority.
+        for (const auto *key : {"CPATH", isC ? "C_INCLUDE_PATH" : "CPLUS_INCLUDE_PATH"})
+          if (const auto value = native_environment_value(environment, key); value && !value->empty())
+          {
+#ifdef _WIN32
+            constexpr char separator = ';';
+#else
+            constexpr char separator = ':';
+#endif
+            std::size_t begin = 0;
+            for (;;)
+            {
+              const auto end = value->find(separator, begin);
+              const auto part = value->substr(begin, end == std::string::npos ? value->size() - begin : end - begin);
+              const auto directory = part.empty() ? plan.projectRoot : fs::path{part}.is_absolute() ? fs::path{part} : plan.projectRoot / fs::path{part};
+              if (std::find(includeDirectories.begin(), includeDirectories.end(), directory) == includeDirectories.end()) includeDirectories.push_back(directory);
+              if (end == std::string::npos) break;
+              begin = end + 1;
+            }
+          }
+        const std::string includeIdentity = include_directory_identity(includeDirectories, includeNamespaces);
         if (includeIdentity.empty())
-        { plan.issues.push_back("cannot observe generated source include namespace within its resource limits"); return false; }
+        { plan.issues.push_back(includeNamespaces.issue().empty() ? "cannot observe native include namespace" : includeNamespaces.issue()); return false; }
         std::string ltoIdentity;
         if (ipo.value_or(false) && stage != NativeArtifactKind::preprocessed)
         {
@@ -1769,25 +1763,6 @@ namespace vix::engine::native
         std::vector<fs::path> dependencies;
         const bool haveDepfile =
             dependency_file_matches(depfile, source, object, dependencies);
-        const auto candidateDirectories =
-            include_candidate_directories(includeDirectories, dependencies);
-        std::error_code objectTimeError;
-        const auto objectModifiedBeforeCache =
-            fs::last_write_time(object, objectTimeError);
-        bool candidateDirectoryChanged = false;
-        if (!objectTimeError)
-          for (const auto &candidate : candidateDirectories)
-          {
-            std::error_code candidateError;
-            const auto candidateModified =
-                fs::last_write_time(candidate, candidateError);
-            const auto generatedDirectory = fs::weakly_canonical(candidate, candidateError);
-            if (!candidateError && !plan.generatedDirectories.contains(generatedDirectory) && candidateModified > objectModifiedBeforeCache)
-            {
-              candidateDirectoryChanged = true;
-              break;
-            }
-          }
         const auto cached = haveDepfile && !compileProbe ? objectCache.resolve_compile_task(
                                               cacheTask, source, dependencies,
                                               object, depfile, buildFingerprint,
@@ -1810,13 +1785,8 @@ namespace vix::engine::native
           };
           if (!retain(source) || std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &file) { return !retain(file); }))
           { plan.issues.push_back("cannot retain coherent native compilation input observations"); return false; }
-          auto namespacePaths = includeDirectories;
-          namespacePaths.insert(namespacePaths.end(), candidateDirectories.begin(), candidateDirectories.end());
-          auto namespaceIdentity = include_directory_identity(namespacePaths, generatedSourceDirectory, plan.generatedDirectories);
-          if (namespaceIdentity.empty()) { plan.issues.push_back("cannot retain native include namespace"); return false; }
-          plan.inputSnapshot.includeNamespaces.push_back({std::move(namespacePaths), generatedSourceDirectory, plan.generatedDirectories, std::move(namespaceIdentity)});
         }
-        bool compileDirty = compileProbe || !cached.hit || candidateDirectoryChanged;
+        bool compileDirty = compileProbe || !cached.hit;
         if (!compileDirty)
           for (const auto &dependency : dependencies)
             if (!generatedContentFiles.contains(dependency) && older_than(object, dependency))
@@ -1842,6 +1812,8 @@ namespace vix::engine::native
           continue;
         }
 
+        if (!includeNamespaces.observe_files(includeDirectories))
+        { plan.issues.push_back(includeNamespaces.issue()); return false; }
         ownDirty = ownDirty || machineObject;
         const auto sourceModifiedBefore = fs::last_write_time(source, ec);
         if (ec)
@@ -1931,13 +1903,7 @@ namespace vix::engine::native
         publication.dependenciesAtPlan = std::move(dependencySnapshots);
         publication.includeSearchRootsAtPlan = includeDirectories;
         publication.includeDirectoriesAtPlan = includeDirectories;
-        publication.includeDirectoriesAtPlan.insert(
-            publication.includeDirectoriesAtPlan.end(),
-            candidateDirectories.begin(), candidateDirectories.end());
-        publication.includeDirectoryIdentityAtPlan =
-            include_directory_identity(publication.includeDirectoriesAtPlan, generatedSourceDirectory, plan.generatedDirectories);
-        if (publication.includeDirectoryIdentityAtPlan.empty())
-        { discard_temporary_output(publication); plan.issues.push_back("cannot snapshot generated source include namespace"); return false; }
+        publication.includeDirectoryIdentityAtPlan = includeIdentity;
         publication.commandHash = cmdHash;
         publication.buildFingerprint = buildFingerprint;
         publication.compileObject = true;
@@ -2423,6 +2389,17 @@ namespace vix::engine::native
           plan.inspections.push_back({std::move(task), std::move(emitted)});
         }
     }
+    for (const auto &[root, identity] : includeNamespaces.observed_roots())
+    {
+      (void)identity;
+      const auto combined = include_directory_identity({root}, includeNamespaces);
+      plan.inputSnapshot.includeNamespaces.push_back({{root}, {}, {}, combined, namespacePolicy});
+    }
+    plan.includeNamespaceDirectoryObservations = includeNamespaces.release_directory_observations();
+    plan.includeNamespaceFileObservations = includeNamespaces.release_file_observations();
+    std::string namespaceIssue;
+    if (!namespace_observations_match(plan.includeNamespaceDirectoryObservations, inputFingerprints, namespaceIssue))
+      plan.issues.push_back(std::move(namespaceIssue));
     for (auto &artifact : plan.artifacts) artifact.role = role;
     if (plan.issues.empty())
     {
@@ -2448,7 +2425,7 @@ namespace vix::engine::native
       const std::optional<NativeSdkUsage> &usage,
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const TestRegistration *compileTest, const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role, const NativeBuildControls *controls)
+      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput)
   {
     NativeFeatureConfiguration configured;
     const auto *effective = &project;
@@ -2466,7 +2443,7 @@ namespace vix::engine::native
     return plan_native_project_impl(*effective, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, false,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role, controls);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role, controls, {}, projectedOutput);
   }
 
   NativeBuildPlan plan_resolved_native_graph(
@@ -2480,7 +2457,7 @@ namespace vix::engine::native
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const std::set<std::string> &defaultTargets, const TestRegistration *compileTest,
       const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role, const NativeBuildControls *controls)
+      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput)
   {
     NativeBuildPlan invalid;
     std::map<std::string, fs::path> argumentRoots;
@@ -2596,7 +2573,7 @@ namespace vix::engine::native
     return plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput);
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,
@@ -2633,14 +2610,35 @@ namespace vix::engine::native
     }
     if (!native_plan_configuration_matches(plan, diagnostic))
     { discard_unpublished(); return false; }
+    InputFingerprintSession lookupObservations;
+    if (!namespace_observations_match(plan.includeNamespaceFileObservations, lookupObservations, diagnostic, "native compiler lookup input"))
+    { discard_unpublished(); return false; }
     if (!validate_imported_artifact_ownership(plan, diagnostic))
     { discard_unpublished(); return false; }
 
 
     vix::engine::ObjectCache cache(plan.buildRoot);
-    std::set<fs::path> generatedSourcePaths;
-    for (const auto &source : plan.configuredSources) generatedSourcePaths.insert(source.path);
-    for (const auto &source : plan.generatedSources) generatedSourcePaths.insert(source.path);
+    std::map<fs::path, std::string> compilerObservations;
+    std::map<std::string, std::string> verifiedCompileInputs;
+    InputFingerprintSession compilerMetadata, publicationInputs;
+    std::unique_ptr<detail::IncludeNamespaceSession> compilerPaths;
+    const auto observeCompilerInput = [&](const fs::path &file) {
+      if (!compilerPaths)
+        compilerPaths = std::make_unique<detail::IncludeNamespaceSession>(plan.includeNamespacePolicy ? *plan.includeNamespacePolicy : NativeIncludeNamespacePolicy{}, compilerMetadata);
+      std::error_code error;
+      const auto path = fs::canonical(file, error);
+      if (error || !fs::is_regular_file(path, error) || error || !compilerPaths->permitted(path))
+      { diagnostic = "compiler dependency is not a regular declared source or generated input: " + file.string(); return false; }
+      const auto actual = compilerMetadata.file_observation_identity(path);
+      if (!actual) { diagnostic = "cannot observe published compiler input: " + file.string(); return false; }
+      if (plan.includeNamespaceFileObservations)
+        if (const auto expected = plan.includeNamespaceFileObservations->find(path); expected != plan.includeNamespaceFileObservations->end() && *actual != expected->second)
+        { diagnostic = "native compiler input changed after its pre-compilation observation: " + file.string(); return false; }
+      const auto [previous, inserted] = compilerObservations.emplace(path, *actual);
+      if (!inserted && previous->second != *actual)
+      { diagnostic = "native compiler input changed during publication: " + file.string(); return false; }
+      return true;
+    };
     std::map<std::string, AdditionalOutputEvidence> additionalEvidence;
     for (const auto &publication : plan.publications)
     {
@@ -2672,6 +2670,7 @@ namespace vix::engine::native
       }
       if (publication.compileObject)
       {
+        if (!observeCompilerInput(publication.source)) { discard_unpublished(); return false; }
         const auto currentModified = fs::last_write_time(publication.source, ec);
         if (ec || currentModified != publication.sourceModifiedAtPlan ||
             vix::engine::ObjectCache::compute_input_hash(publication.source, {}) !=
@@ -2694,33 +2693,9 @@ namespace vix::engine::native
           discard_unpublished();
           return false;
         }
-        if (include_directory_identity(publication.includeDirectoriesAtPlan,
-                generatedSourcePaths.contains(publication.source) ? publication.source.parent_path() : fs::path{}, plan.generatedDirectories) !=
-            publication.includeDirectoryIdentityAtPlan)
-        {
-          diagnostic = "native include search path changed during compilation: " +
-                       publication.source.string();
-          discard_unpublished();
-          return false;
-        }
-        for (const auto &candidate : include_candidate_directories(
-                 publication.includeSearchRootsAtPlan, dependencies))
-        {
-          if (std::find(publication.includeDirectoriesAtPlan.begin(),
-                        publication.includeDirectoriesAtPlan.end(), candidate) !=
-              publication.includeDirectoriesAtPlan.end())
-            continue;
-          const auto modified = fs::last_write_time(candidate, ec);
-          if (!ec && modified > publication.dependencyObservationTime)
-          {
-            diagnostic = "native include search path changed during compilation: " +
-                         publication.source.string();
-            discard_unpublished();
-            return false;
-          }
-        }
         for (const auto &dependency : dependencies)
         {
+          if (!observeCompilerInput(dependency)) { discard_unpublished(); return false; }
           const auto known = std::find_if(
               publication.dependenciesAtPlan.begin(),
               publication.dependenciesAtPlan.end(),
@@ -2738,6 +2713,10 @@ namespace vix::engine::native
             return false;
           }
         }
+        const auto inputHash = publicationInputs.compute_input_hash(publication.source, dependencies);
+        if (!inputHash || !publicationInputs.valid())
+        { diagnostic = "cannot verify native compilation input identity before publication"; discard_unpublished(); return false; }
+        verifiedCompileInputs.emplace(publication.taskId, *inputHash);
       }
     }
     vix::engine::InputFingerprintSession publicationFingerprints;
@@ -2869,7 +2848,7 @@ namespace vix::engine::native
           return false;
         }
       }
-      if (!native_plan_configuration_matches(plan, diagnostic))
+      if (!detail::native_configuration_matches_without_namespaces(plan, diagnostic))
       { discard_unpublished(); return false; }
       if (!publish_file(publication.temporaryPath, publication.finalPath))
       {
@@ -2908,8 +2887,7 @@ namespace vix::engine::native
         cacheTask.id = publication.taskId;
         cacheTask.kind = vix::engine::BuildTaskKind::Compile;
         cacheTask.commandHash = publication.commandHash;
-        const auto inputHash = vix::engine::ObjectCache::compute_input_hash(
-            publication.source, dependencies);
+        const auto &inputHash = verifiedCompileInputs.at(publication.taskId);
         const auto key = vix::engine::ObjectCache::compute_object_key(
             publication.source, inputHash, publication.commandHash,
             publication.buildFingerprint);
@@ -2944,6 +2922,15 @@ namespace vix::engine::native
             if (output.symbolicTarget) publishedInputs->artifactAliases.insert_or_assign(output.finalPath, *output.symbolicTarget);
         }
       }
+    }
+    if (!plan.publications.empty())
+    {
+      InputFingerprintSession finalMetadata;
+      const auto actualInputs = std::make_shared<const std::map<fs::path, std::string>>(std::move(compilerObservations));
+      if (!namespace_observations_match(actualInputs, finalMetadata, diagnostic, "native compiler input") ||
+          !namespace_observations_match(plan.includeNamespaceFileObservations, finalMetadata, diagnostic, "native compiler lookup input") ||
+          !native_plan_configuration_matches(plan, diagnostic))
+      { discard_unpublished(); return false; }
     }
     for (const auto &publication : plan.publications)
       retire_temporary_directory(publication);

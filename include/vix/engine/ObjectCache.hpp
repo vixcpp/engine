@@ -102,6 +102,15 @@ namespace vix::engine
     // policy and retention budget. No reuse across compilation/publication.
     std::optional<std::string> sha256_file_identity(const fs::path &path);
     std::optional<std::string> sha256_file_identity_bounded(const fs::path &path, std::uintmax_t maxBytes);
+    // Operation-scoped native identity observation. This is not a content
+    // fingerprint and must never authorize persistent cache reuse by itself.
+    // Unsupported native observation backends return nullopt.
+    std::optional<std::string> file_observation_identity(const fs::path &path, bool followTarget = true) const;
+    // Namespace content facts, excluding byte timestamps and inode numbers.
+    // Permissions/ownership and the effective access principal can affect
+    // compiler lookup predicates even when no header is opened as a dependency.
+    std::optional<std::string> namespace_entry_identity(const fs::path &path) const;
+    std::optional<std::string> namespace_access_identity() const;
     bool valid() const noexcept;
 
   private:

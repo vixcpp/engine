@@ -103,6 +103,13 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
   target_compile_definitions(vix_engine_native_configured_header_tests PRIVATE
     VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  add_executable(vix_engine_native_include_namespace_tests NativeIncludeNamespaceTests.cpp)
+  target_compile_definitions(vix_engine_native_include_namespace_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_include_namespace_tests PRIVATE vix::engine vix::env)
+  add_test(NAME vix_engine_native_include_namespace_tests COMMAND vix_engine_native_include_namespace_tests)
+  set_tests_properties(vix_engine_native_include_namespace_tests PROPERTIES TIMEOUT 120)
   add_executable(vix_engine_native_test_artifact_arguments_tests NativeTestArtifactArgumentsTests.cpp)
   target_compile_definitions(vix_engine_native_test_artifact_arguments_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_link_libraries(vix_engine_native_test_artifact_arguments_tests PRIVATE vix::engine)

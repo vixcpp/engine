@@ -26,6 +26,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <locale>
 #include <map>
 #include <memory>
 #include <optional>
@@ -36,6 +37,8 @@
 
 #if defined(__linux__) || defined(__APPLE__)
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include <vix/engine/DependencyFile.hpp>
@@ -756,6 +759,79 @@ namespace vix::engine
       return std::nullopt;
     return std::to_string(fingerprint->size) + ":" +
            hex64(fingerprint->contentHash);
+  }
+
+  std::optional<std::string> InputFingerprintSession::file_observation_identity(const fs::path &path, bool followTarget) const
+  {
+    if (!impl_ || impl_->failed) return std::nullopt;
+#if defined(__linux__) || defined(__APPLE__)
+    const auto observed = observe_input_file(path);
+    if (!observed) return std::nullopt;
+    std::ostringstream record;
+    record.imbue(std::locale::classic());
+    record << (followTarget ? "native-file-observation-v1:" : "native-file-binding-v1:") << observed->present;
+    const struct stat empty{};
+    for (const auto *value : {&observed->link, followTarget ? &observed->target : &empty})
+    {
+#if defined(__APPLE__)
+      const auto &modified = value->st_mtimespec;
+      const auto &changed = value->st_ctimespec;
+#else
+      const auto &modified = value->st_mtim;
+      const auto &changed = value->st_ctim;
+#endif
+      record << ':' << value->st_dev << ':' << value->st_ino << ':' << value->st_mode << ':' << value->st_nlink << ':' << value->st_size
+             << ':' << modified.tv_sec << ':' << modified.tv_nsec << ':' << changed.tv_sec << ':' << changed.tv_nsec;
+    }
+    return record.str();
+#else
+    (void)path; (void)followTarget;
+    return std::nullopt;
+#endif
+  }
+
+  std::optional<std::string> InputFingerprintSession::namespace_entry_identity(const fs::path &path) const
+  {
+    if (!impl_ || impl_->failed) return std::nullopt;
+#if defined(__linux__) || defined(__APPLE__)
+    const auto observed = observe_input_file(path);
+    if (!observed) return std::nullopt;
+    const auto &value = observed->target.st_mode ? observed->target : observed->link;
+    const auto accessible = [&](int mode) -> std::optional<bool> {
+      if (::faccessat(AT_FDCWD, path.c_str(), mode, AT_EACCESS) == 0) return true;
+      if (errno == EACCES || errno == EPERM || errno == ENOENT || errno == ENOTDIR) return false;
+      return std::nullopt;
+    };
+    const auto readable = accessible(R_OK);
+    const auto searchable = S_ISDIR(value.st_mode) ? accessible(X_OK) : std::optional<bool>{true};
+    if (!readable || !searchable) return std::nullopt;
+    return std::string{*readable ? "lookup-entry-v1:readable:" : "lookup-entry-v1:unreadable:"} +
+        (*searchable ? "searchable:" : "unsearchable:") + std::to_string(static_cast<std::uintmax_t>(value.st_mode)) + ":" +
+        std::to_string(static_cast<std::uintmax_t>(value.st_uid)) + ":" + std::to_string(static_cast<std::uintmax_t>(value.st_gid));
+#else
+    (void)path;
+    return std::nullopt;
+#endif
+  }
+
+  std::optional<std::string> InputFingerprintSession::namespace_access_identity() const
+  {
+    if (!impl_ || impl_->failed) return std::nullopt;
+#if defined(__linux__) || defined(__APPLE__)
+    const auto count = ::getgroups(0, nullptr);
+    if (count < 0 || count > 65536) return std::nullopt;
+    std::vector<gid_t> groups(static_cast<std::size_t>(count));
+    const auto actual = ::getgroups(count, groups.data());
+    if (actual < 0 || actual > count) return std::nullopt;
+    groups.resize(static_cast<std::size_t>(actual));
+    std::sort(groups.begin(), groups.end());
+    std::string identity = "lookup-access-v1:" + std::to_string(static_cast<std::uintmax_t>(::geteuid())) + ":" +
+        std::to_string(static_cast<std::uintmax_t>(::getegid()));
+    for (const auto group : groups) identity += ":" + std::to_string(static_cast<std::uintmax_t>(group));
+    return identity;
+#else
+    return std::nullopt;
+#endif
   }
 
   bool InputFingerprintSession::valid() const noexcept
