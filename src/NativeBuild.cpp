@@ -476,20 +476,22 @@ namespace vix::engine
       { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (foreignIntermediate && !request.targetTriple)
       { fail(result, "non-Linux native emission requires an explicit targetTriple assertion", ExecutionStatus::Unsupported, 2); return result; }
-      const auto probeMode = foreignIntermediate ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
-      native::NativeSourceLanguages languages;
-      languages.cxx = true; // Format 1 has only the C++ native backend contract.
-      if (result.project.format >= 2 || std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
-          [](const auto &entry) { return entry.projectFormat >= 2; }))
-        languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets,
-            request.controls.emit && !native::native_emission_requires_final_artifact(request.controls), &sourcePlatform);
+      auto languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets,
+          request.controls.emit && !native::native_emission_requires_final_artifact(request.controls), &sourcePlatform);
       if (!languages.valid())
       { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
+      if (result.project.format == 1 && !std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
+          [](const auto &entry) { return entry.projectFormat >= 2; }))
+      { languages.c = false; languages.cxx = true; } // Preserve format 1's C++ backend contract.
+      const bool androidLink = sourcePlatform.operatingSystem == native::NativeOperatingSystem::android && languages.linkRequired;
+      const auto probeMode = foreignIntermediate && !androidLink ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       InputFingerprintSession compilerInputs;
       const auto tools = native::native_toolchain_identity(root,
           languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode);
       if (cancelled()) return result;
+      if (androidLink && tools.compilerFamily == "unknown")
+      { fail(result, "Android target SDK headers or compiler facts could not be observed; intermediate-only emission does not establish final-link support", ExecutionStatus::Unsupported, 2); return result; }
       const auto platform = native::native_linux_host_toolchain_compatible(tools)
           ? native::native_platform_identity() : request.targetTriple.value_or(native::native_platform_identity());
       if (request.targetTriple ? (tools.compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :

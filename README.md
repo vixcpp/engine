@@ -188,6 +188,22 @@ and retired after success, failure or cancellation. They are neither published
 as requested artifacts nor required to reuse a verified cached primary output.
 An incomplete scratch set cannot certify a successful publication.
 
+An explicitly selected Android Clang/NDK target can also produce executable and
+shared ELF artifacts using its installed target headers and runtimes. No NDK is
+installed or downloaded. C/C++ and transitive native/package targets use the
+same planner, cache, link receipts and publication gates. Target triples must
+match the observed driver and data layout; a host SDK prefix is not substituted.
+The driver-reported final link command identifies the actual linker, CRT files,
+library search order and runtime libraries. Their content identities and bounded
+lookup observations participate in link reuse and publication validation. The
+collector follows `INPUT`, `GROUP` and `AS_NEEDED` file-list scripts; unsupported
+scripts or missing/incompatible libraries fail explicitly. Limits are 512 files,
+128 MiB per runtime file, 256 MiB total runtime bytes, 128 search roots, 4,096
+observations and 16 KiB per supported linker script. It does not execute printed
+commands, enumerate a whole SDK, promise a hermetic compiler closure, deploy
+Android runtime libraries or execute target programs. Cross-target shared imports,
+sanitizers and IPO still require their separate backend capability contracts.
+
 Explicit non-Linux triples can emit `preprocessed`, `assembly`, `object` and
 `dependencies` with a preconfigured GNU-compatible driver. The Linux-hosted
 Clang fixtures produce COFF for Windows, Mach-O for macOS, ARM64 ELF for
@@ -196,8 +212,10 @@ execution or SDK/runtime qualification. Windows object filenames use `.obj`.
 The compiler-only probe has separate records and leaves standard-library/ABI
 fields unknown; it never substitutes a host SDK. macOS, Android and WASI static
 targets can also publish archives, including `-e all`, through the common archive
-and transactional publication pipeline. Their executable/shared-library links,
-Windows final artifacts, link maps, sanitizers and IPO remain unsupported. Explicit
+and transactional publication pipeline. macOS/WASI executable/shared-library links
+and Windows final artifacts remain unsupported. Android link maps use its actual
+linker operation; cross-target sanitizers and IPO still require a qualified
+backend capability. Explicit
 PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly;
 WASI exception requests require an exception runtime this backend does not provide.
 This capability uses the existing native task, dependency and artifact pipeline;
@@ -321,7 +339,7 @@ their SHA-256 content identities and bounded native lookup observations.
 Inherited include/search environment changes invalidate the probe record too.
 A discovery run and a second verified run bind newly observed facts to stable
 inputs; warm reuse verifies those inputs without running the probe again.
-The same observations reach native planning and publication. Limits are 512
+The same observations reach native planning and publication. Limits are 1,024
 reported files, 4 MiB per file, 32 MiB of header bytes, 64 search roots and 2,048
 path observations. Candidate lookup parents are observed without recursively
 enumerating an SDK. These facts cover this probe's finite include closure,

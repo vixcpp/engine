@@ -80,6 +80,8 @@ namespace vix::engine::native
           if (reference.tool == "c++") languages.cxx = true;
         }
         if (compileSelectedOnly && !roots.contains(target.name)) continue;
+        if (!compileSelectedOnly && !target.artifact &&
+            (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library)) languages.linkRequired = true;
         NativeSourceSelection conditional;
         const auto *sources = &target.sources;
         if (!target.sourceGroups.empty())

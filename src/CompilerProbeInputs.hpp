@@ -15,7 +15,7 @@ namespace vix::engine::native::detail
   // does not enumerate an SDK or claim a hermetic compiler/runtime closure.
   struct CompilerProbeInputs
   {
-    static constexpr std::size_t fileLimit = 512, observationLimit = 2048, pathLimit = 4096;
+    static constexpr std::size_t fileLimit = 1024, observationLimit = 2048, pathLimit = 4096;
     static constexpr std::uintmax_t fileBytes = 4 * 1024 * 1024, totalBytes = 32 * 1024 * 1024;
     std::map<std::filesystem::path, std::string> files, observations;
 

@@ -1,6 +1,7 @@
 #include <vix/engine/ToolIdentity.hpp>
 #include <vix/engine/CompileCommands.hpp>
 #include "CompilerToolQueryDirectory.hpp"
+#include "CompilerDriverCommand.hpp"
 #include <sstream>
 
 namespace vix::engine
@@ -41,35 +42,8 @@ namespace vix::engine
       if (environment) environment->apply(command);
       const auto observed = process::observe(command, metadata_options(observation));
       if (!complete(observed)) return std::nullopt;
-      std::optional<std::filesystem::path> selected;
-      std::istringstream lines(observed.stdoutEvidence + observed.stderrEvidence);
-      std::string line;
-      while (std::getline(lines, line))
-      {
-        if (line.empty() || (line.front() != ' ' && line.front() != '\t')) continue;
-        if (line.size() > 65536) return std::nullopt;
-        const auto arguments = parse_compile_command_arguments(line);
-        if (!arguments || arguments->size() > 4096) return std::nullopt;
-        if (arguments->empty()) continue;
-        if (std::find(arguments->begin(), arguments->end(), "-cc1") != arguments->end() ||
-            std::find(arguments->begin(), arguments->end(), "-cc1as") != arguments->end()) continue;
-        bool producesOutput = false;
-        for (std::size_t index = 1; index < arguments->size(); ++index)
-        {
-          const auto &argument = (*arguments)[index];
-          if (argument == "-o" && index + 1 < arguments->size() && (*arguments)[index + 1] == output.string()) producesOutput = true;
-          if (argument.size() > 5)
-          {
-            auto flag = argument.substr(0, 5);
-            for (auto &c : flag) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-            if ((flag == "-out:" || flag == "/out:") && argument.substr(5) == output.string()) producesOutput = true;
-          }
-        }
-        if (!producesOutput) continue;
-        if (selected) return std::nullopt; // More than one producer is ambiguous.
-        selected = arguments->front();
-      }
-      return selected;
+      const auto selected = detail::compiler_driver_output_command(observed.stdoutEvidence + observed.stderrEvidence, output);
+      return selected ? std::optional<std::filesystem::path>{selected->front()} : std::nullopt;
     }
 #endif
   }

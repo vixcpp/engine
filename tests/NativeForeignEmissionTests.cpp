@@ -314,8 +314,10 @@ namespace
       n::NativeTarget target; target.name = "app"; target.kind = n::TargetKind::executable; target.sources = {"unit.c"};
       executable.sourceProject->targets.push_back(target); executable.target = "app";
       const auto unavailable = engine.build(executable);
-      require(!unavailable.success() && unavailable.diagnostic.find("intermediate-only") != std::string::npos,
-          "foreign static archive support silently enabled an executable backend");
+      require(!unavailable.success() && unavailable.execution.tasksRun == 0 &&
+          (kind == 2 ? unavailable.diagnostic.find("runtime") != std::string::npos || unavailable.diagnostic.find("SDK") != std::string::npos :
+            unavailable.diagnostic.find("intermediate-only") != std::string::npos),
+          "foreign executable was admitted without its required SDK/runtime or failed for an unrelated reason");
     }
     request.controls.emit = n::parse_native_artifact_selection("object").kinds;
     {

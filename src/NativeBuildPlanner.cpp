@@ -22,6 +22,7 @@
 #include <vix/engine/NativeLinkOptions.hpp>
 #include "NativeCompileRequirements.hpp"
 #include "NativeLtoTools.hpp"
+#include "NativeDriverLinkInputs.hpp"
 #include "GnuNativeCompileCommand.hpp"
 #include "ConfiguredHeaderTemplate.hpp"
 #include "FileReplacement.hpp"
@@ -1071,7 +1072,7 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
-    if (foreignIntermediate && produceFinal)
+    if (foreignIntermediate && produceFinal && selectedPlatform.operatingSystem != NativeOperatingSystem::android)
     {
       if (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ||
           std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
@@ -1148,6 +1149,18 @@ namespace vix::engine::native
       const auto found = conditionalSources.find(target.name);
       return found == conditionalSources.end() ? target.sources : found->second;
     };
+    if (selectedPlatform.operatingSystem == NativeOperatingSystem::android && produceFinal &&
+        std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+          const auto &target = *targets.at(name);
+          return !target.artifact && (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library);
+        }) && (!targetToolchain || targetToolchain->compilerFamily != "clang" || targetToolchain->probeInputHashes.empty() ||
+          (std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+            const auto &target = *targets.at(name);
+            return std::any_of(sourcesOf(target).begin(), sourcesOf(target).end(), [&](const auto &source) {
+              return source_language(target, source) == NativeLanguage::cxx;
+            });
+          }) && targetToolchain->cxxStandardLibrary != "libc++")))
+    { plan.issues.push_back("Android final artifacts require observed NDK-compatible target headers and runtimes; intermediate-only emission does not establish this capability"); return plan; }
     if (compileTest)
     {
       const auto found = targets.find(compileTest->target);
@@ -2362,7 +2375,29 @@ namespace vix::engine::native
       }
       emit(NativeArtifactKind::artifact, targetOutput, {}, linkArgv,
           target.kind == TargetKind::static_library ? "native archive operation" : "native linker operation");
+      std::string targetRuntimeIdentity;
+      if (selectedPlatform.operatingSystem == NativeOperatingSystem::android && target.kind != TargetKind::static_library)
+      {
+        auto runtime = detail::observe_native_driver_link_inputs(linkArgv, linkInputs, plan.projectRoot, selectedPlatform,
+            toolFingerprints, observation, environment);
+        if (!runtime.valid()) { plan.issues.push_back(runtime.issue); return false; }
+        targetRuntimeIdentity = std::move(runtime.identity);
+        for (const auto &input : runtime.files)
+        {
+          const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(), [&](const auto &known) { return known.path == input.path; });
+          if (previous == plan.toolchainInputs.end()) plan.toolchainInputs.push_back(input);
+          else if (previous->sha256 != input.sha256 || (previous->resolvedPathAtLoad && previous->resolvedPathAtLoad != input.resolvedPathAtLoad))
+          { plan.issues.push_back("target runtime file changed during planning"); return false; }
+        }
+        for (const auto &[path, expected] : runtime.observations)
+        {
+          const auto [previous, inserted] = compilerObservations->emplace(path, expected);
+          if (!inserted && previous->second != expected)
+          { plan.issues.push_back("target runtime search changed during planning"); return false; }
+        }
+      }
       auto signatureParts = linkArgv;
+      if (!targetRuntimeIdentity.empty()) signatureParts.push_back(targetRuntimeIdentity);
       for (const auto &output : additionalOutputs)
         if (output.symbolicTarget)
         { signatureParts.push_back("native-library-alias-v1"); signatureParts.push_back(output.finalPath.string()); signatureParts.push_back(output.symbolicTarget->generic_string()); }

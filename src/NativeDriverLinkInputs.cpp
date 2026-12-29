@@ -1,0 +1,235 @@
+#include "NativeDriverLinkInputs.hpp"
+#include "CompilerDriverCommand.hpp"
+#include "CompilerToolQueryDirectory.hpp"
+#include "NativeLtoTools.hpp"
+#include "NativePathBindings.hpp"
+#include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <vix/engine/ToolIdentity.hpp>
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <functional>
+#include <set>
+namespace vix::engine::native::detail
+{
+  namespace fs = std::filesystem;
+  namespace
+  {
+    constexpr std::size_t fileLimit = 512, observationLimit = 4096, visitLimit = 65536;
+    constexpr std::uintmax_t fileLimitBytes = 128 * 1024 * 1024, totalLimitBytes = 256 * 1024 * 1024;
+    bool complete(const process::Observation &value)
+    { return value.started && value.exitCode == 0 && !value.terminatingSignal && !value.timedOut && !value.interrupted &&
+        value.evidenceComplete && value.captureComplete && value.inputComplete && value.errorMessage.empty(); }
+    std::string utf8(const fs::path &path)
+    { const auto value = path.generic_u8string(); return {value.begin(), value.end()}; }
+
+    std::optional<std::vector<std::string>> script_tokens(std::string_view bytes)
+    {
+      std::vector<std::string> tokens;
+      for (std::size_t offset = 0; offset < bytes.size();)
+      {
+        const char c = bytes[offset];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { ++offset; continue; }
+        if (bytes.substr(offset).starts_with("/*"))
+        {
+          const auto end = bytes.find("*/", offset + 2);
+          if (end == bytes.npos) return std::nullopt;
+          offset = end + 2; continue;
+        }
+        if (c == '#') { const auto end = bytes.find('\n', offset); offset = end == bytes.npos ? bytes.size() : end + 1; continue; }
+        if (c == '(' || c == ')' || c == ';' || c == ',') { tokens.emplace_back(1, c); ++offset; }
+        else
+        {
+          const bool quoted = c == '"'; const auto begin = offset + (quoted ? 1 : 0); offset = begin;
+          while (offset < bytes.size() && (quoted ? bytes[offset] != '"' :
+              bytes[offset] != ' ' && bytes[offset] != '\t' && bytes[offset] != '\n' && bytes[offset] != '\r' &&
+              bytes[offset] != '(' && bytes[offset] != ')' && bytes[offset] != ';' && bytes[offset] != ','))
+          {
+            if (static_cast<unsigned char>(bytes[offset]) < 32 || bytes[offset] == '\\' || bytes[offset] == '"') return std::nullopt;
+            ++offset;
+          }
+          if (begin == offset || (quoted && offset == bytes.size())) return std::nullopt;
+          tokens.emplace_back(bytes.substr(begin, offset - begin)); if (quoted) ++offset;
+        }
+        if (tokens.size() > 4096) return std::nullopt;
+      }
+      return tokens;
+    }
+  }
+
+  NativeDriverLinkInputs observe_native_driver_link_inputs(const std::vector<std::string> &command,
+      const std::vector<fs::path> &trackedOperands, const fs::path &projectRoot, const NativeSourcePlatform &platform,
+      InputFingerprintSession &fingerprints, const process::ObservationOptions *observation,
+      const NativeToolchainEnvironment *environment)
+  {
+    NativeDriverLinkInputs result;
+    if (command.empty()) { result.issue = "target runtime query requires a selected compiler"; return result; }
+    CompilerToolQueryDirectory temporary;
+    if (temporary.path.empty()) { result.issue = "cannot claim target runtime query directory"; return result; }
+    const auto object = temporary.path / "input.o", output = temporary.path / "output";
+    { std::ofstream input(object, std::ios::binary); if (!input) { result.issue = "cannot prepare target runtime query input"; return result; } }
+    std::set<std::string> operands;
+    for (const auto &path : trackedOperands) operands.insert(path.string());
+    process::Command query; query.argv = {command.front(), "-###"};
+    for (std::size_t index = 1; index < command.size(); ++index)
+    {
+      const auto &argument = command[index];
+      if (argument == "-o" && index + 1 < command.size())
+      { query.argv.insert(query.argv.end(), {"-o", output.string()}); ++index; }
+      else if (argument == "-Map" && index + 2 < command.size() && command[index + 1] == "-Xlinker")
+      { query.argv.insert(query.argv.end(), {"-Map", "-Xlinker", (temporary.path / "output.map").string()}); index += 2; }
+      else query.argv.push_back(operands.contains(argument) ? object.string() : argument);
+    }
+    query.workingDirectory = projectRoot; query.mergeStdErr = false;
+    query.environment.emplace_back("LC_ALL", "C"); if (environment) environment->apply(query);
+    auto options = observation ? *observation : process::ObservationOptions{};
+    options.standardInput = std::string_view{}; options.inheritOutput = false; options.sink = {};
+    options.ownProcessGroup = true; options.retireDescendantsOnExit = true;
+    options.retainedBytes = std::min(options.retainedBytes, std::size_t{1024 * 1024});
+    if (options.timeout == std::chrono::milliseconds{} || options.timeout > std::chrono::seconds{15}) options.timeout = std::chrono::seconds{15};
+    const auto evidence = process::observe(query, options);
+    const auto selected = complete(evidence) ? vix::engine::detail::compiler_driver_output_command(
+        evidence.stdoutEvidence + evidence.stderrEvidence, output) : std::nullopt;
+    if (!selected) { result.issue = "cannot observe a complete target runtime link command from the selected driver"; return result; }
+
+    std::size_t visits = 0;
+    std::uintmax_t bytes = 0;
+    std::set<fs::path> admitted, activeScripts;
+    const auto visit = [&] { return ++visits <= visitLimit; };
+    const auto absolute = [&](const fs::path &path) { return normalize_dependency_path(path.is_absolute() ? path : projectRoot / path); };
+    const auto observe = [&](const fs::path &path, bool follow = true) {
+      if (!visit() || utf8(path).size() > 4096 || result.observations.size() >= observationLimit) return false;
+      std::error_code error;
+      const auto key = follow ? fs::weakly_canonical(path, error) : path;
+      if (error) return false;
+      const auto value = fingerprints.file_observation_identity(key, follow); if (!value) return false;
+      const auto [old, inserted] = result.observations.emplace(key, *value);
+      if (inserted || old->second == *value) return true;
+      if (follow != !old->second.starts_with("native-file-binding-v1:"))
+      {
+        if (fingerprints.file_observation_identity(key, !old->second.starts_with("native-file-binding-v1:")) != old->second) return false;
+        if (follow) old->second = *value;
+        return true;
+      }
+      return false;
+    };
+    std::string bindingIssue;
+    const auto bindings = [&](const fs::path &path) {
+      return observe_native_path_bindings(path, [&](const fs::path &directory, bool follow) { return observe(directory, follow); }, visit, bindingIssue);
+    };
+    const auto parentObservation = [&](fs::path path) {
+      for (;;)
+      {
+        if (!observe(path)) return false;
+        std::error_code error;
+        if (fs::exists(path, error) && !error) return true;
+        if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
+        const auto parent = path.parent_path(); if (parent.empty() || parent == path) return false; path = parent;
+      }
+    };
+    std::vector<fs::path> roots;
+    const auto &arguments = *selected;
+    if (!fs::path{arguments.front()}.is_absolute())
+    { result.issue = "target driver did not identify an absolute linker executable"; return result; }
+    const auto linkerIdentity = executable_file_identity(arguments.front(), projectRoot, environment, &fingerprints, &result.observations);
+    if (linkerIdentity.starts_with("unresolved:") || linkerIdentity.starts_with("unreadable:") || linkerIdentity.starts_with("unstable-or-unreadable-tool:"))
+    { result.issue = "cannot verify the actual target linker reported by the driver"; return result; }
+    for (std::size_t index = 1; index < arguments.size(); ++index)
+      if (arguments[index] == "-L" && index + 1 < arguments.size()) roots.push_back(absolute(arguments[++index]));
+      else if (arguments[index].starts_with("-L") && arguments[index].size() > 2) roots.push_back(absolute(fs::path{arguments[index].substr(2)}));
+    if (roots.size() > 128) { result.issue = "target runtime library search exceeds 128 directories"; return result; }
+    for (const auto &root : roots)
+      if (!bindings(root) || !parentObservation(root)) { result.issue = "cannot observe target runtime library search"; return result; }
+    std::function<bool(const fs::path &, bool)> admit;
+    std::function<bool(std::string_view, bool)> library;
+    library = [&](std::string_view name, bool staticOnly) {
+      if (name.empty() || name.find_first_of("/\\\0", 0, 3) != name.npos) return false;
+      std::vector<std::string> candidates;
+      if (name.front() == ':') candidates.emplace_back(name.substr(1));
+      else { if (!staticOnly) candidates.push_back("lib" + std::string{name} + ".so"); candidates.push_back("lib" + std::string{name} + ".a"); }
+      for (const auto &root : roots) for (const auto &candidate : candidates)
+      {
+        const auto path = root / candidate;
+        if (!observe(path) || !parentObservation(path.parent_path())) return false;
+        std::error_code error; const auto status = fs::status(path, error);
+        if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) continue;
+        if (error) return false;
+        if (fs::is_regular_file(status)) return admit(path, staticOnly);
+        if (fs::exists(status)) return false;
+      }
+      result.issue = "selected target runtime library is missing: -l" + std::string{name}; return false;
+    };
+    admit = [&](const fs::path &declared, bool staticOnly) {
+      if (!visit() || activeScripts.contains(declared)) return false;
+      if (admitted.contains(declared)) return true;
+      if (admitted.size() >= fileLimit || !bindings(declared) || !observe(declared) || !parentObservation(declared.parent_path())) return false;
+      std::error_code error; const auto size = fs::file_size(declared, error);
+      if (error || size > fileLimitBytes || size > totalLimitBytes - bytes) return false;
+      const auto hash = fingerprints.sha256_file_identity_bounded(declared, fileLimitBytes);
+      const auto resolved = fs::canonical(declared, error);
+      if (!hash || error) return false;
+      bytes += size; admitted.insert(declared);
+      NativeConfigurationInput input{declared, *hash}; input.resolvedPathAtLoad = resolved; input.maximumBytes = fileLimitBytes;
+      result.files.push_back(std::move(input));
+      const auto information = inspect_native_artifact(declared);
+      if (information.valid())
+      {
+        const auto issue = native_artifact_target_issue(information, platform, information.archive || declared.extension() == ".a");
+        if (!issue.empty()) { result.issue = "selected runtime artifact is incompatible: " + issue; return false; }
+        return true;
+      }
+      if (size > 16384) return false;
+      std::ifstream stream(declared, std::ios::binary);
+      std::string script(static_cast<std::size_t>(size), '\0'); stream.read(script.data(), static_cast<std::streamsize>(script.size()));
+      if (!stream || stream.gcount() != static_cast<std::streamsize>(script.size())) return false;
+      const auto tokens = script_tokens(script); if (!tokens || tokens->empty()) return false;
+      activeScripts.insert(declared);
+      unsigned depth = 0; bool wantsOpen = false;
+      for (const auto &token : *tokens)
+      {
+        if (token == "INPUT" || token == "GROUP" || token == "AS_NEEDED") { if (wantsOpen) return false; wantsOpen = true; }
+        else if (token == "(") { if (!wantsOpen || depth >= 32) return false; ++depth; wantsOpen = false; }
+        else if (token == ")") { if (!depth || wantsOpen) return false; --depth; }
+        else if (token == ";" || token == ",") { if (wantsOpen) return false; }
+        else
+        {
+          if (!depth || wantsOpen) return false;
+          if (token.starts_with("-l")) { if (!library(std::string_view{token}.substr(2), staticOnly)) return false; }
+          else
+          {
+            const fs::path path{token};
+            if (!path.is_absolute() || !admit(path, staticOnly)) return false;
+          }
+        }
+      }
+      activeScripts.erase(declared); return !depth && !wantsOpen;
+    };
+    bool staticOnly = false;
+    std::vector<bool> states;
+    for (std::size_t index = 1; index < arguments.size(); ++index)
+    {
+      const std::string_view argument = arguments[index];
+      if (argument == "-static" || argument == "-Bstatic") { staticOnly = true; continue; }
+      if (argument == "-Bdynamic") { staticOnly = false; continue; }
+      if (argument == "--push-state") { states.push_back(staticOnly); continue; }
+      if (argument == "--pop-state") { if (states.empty()) { result.issue = "unbalanced target linker state"; return result; } staticOnly = states.back(); states.pop_back(); continue; }
+      if (argument.starts_with("-l") && argument.size() > 2)
+      { if (!library(argument.substr(2), staticOnly)) { if (result.issue.empty()) result.issue = "cannot verify selected target runtime library inputs"; return result; } }
+      else if (argument == "-o" || argument == "-L" || argument == "-m" || argument == "-dynamic-linker" || argument == "--dynamic-linker" ||
+          argument == "-z" || argument == "-soname" || argument == "--soname" || argument == "-rpath" || argument == "-rpath-link" ||
+          argument == "-Map" || argument == "--Map" || argument == "-u" || argument == "-e" || argument == "--defsym") ++index;
+      else if (!argument.empty() && argument.front() != '-')
+      {
+        const auto path = absolute(fs::path{argument});
+        if (path == object) continue;
+        if (!admit(path, staticOnly)) { if (result.issue.empty()) result.issue = "cannot verify selected target CRT, runtime or linker-script input: " + path.string(); return result; }
+      }
+    }
+    if (!states.empty() || !fingerprints.valid()) { result.issue = "target runtime observations were incomplete or changed"; return result; }
+    std::string material{"native-driver-link-inputs-v1\n"};
+    material += std::to_string(linkerIdentity.size()) + ":" + linkerIdentity + "\n";
+    for (const auto &input : result.files) material += native_tool_input_identity(input) + "\n";
+    result.identity = sha256_hex(material); return result;
+  }
+}

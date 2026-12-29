@@ -25,6 +25,9 @@ namespace vix::engine::native
     bool c{false};
     bool cxx{false};
     std::vector<std::string> issues;
+    // A selected executable/shared-library operation requires a target runtime;
+    // producing a self-contained archive or compiler intermediates does not.
+    bool linkRequired{false};
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
   // Inspect the selected closure, including provider-resolved local targets.
