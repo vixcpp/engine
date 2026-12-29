@@ -37,12 +37,17 @@ namespace vix::engine::native
     // unknown widths; mixed-memory modules do not certify one C/C++ pointer ABI.
     bool machineEvidenceComplete{true};
     std::string issue;
+    // DLL names reported by short COFF import members. These are evidence,
+    // never filesystem paths to open. Traditional .idata objects and PE import
+    // tables require separate runtime analysis; this is not a complete closure.
+    std::vector<std::string> coffImportLibraries{};
     [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
   };
   // Reads bounded format headers, never executes a tool or maps a whole file.
   // Limits: 65,536 archive members/load commands, 64 universal slices, depth 3,
   // 256 distinct machine variants, 32 Apple platform facts, 16 MiB read.
   // WebAssembly: 65,536 sections/imports/memories, 4,096 bytes/import name.
+  // COFF short imports: 4,096 bytes/string, 256 distinct DLL names.
   // The caller binds these observations to its existing content fingerprint.
   [[nodiscard]] NativeArtifactInfo inspect_native_artifact(const std::filesystem::path &path);
   // Rejects demonstrated format/architecture contradictions. Unknown bitcode

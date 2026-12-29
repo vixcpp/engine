@@ -368,6 +368,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cla
 endif()
 if(VIX_ENGINE_TEST_FOREIGN_CLANG)
   target_compile_definitions(vix_engine_native_artifact_info_tests PRIVATE VIX_TEST_ARTIFACT_WASM_COMPILER="${VIX_ENGINE_TEST_FOREIGN_CLANG}")
+  find_program(VIX_ENGINE_TEST_COFF_LINKER NAMES lld-link lld-link-19 lld-link-18)
+  find_program(VIX_ENGINE_TEST_COFF_ARCHIVER NAMES llvm-lib llvm-lib-19 llvm-lib-18)
+  if(VIX_ENGINE_TEST_COFF_LINKER AND VIX_ENGINE_TEST_COFF_ARCHIVER)
+    target_compile_definitions(vix_engine_native_artifact_info_tests PRIVATE
+      VIX_TEST_ARTIFACT_COFF_COMPILER="${VIX_ENGINE_TEST_FOREIGN_CLANG}"
+      VIX_TEST_ARTIFACT_COFF_LINKER="${VIX_ENGINE_TEST_COFF_LINKER}"
+      VIX_TEST_ARTIFACT_COFF_ARCHIVER="${VIX_ENGINE_TEST_COFF_ARCHIVER}")
+  endif()
   find_program(VIX_ENGINE_TEST_WASM_LINKER NAMES wasm-ld wasm-ld-19 wasm-ld-18)
   if(VIX_ENGINE_TEST_WASM_LINKER)
     target_compile_definitions(vix_engine_native_artifact_info_tests PRIVATE VIX_TEST_ARTIFACT_WASM_LINKER="${VIX_ENGINE_TEST_WASM_LINKER}")

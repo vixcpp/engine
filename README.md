@@ -194,6 +194,13 @@ compatibility. Bitcode and WebAssembly retain unknown machine facts when their
 headers cannot establish them. Thin archives require a declared external member
 closure and remain unsupported. Limits are 65,536 archive members, 64 universal
 slices, nesting depth 3 and 16 MiB of inspected header bytes.
+Short-format COFF import members retain their reported DLL names and validate
+their string extents and type flags. A `.lib` containing these imports cannot
+stand in for a declared static archive: it requires an explicit shared-library
+and runtime contract. DLL names remain evidence and are never opened during
+inspection. Names are bounded to 4,096 bytes each and 256 distinct DLLs. This
+does not enumerate legacy `.idata` objects or PE import tables and does not
+prove a complete runtime closure or the availability of a Windows SDK.
 Mach-O inspection also retains reported Apple platform IDs, minimum deployment
 versions and SDK versions from modern and legacy load commands. These are
 artifact-reported facts, not identification of an installed SDK or proof of ABI

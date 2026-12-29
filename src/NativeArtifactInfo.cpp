@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cstddef>
 #include <fstream>
 #include <limits>
 #include <span>
@@ -403,6 +404,33 @@ namespace vix::engine::native
             if (!std::equal(identifier.begin(), identifier.end(), data.begin() + 12))
               return fail("native COFF bigobj identifier is invalid");
           }
+          else
+          {
+            const auto stringBytes = integer(bytes, 12, 4), flags = integer(bytes, 18, 2);
+            const auto nameType = (flags >> 2) & 7u;
+            if (stringBytes != length - 20 || stringBytes > 3 * 4097 || (flags & ~std::uint64_t{31}) ||
+                (flags & 3u) == 3 || nameType > 4)
+              return fail("native COFF short import has invalid strings or type flags");
+            std::vector<unsigned char> strings(static_cast<std::size_t>(stringBytes));
+            if (!read(base + 20, strings)) return false;
+            std::vector<std::string> names;
+            for (std::size_t offset = 0; offset < strings.size();)
+            {
+              const auto end = std::find(strings.begin() + static_cast<std::ptrdiff_t>(offset), strings.end(), 0);
+              const auto nameBytes = static_cast<std::size_t>(end - (strings.begin() + static_cast<std::ptrdiff_t>(offset)));
+              if (end == strings.end() || !nameBytes || nameBytes > 4096 || names.size() >= 3)
+                return fail("native COFF short import has missing, excessive or unterminated names");
+              names.emplace_back(reinterpret_cast<const char *>(strings.data() + offset), nameBytes);
+              offset += nameBytes + 1;
+            }
+            if (names.size() != (nameType == 4 ? 3u : 2u))
+              return fail("native COFF short import has an incompatible name count");
+            if (std::find(result.coffImportLibraries.begin(), result.coffImportLibraries.end(), names[1]) == result.coffImportLibraries.end())
+            {
+              if (result.coffImportLibraries.size() >= 256) return fail("native COFF imports exceed 256 DLL names");
+              result.coffImportLibraries.push_back(std::move(names[1]));
+            }
+          }
           const auto architecture = coff_arch(integer(bytes, 6, 2));
           return machine(NativeObjectFormat::coff, architecture,
               architecture ? std::optional{machine_width(*architecture)} : std::nullopt, "little");
@@ -426,6 +454,8 @@ namespace vix::engine::native
   {
     if (!info.valid()) return info.issue;
     if (requireArchive && !info.archive) return "imported static library must be a self-contained archive";
+    if (requireArchive && !info.coffImportLibraries.empty())
+      return "COFF import library requires an explicit shared-library and runtime contract, not a static import";
     if (!platform.operatingSystem || !platform.architecture || to_string(*platform.operatingSystem) == "unknown" ||
         to_string(*platform.architecture) == "unknown") return "native artifact target facts are incomplete";
     const bool universal = info.universal;

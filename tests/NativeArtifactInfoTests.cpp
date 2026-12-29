@@ -61,6 +61,14 @@ namespace
     const auto length = std::to_string(payload.size()); header.replace(48, length.size(), length); header.replace(58, 2, "`\n");
     header += payload; if (payload.size() & 1) header += '\n'; return header;
   }
+  std::string short_import(std::uint16_t machine, std::string_view symbol, std::string_view library,
+      std::uint16_t flags = 4, std::string_view exportAs = {})
+  {
+    std::string bytes(20, '\0'); number(bytes, 2, 0xffff, 2); number(bytes, 6, machine, 2);
+    bytes.append(symbol); bytes.push_back('\0'); bytes.append(library); bytes.push_back('\0');
+    if (!exportAs.empty()) { bytes.append(exportAs); bytes.push_back('\0'); }
+    number(bytes, 12, bytes.size() - 20, 4); number(bytes, 18, flags, 2); return bytes;
+  }
 }
 int main(int argc, char **argv)
 {
@@ -124,13 +132,39 @@ int main(int argc, char **argv)
     const auto info = inspect(bytes);
     require(info.valid() && info.machines.front().format == F::coff && info.machines.front().architecture == architecture, "COFF machine facts were lost");
     require(n::native_artifact_target_issue(info, {O::windows, architecture}).empty(), "matching COFF target was rejected");
-    bytes.assign(20, '\0'); number(bytes, 2, 0xffff, 2); number(bytes, 6, machine, 2);
-    require(inspect(bytes).machines.front().architecture == architecture, "COFF import member machine was lost");
-    bytes.resize(56); number(bytes, 4, 2, 2);
+    bytes = short_import(static_cast<std::uint16_t>(machine), "value", "provider.dll");
+    const auto import = inspect(bytes);
+    require(import.valid() && import.machines.front().architecture == architecture &&
+        import.coffImportLibraries == std::vector<std::string>{"provider.dll"}, "COFF import member machine or DLL provenance was lost");
+    const auto imported = inspect("!<arch>\n" + archive_member("provider.dll/", bytes));
+    require(imported.valid() && n::native_artifact_target_issue(imported, {O::windows, architecture}).empty() &&
+        n::native_artifact_target_issue(imported, {O::windows, architecture}, true).find("shared-library") != std::string::npos,
+        "COFF import archive was mistaken for a self-contained static library");
+    bytes.assign(56, '\0'); number(bytes, 2, 0xffff, 2); number(bytes, 6, machine, 2); number(bytes, 4, 2, 2);
     require(!inspect(bytes).valid(), "COFF bigobj classification ignored its format identifier");
     bytes.replace(12, 16, "\xc7\xa1\xba\xd1\xee\xba\xa9\x4b\xaf\x20\xfa\xf6\x6a\xa4\xdc\xb8", 16);
     require(inspect(bytes).machines.front().architecture == architecture, "COFF bigobj machine was lost");
   }
+  for (unsigned nameType = 0; nameType <= 4; ++nameType)
+    for (unsigned type = 0; type < 3; ++type)
+      require(inspect(short_import(0x8664, "symbol", "provider.dll", static_cast<std::uint16_t>((nameType << 2) | type),
+          nameType == 4 ? "exported_symbol" : "")).valid(), "supported COFF short import name/type was rejected");
+  for (const unsigned flags : {3u, 20u, 32u, 65535u})
+    require(!inspect(short_import(0x8664, "symbol", "provider.dll", static_cast<std::uint16_t>(flags))).valid(),
+        "reserved COFF short import flags or missing export-as name were accepted");
+  auto incompleteImport = short_import(0x8664, "symbol", "provider.dll");
+  incompleteImport.pop_back(); require(!inspect(incompleteImport).valid(), "truncated COFF import strings were accepted");
+  number(incompleteImport, 12, incompleteImport.size() - 20, 4);
+  require(!inspect(incompleteImport).valid(), "unterminated COFF import name was accepted");
+  require(!inspect(short_import(0x8664, "", "provider.dll")).valid() &&
+      !inspect(short_import(0x8664, "symbol", "")).valid() &&
+      !inspect(short_import(0x8664, std::string(4097, 's'), "provider.dll")).valid() &&
+      !inspect(short_import(0x8664, "symbol", "provider.dll", 4, "extra")).valid(),
+      "empty, oversized or excessive COFF import names were accepted");
+  std::string importFlood{"!<arch>\n"};
+  for (unsigned library = 0; library < 257; ++library)
+    importFlood += archive_member("provider.dll/", short_import(0x8664, "symbol", "provider" + std::to_string(library) + ".dll"));
+  require(inspect(importFlood).issue.find("256 DLL") != std::string::npos, "COFF DLL-name budget was not enforced");
   std::string pe(0x80 + 24 + 112, '\0'); pe[0] = 'M'; pe[1] = 'Z'; number(pe, 60, 0x80, 4);
   number(pe, 0x80, 0x4550, 4); number(pe, 0x84, 0x8664, 2); number(pe, 0x94, 112, 2); number(pe, 0x98, 0x20b, 2);
   auto image = inspect(pe);
@@ -214,6 +248,58 @@ int main(int argc, char **argv)
   const auto mixedWasmArchive = inspect("!<arch>\n" + archive_member("a.o/", wasmHeader + memory32) + archive_member("b.o/", wasmHeader + memory64));
   require(mixedWasmArchive.valid() && n::native_artifact_target_issue(mixedWasmArchive, {O::wasi, A::wasm32}, true).find("architecture") != std::string::npos,
       "an archive with conflicting WebAssembly memory models bypassed target validation");
+#ifdef VIX_TEST_ARTIFACT_COFF_COMPILER
+  {
+    const auto pathText = [](const fs::path &file) { const auto bytes = file.u8string(); return std::string{bytes.begin(), bytes.end()}; };
+    const auto execute = [&](std::vector<std::string> arguments) {
+      vix::engine::process::Command command; command.argv = std::move(arguments); command.mergeStdErr = false;
+      vix::engine::process::ObservationOptions options; options.standardInput = std::string_view{};
+      options.timeout = std::chrono::seconds{15}; options.retainedBytes = 1024 * 1024;
+      options.ownProcessGroup = true; options.retireDescendantsOnExit = true;
+      const auto result = vix::engine::process::observe(command, options);
+      const bool success = result.started && result.exitCode == 0 && !result.terminatingSignal && !result.interrupted && !result.timedOut &&
+          result.evidenceComplete && result.captureComplete && result.inputComplete && result.errorMessage.empty();
+      if (!success) std::cerr << result.stdoutEvidence << result.stderrEvidence << result.errorMessage << '\n';
+      require(success, "installed Clang/LLVM tools could not produce the COFF/PE fixture");
+    };
+    const auto producer = root.path / "provider source.cpp", consumer = root.path / "consumer source.cpp";
+    write(producer, "extern \"C\" __declspec(dllexport) int value(){return 41;}\n");
+    write(consumer, "extern \"C\" __declspec(dllimport) int value(); extern \"C\" int main(){return value();}\n");
+    for (const auto &[triple, architecture] : {std::pair{"x86_64-pc-windows-msvc", A::x86_64},
+        {"aarch64-pc-windows-msvc", A::aarch64}, {"i686-pc-windows-msvc", A::x86_32}})
+    {
+      const auto prefix = std::string{triple};
+      const auto object = root.path / (prefix + ".obj"), clientObject = root.path / (prefix + " consumer.obj");
+      const auto dll = root.path / fs::path{std::u8string{prefix.begin(), prefix.end()} + u8" provider é.dll"};
+      const auto imports = root.path / (prefix + " imports.lib"), archive = root.path / (prefix + " static.lib");
+      const auto pdb = root.path / (prefix + ".pdb"), executable = root.path / (prefix + " consumer.exe");
+      for (const auto &[source, output] : {std::pair{producer, object}, std::pair{consumer, clientObject}})
+        execute({VIX_TEST_ARTIFACT_COFF_COMPILER, "--target=" + prefix, "-fno-exceptions", "-fno-rtti", "-g", "-gcodeview",
+            "-c", pathText(source), "-o", pathText(output)});
+      execute({VIX_TEST_ARTIFACT_COFF_LINKER, "/dll", "/noentry", "/nodefaultlib", "/debug:full", "/pdb:" + pathText(pdb),
+          "/out:" + pathText(dll), "/implib:" + pathText(imports), pathText(object)});
+      execute({VIX_TEST_ARTIFACT_COFF_ARCHIVER, "/out:" + pathText(archive), pathText(object)});
+      execute({VIX_TEST_ARTIFACT_COFF_LINKER, "/entry:main", "/subsystem:console", "/nodefaultlib",
+          "/out:" + pathText(executable), pathText(clientObject), pathText(imports)});
+      const n::NativeSourcePlatform platform{O::windows, architecture};
+      for (const auto &file : {object, clientObject, dll, executable, imports, archive})
+      {
+        const auto information = n::inspect_native_artifact(file);
+        require(information.valid() && information.machineEvidenceComplete &&
+            n::native_artifact_target_issue(information, platform).empty(), "actual COFF/PE output failed matching-target admission");
+        require(!n::native_artifact_target_issue(information, {O::windows, architecture == A::aarch64 ? A::x86_64 : A::aarch64}).empty(),
+            "actual COFF/PE output bypassed contradictory-architecture admission");
+      }
+      const auto imported = n::inspect_native_artifact(imports), compiled = n::inspect_native_artifact(archive);
+      require(imported.coffImportLibraries == std::vector<std::string>{pathText(dll.filename())} &&
+          !n::native_artifact_target_issue(imported, platform, true).empty(), "actual import library lost its DLL name or claimed static linkage");
+      require(compiled.coffImportLibraries.empty() && n::native_artifact_target_issue(compiled, platform, true).empty(),
+          "actual compiled static archive was mistaken for an import library");
+      require(fs::is_regular_file(pdb) && fs::file_size(pdb) > 0, "debug PE fixture did not produce its requested PDB");
+    }
+    std::cout << "Actual Clang/LLD COFF/PE and import/static libraries: x86, x86-64, ARM64; Windows execution NOT RUN\n";
+  }
+#endif
 #ifdef VIX_TEST_ARTIFACT_WASM_COMPILER
   {
     const auto source = root.path / "wasm.c"; write(source, "int value(int*p){return *p;}\n");
