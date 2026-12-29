@@ -16,7 +16,7 @@
 
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/ContentHash.hpp>
-#include <vix/env/Get.hpp>
+#include <vix/env/GetNative.hpp>
 
 #include <algorithm>
 #include <array>
@@ -46,6 +46,8 @@
 #include "InputFingerprintMetrics.hpp"
 #include "ArtifactDirectoryLock.hpp"
 #include "FileReplacement.hpp"
+#include "ContentHashStream.hpp"
+#include "WindowsInputFile.hpp"
 
 namespace vix::engine
 {
@@ -57,9 +59,9 @@ namespace vix::engine
     static fs::path global_object_cache_root()
     {
 #ifdef _WIN32
-      const auto home = vix::env::get("USERPROFILE");
+      const auto home = vix::env::get_native("USERPROFILE");
 #else
-      const auto home = vix::env::get("HOME");
+      const auto home = vix::env::get_native("HOME");
 #endif
 
       if (home && !home.value().empty())
@@ -156,8 +158,11 @@ namespace vix::engine
 
     static std::string normalize_path_string(const fs::path &path)
     {
-      return normalize_dependency_path(path).generic_string();
+      const auto bytes = normalize_dependency_path(path).generic_u8string();
+      return {bytes.begin(), bytes.end()};
     }
+    static std::string cache_path_text(const fs::path &path)
+    { const auto bytes = path.u8string(); return {bytes.begin(), bytes.end()}; }
 
     static std::string json_escape(const std::string &value)
     {
@@ -354,6 +359,7 @@ namespace vix::engine
 
     static std::optional<std::uint64_t> hash_file_content(const fs::path &path,
         std::uintmax_t maxBytes = std::numeric_limits<std::uintmax_t>::max());
+    static std::optional<std::uint64_t> hash_stream_content(std::istream &input, std::uintmax_t maxBytes);
 
     static bool copy_file_replace(
         const fs::path &from,
@@ -434,11 +440,28 @@ namespace vix::engine
       VIX_INPUT_COUNT(fileHashRequests);
       VIX_INPUT_FILE(path);
       VIX_INPUT_TIMER(fileHashNs);
+#ifdef _WIN32
+      const auto before = detail::observe_windows_input(path, true);
+      if (!before || !before->present || before->target.size > maxBytes) return std::nullopt;
+      try
+      {
+        detail::WindowsInputStream input{before->lease};
+        const auto hash = hash_stream_content(input.stream, maxBytes);
+        const auto after = detail::observe_windows_input(path, true);
+        if (!hash || !after || !detail::same_windows_input(*before, *after)) return std::nullopt;
+        return hash;
+      }
+      catch (const std::ios_base::failure &) { return std::nullopt; }
+#else
       std::ifstream in(path, std::ios::binary);
 
       if (!in)
         return std::nullopt;
-
+      return hash_stream_content(in, maxBytes);
+#endif
+    }
+    static std::optional<std::uint64_t> hash_stream_content(std::istream &in, std::uintmax_t maxBytes)
+    {
       std::uint64_t h = FNV_OFFSET;
       char buffer[64 * 1024];
       std::uintmax_t total = 0;
@@ -532,17 +555,18 @@ namespace vix::engine
     }
 
 #if defined(__linux__) || defined(__APPLE__)
-    struct PosixFileObservation
+    struct NativeFileObservation
     {
       bool present{false};
       struct stat link{};
       struct stat target{};
     };
 
-    static std::optional<PosixFileObservation> observe_input_file(
-        const fs::path &path)
+    static std::optional<NativeFileObservation> observe_input_file(
+        const fs::path &path, bool content = false)
     {
-      PosixFileObservation observation;
+      (void)content;
+      NativeFileObservation observation;
       if (::lstat(path.c_str(), &observation.link) != 0)
       {
         if (errno == ENOENT || errno == ENOTDIR)
@@ -589,12 +613,72 @@ namespace vix::engine
              aChanged.tv_nsec == bChanged.tv_nsec;
     }
 
-    static bool same_input_observation(const PosixFileObservation &a,
-                                       const PosixFileObservation &b)
+    static bool same_input_observation(const NativeFileObservation &a,
+                                       const NativeFileObservation &b)
     {
       return a.present && b.present &&
              same_stat_observation(a.link, b.link) &&
              same_stat_observation(a.target, b.target);
+    }
+#elif defined(_WIN32)
+    using NativeFileObservation = detail::WindowsInputObservation;
+    static std::optional<NativeFileObservation> observe_input_file(const fs::path &path, bool content = false)
+    { return detail::observe_windows_input(path, content); }
+    static bool same_input_observation(const NativeFileObservation &left, const NativeFileObservation &right)
+    { return detail::same_windows_input(left, right); }
+#endif
+
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+    static bool reusable_input_observation(const NativeFileObservation &previous, const NativeFileObservation &current)
+    {
+#ifdef _WIN32
+      // Acquisition of the current read lease refuses an active writer. Only
+      // a journal-backed observation can reuse bytes after the preceding
+      // lease ended; size/time/file-ID alone cannot certify that interval.
+      if (!previous.target.usn || !*previous.target.usn || !current.target.usn || !*current.target.usn) return false;
+#endif
+      return same_input_observation(previous, current);
+    }
+    static NativeFileObservation retain_input_observation(NativeFileObservation observation)
+    {
+#ifdef _WIN32
+      // Keep metadata, not a long-lived write exclusion on the user's files.
+      // Each future lookup must acquire and validate its own read lease.
+      observation.lease.reset();
+#endif
+      return observation;
+    }
+    static std::optional<std::uintmax_t> observed_file_size(const NativeFileObservation &observation)
+    {
+#ifdef _WIN32
+      return observation.target.size;
+#else
+      if (observation.target.st_size < 0) return std::nullopt;
+      return static_cast<std::uintmax_t>(observation.target.st_size);
+#endif
+    }
+    static std::optional<std::uint64_t> hash_observed_file(const fs::path &path, const NativeFileObservation &observation, std::uintmax_t maxBytes)
+    {
+#ifdef _WIN32
+      VIX_INPUT_COUNT(fileHashRequests); VIX_INPUT_FILE(path); VIX_INPUT_TIMER(fileHashNs);
+      (void)path;
+      try { detail::WindowsInputStream input{observation.lease}; return hash_stream_content(input.stream, maxBytes); }
+      catch (const std::ios_base::failure &) { return std::nullopt; }
+#else
+      (void)observation;
+      return hash_file_content(path, maxBytes);
+#endif
+    }
+    static std::optional<std::string> sha256_observed_file(const fs::path &path, const NativeFileObservation &observation, std::uintmax_t maxBytes)
+    {
+#ifdef _WIN32
+      (void)path;
+      try { detail::WindowsInputStream input{observation.lease}; return detail::sha256_stream_bounded(input.stream, maxBytes); }
+      catch (const std::ios_base::failure &) { return std::nullopt; }
+#else
+      (void)observation;
+      return sha256_file_bounded(path, maxBytes);
+#endif
     }
 #endif
   } // namespace
@@ -602,17 +686,17 @@ namespace vix::engine
   struct InputFingerprintSession::Impl
   {
     bool failed{false};
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
     static constexpr std::size_t maxRetainedPaths = 8192;
     struct RetainedFingerprint
     {
-      PosixFileObservation observation;
+      NativeFileObservation observation;
       InputFileFingerprint fingerprint;
     };
     std::map<std::string, RetainedFingerprint> retained;
     struct RetainedSha256
     {
-      PosixFileObservation observation;
+      NativeFileObservation observation;
       std::string digest;
     };
     std::map<std::string, RetainedSha256> retainedSha256;
@@ -622,25 +706,26 @@ namespace vix::engine
         std::uintmax_t maxBytes = std::numeric_limits<std::uintmax_t>::max())
     {
       if (failed) return std::nullopt;
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
       std::error_code error;
       const auto absolute = fs::absolute(path, error);
       if (error) { failed = true; return std::nullopt; }
-      const auto key = absolute.generic_string();
-      const auto before = observe_input_file(absolute);
+      const auto rawKey = absolute.generic_u8string(); const std::string key{rawKey.begin(), rawKey.end()};
+      const auto before = observe_input_file(absolute, true);
       if (!before) { failed = true; return std::nullopt; }
       if (!before->present) { retainedSha256.erase(key); return std::nullopt; }
-      if (before->target.st_size < 0 || static_cast<std::uintmax_t>(before->target.st_size) > maxBytes)
+      const auto size = observed_file_size(*before);
+      if (!size || *size > maxBytes)
         return std::nullopt;
       const auto previous = retainedSha256.find(key);
-      if (previous != retainedSha256.end() && same_input_observation(previous->second.observation, *before))
+      if (previous != retainedSha256.end() && reusable_input_observation(previous->second.observation, *before))
         return previous->second.digest;
-      const auto digest = sha256_file_bounded(absolute, maxBytes);
-      const auto after = observe_input_file(absolute);
+      const auto digest = sha256_observed_file(absolute, *before, maxBytes);
+      const auto after = observe_input_file(absolute, true);
       if (!digest || !after || !same_input_observation(*before, *after))
       { failed = true; return std::nullopt; }
       if (previous != retainedSha256.end() || retained.size() + retainedSha256.size() < maxRetainedPaths)
-        retainedSha256.insert_or_assign(key, RetainedSha256{*after, *digest});
+        retainedSha256.insert_or_assign(key, RetainedSha256{retain_input_observation(*after), *digest});
       return digest;
 #else
       // A size/time observation cannot authorize reuse. Other platforms read
@@ -664,7 +749,7 @@ namespace vix::engine
     {
       if (failed)
         return std::nullopt;
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
       std::error_code ec;
       const auto absolute = fs::absolute(path, ec);
       if (ec)
@@ -672,8 +757,8 @@ namespace vix::engine
         failed = true;
         return std::nullopt;
       }
-      const auto key = absolute.generic_string();
-      const auto before = observe_input_file(absolute);
+      const auto rawKey = absolute.generic_u8string(); const std::string key{rawKey.begin(), rawKey.end()};
+      const auto before = observe_input_file(absolute, true);
       if (!before)
       {
         failed = true;
@@ -684,17 +769,18 @@ namespace vix::engine
         retained.erase(key);
         return InputFileFingerprint{};
       }
-      if (before->target.st_size < 0 || static_cast<std::uintmax_t>(before->target.st_size) > maxBytes)
+      const auto size = observed_file_size(*before);
+      if (!size || *size > maxBytes)
         return std::nullopt;
       const auto retainedFile = retained.find(key);
       if (retainedFile != retained.end() &&
-          same_input_observation(retainedFile->second.observation, *before))
+          reusable_input_observation(retainedFile->second.observation, *before))
       {
         VIX_INPUT_COUNT(fingerprintReuses);
         return retainedFile->second.fingerprint;
       }
-      const auto contentHash = hash_file_content(absolute, maxBytes);
-      const auto after = observe_input_file(absolute);
+      const auto contentHash = hash_observed_file(absolute, *before, maxBytes);
+      const auto after = observe_input_file(absolute, true);
       if (!contentHash || !after ||
           !same_input_observation(*before, *after))
       {
@@ -703,9 +789,9 @@ namespace vix::engine
       }
       const InputFileFingerprint fingerprint{
           true, *contentHash,
-          static_cast<std::uint64_t>(after->target.st_size)};
+          static_cast<std::uint64_t>(*size)};
       if (retainedFile != retained.end() || retained.size() + retainedSha256.size() < maxRetainedPaths)
-        retained.insert_or_assign(key, RetainedFingerprint{*after, fingerprint});
+        retained.insert_or_assign(key, RetainedFingerprint{retain_input_observation(*after), fingerprint});
       return fingerprint;
 #else
       if (!file_exists(path))
@@ -784,6 +870,12 @@ namespace vix::engine
              << ':' << modified.tv_sec << ':' << modified.tv_nsec << ':' << changed.tv_sec << ':' << changed.tv_nsec;
     }
     return record.str();
+#elif defined(_WIN32)
+    const auto observed = observe_input_file(path);
+    if (!observed) return std::nullopt;
+    return std::string{followTarget ? "native-file-observation-v1:windows:" : "native-file-binding-v1:windows:"} +
+        detail::windows_input_facts_identity(observed->link) + ':' +
+        (followTarget ? detail::windows_input_facts_identity(observed->target) : std::string{});
 #else
     (void)path; (void)followTarget;
     return std::nullopt;
@@ -898,15 +990,17 @@ namespace vix::engine
       const fs::path &source,
       const std::vector<fs::path> &dependencies)
   {
-    return *compute_input_hash_with(source, dependencies,
+    return compute_input_hash_with(source, dependencies,
         [](const fs::path &path) -> std::optional<InputFileFingerprint>
         {
           if (!file_exists(path))
             return InputFileFingerprint{};
+          const auto hash = hash_file_content(path);
+          if (!hash) return std::nullopt;
           return InputFileFingerprint{
-              true, hash_file_content(path).value_or(0),
+              true, *hash,
               file_size_or_zero(path)};
-        });
+        }).value_or("");
   }
 
   std::string ObjectCache::compute_object_key(
@@ -915,6 +1009,7 @@ namespace vix::engine
       const std::string &commandHash,
       const std::string &buildFingerprint)
   {
+    if (inputHash.empty()) return {};
     std::uint64_t h = FNV_OFFSET;
 
     h = fnv_mix_string(h, normalize_path_string(source));
@@ -927,8 +1022,8 @@ namespace vix::engine
 
   std::optional<std::string> ObjectCache::file_content_identity(const fs::path &path)
   {
-#if defined(__linux__) || defined(__APPLE__)
-    const auto before = observe_input_file(path);
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+    const auto before = observe_input_file(path, true);
     if (!before || !before->present)
       return std::nullopt;
 #else
@@ -942,11 +1037,16 @@ namespace vix::engine
     if (ec)
       return std::nullopt;
 #endif
-    const auto hash = hash_file_content(path);
+    const auto hash =
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+        hash_observed_file(path, *before, std::numeric_limits<std::uintmax_t>::max());
+#else
+        hash_file_content(path);
+#endif
     if (!hash)
       return std::nullopt;
-#if defined(__linux__) || defined(__APPLE__)
-    const auto after = observe_input_file(path);
+#if defined(__linux__) || defined(__APPLE__) || defined(_WIN32)
+    const auto after = observe_input_file(path, true);
     if (!after || !same_input_observation(*before, *after))
       return std::nullopt;
 #else
@@ -991,9 +1091,17 @@ namespace vix::engine
 
     ObjectCacheEntry entry;
     entry.key = extract_json_string(content, "key");
-    entry.source = extract_json_string(content, "source");
-    entry.object = extract_json_string(content, "object");
-    entry.dependencyFile = extract_json_string(content, "dependency_file");
+    const auto sourceText = extract_json_string(content, "source"), objectText = extract_json_string(content, "object"),
+        dependencyText = extract_json_string(content, "dependency_file");
+    if (sourceText.find('\0') != sourceText.npos || objectText.find('\0') != objectText.npos || dependencyText.find('\0') != dependencyText.npos)
+      return std::nullopt;
+    try
+    {
+      entry.source = fs::path{std::u8string{sourceText.begin(), sourceText.end()}};
+      entry.object = fs::path{std::u8string{objectText.begin(), objectText.end()}};
+      entry.dependencyFile = fs::path{std::u8string{dependencyText.begin(), dependencyText.end()}};
+    }
+    catch (const fs::filesystem_error &) { return std::nullopt; }
     entry.commandHash = extract_json_string(content, "command_hash");
     entry.inputHash = extract_json_string(content, "input_hash");
     entry.finalHash = extract_json_string(content, "final_hash");
@@ -1079,9 +1187,9 @@ namespace vix::engine
     std::ostringstream manifest;
     manifest << "{\n";
     manifest << "  \"key\": \"" << json_escape(entry.key) << "\",\n";
-    manifest << "  \"source\": \"" << json_escape(entry.source.string()) << "\",\n";
-    manifest << "  \"object\": \"" << json_escape(entry.object.string()) << "\",\n";
-    manifest << "  \"dependency_file\": \"" << json_escape(entry.dependencyFile.string()) << "\",\n";
+    manifest << "  \"source\": \"" << json_escape(cache_path_text(entry.source)) << "\",\n";
+    manifest << "  \"object\": \"" << json_escape(cache_path_text(entry.object)) << "\",\n";
+    manifest << "  \"dependency_file\": \"" << json_escape(cache_path_text(entry.dependencyFile)) << "\",\n";
     manifest << "  \"command_hash\": \"" << json_escape(entry.commandHash) << "\",\n";
     manifest << "  \"input_hash\": \"" << json_escape(entry.inputHash) << "\",\n";
     manifest << "  \"final_hash\": \"" << json_escape(entry.finalHash) << "\",\n";
@@ -1098,9 +1206,9 @@ namespace vix::engine
     if (index)
     {
       index << key << "\t"
-            << entry.source.generic_string() << "\t"
-            << entry.object.generic_string() << "\t"
-            << entry.dependencyFile.generic_string() << "\t"
+            << normalize_path_string(entry.source) << "\t"
+            << normalize_path_string(entry.object) << "\t"
+            << normalize_path_string(entry.dependencyFile) << "\t"
             << entry.inputHash << "\t"
             << entry.commandHash << "\t"
             << entry.updatedUnixMs << "\n";

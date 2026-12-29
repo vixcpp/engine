@@ -498,6 +498,17 @@ Optional `InputFingerprintSession` arguments share tool byte observations within
 one planning phase. Engine starts fresh phases after producer execution and at
 publication; no persistent metadata-only shortcut is introduced.
 
+Windows input observations use full native file IDs and opened read handles
+(Windows 8 or later SDK target). A content read excludes concurrent in-place
+writers while allowing atomic replacement; path and handle observations are
+checked before accepting the bytes. Handles are released at the end of each
+operation, so the session does not keep user sources write-locked. Retained
+content is reused only with matching, available nonzero change-journal evidence
+and a new read lease; filesystems without that evidence are reread. Unknown
+reparse providers and unreliable reads are rejected. These observations do not
+establish an operational MSVC build backend. Cache manifest paths use UTF-8
+without a locale-dependent conversion; failed input hashes cannot form keys.
+
 Native final-artifact planning also fingerprints the actual archive tool and
 compiler-resolved linker. `NativeBuildInputSnapshot` retains the driver's
 ordered linker selection; full validation rechecks it at execution and

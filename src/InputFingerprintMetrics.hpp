@@ -35,7 +35,8 @@ namespace vix::engine::detail
     void observe_file(const std::filesystem::path &path)
     {
       std::lock_guard lock{filesMutex};
-      hashedFiles.insert(path.lexically_normal().generic_string());
+      const auto bytes = path.lexically_normal().generic_u8string();
+      hashedFiles.emplace(bytes.begin(), bytes.end());
     }
 
     ~InputFingerprintMetrics()

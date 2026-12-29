@@ -118,6 +118,8 @@ namespace
 
   static void test_hashing_regression_and_determinism()
   {
+    require(ObjectCache::compute_object_key("src/main.cpp", "", "command", "build").empty(),
+            "failed input observation cannot produce a cache key");
     const std::string inputHash =
         ObjectCache::compute_input_hash(
             "src/main.cpp",
@@ -438,6 +440,26 @@ namespace
     require(!fs::exists(cache.dependency_path_for_key("nodep")), "missing dep not materialized in cache");
   }
 
+  static void test_utf8_cache_manifest()
+  {
+    TempDir temp;
+    const ObjectCache cache(temp.path / fs::path{u8"build é 空"},
+                            temp.path / fs::path{u8"cache é 空"});
+    const auto source = temp.path / fs::path{u8"source é 空.cpp"};
+    const auto object = temp.path / fs::path{u8"object é 空.o"};
+    const auto dependency = temp.path / fs::path{u8"dependency é 空.d"};
+    write_file(source, "int value = 41;\n");
+    write_file(object, "object bytes");
+    write_file(dependency, "dependency bytes");
+    require(cache.store("utf8", source, object, dependency, "input", "command"),
+            "store UTF-8 paths without locale conversion");
+    const auto entry = cache.read_entry("utf8");
+    require(entry && entry->source == source.lexically_normal() &&
+                entry->object == cache.object_path_for_key("utf8").lexically_normal() &&
+                entry->dependencyFile == cache.dependency_path_for_key("utf8").lexically_normal(),
+            "UTF-8 manifest paths round trip exactly");
+  }
+
   static void test_legacy_metadata_requires_content_evidence()
   {
     TempDir temp;
@@ -712,6 +734,7 @@ int main()
     test_sha256_observation_session();
     test_store_read_and_manifest();
     test_store_without_dependency_file();
+    test_utf8_cache_manifest();
     test_legacy_metadata_requires_content_evidence();
     test_restore();
     test_restore_without_dependency_file();

@@ -1,4 +1,5 @@
 #include <vix/engine/ContentHash.hpp>
+#include "ContentHashStream.hpp"
 #include <array>
 #include <fstream>
 #include <limits>
@@ -143,6 +144,10 @@ namespace vix::engine
     if (!std::filesystem::is_regular_file(path, error) || error) return std::nullopt;
     std::ifstream input(path, std::ios::binary);
     if (!input) return std::nullopt;
+    return detail::sha256_stream_bounded(input, maxBytes);
+  }
+  std::optional<std::string> detail::sha256_stream_bounded(std::istream &input, std::uintmax_t maxBytes)
+  {
     Sha256State state;
     std::array<char, 65536> buffer{};
     std::uintmax_t readBytes = 0;

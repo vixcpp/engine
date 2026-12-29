@@ -202,7 +202,8 @@ namespace vix::engine
      *
      * @param source Source file path
      * @param dependencies Header/dependency file paths
-     * @return Stable hexadecimal hash
+     * @return Stable hexadecimal hash, or an empty string when an existing
+     * input cannot be read reliably. An empty result cannot form a cache key.
      */
     static std::string compute_input_hash(
         const fs::path &source,
@@ -215,7 +216,7 @@ namespace vix::engine
      * @param inputHash Hash of source and dependency contents
      * @param commandHash Hash of the compile command
      * @param buildFingerprint Global build/config fingerprint
-     * @return Stable object cache key
+     * @return Stable object cache key, or an empty string for an empty inputHash
      */
     static std::string compute_object_key(
         const fs::path &source,
