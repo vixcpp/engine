@@ -178,7 +178,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
   set_tests_properties(vix_engine_native_compiler_content_tests PROPERTIES TIMEOUT 60)
   add_executable(vix_engine_native_toolchain_probe_tests NativeToolchainProbeTests.cpp)
   target_compile_definitions(vix_engine_native_toolchain_probe_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
-  target_link_libraries(vix_engine_native_toolchain_probe_tests PRIVATE vix::engine)
+  target_link_libraries(vix_engine_native_toolchain_probe_tests PRIVATE vix::engine vix::env)
   add_test(NAME vix_engine_native_toolchain_probe_tests COMMAND vix_engine_native_toolchain_probe_tests)
   set_tests_properties(vix_engine_native_toolchain_probe_tests PROPERTIES TIMEOUT 30)
   add_executable(vix_engine_tool_identity_tests ToolIdentityTests.cpp)

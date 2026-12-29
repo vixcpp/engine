@@ -1,12 +1,17 @@
+#include "EnvGuard.hpp"
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/Engine.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
 #include <chrono>
+#include <bit>
+#include <climits>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -60,9 +65,21 @@ int main(int argc, char **argv)
     record.close();
     std::cout << "clang version 17.0.0\nTarget: x86_64-unknown-linux-gnu\n"
                  "#define __GLIBCXX__ 20260101\n#define _GLIBCXX_USE_CXX11_ABI 1\n";
+    std::cout << "#define __SIZEOF_POINTER__ " << (mode == "layout-mismatch" ? (sizeof(void *) == 8 ? 4 : 8) : sizeof(void *))
+              << "\n#define __SIZEOF_LONG__ " << sizeof(long) << "\n#define __CHAR_BIT__ " << CHAR_BIT
+              << "\n#define __BYTE_ORDER__ " << (std::endian::native == std::endian::little ? "__ORDER_LITTLE_ENDIAN__" : "__ORDER_BIG_ENDIAN__") << '\n';
+    if (mode == "layout-malformed") std::cout << "#define __SIZEOF_POINTER__ 9999999999999999999999999999\n";
+
     return 0;
   }
   Root tools, project, state;
+  std::vector<std::unique_ptr<vix::engine::tests::EnvGuard>> environment;
+  for (const auto *name : {"CXXFLAGS", "CFLAGS", "CPPFLAGS", "LDFLAGS", "CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH",
+      "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "AR"})
+  {
+    auto guard = std::make_unique<vix::engine::tests::EnvGuard>(name); guard->unset(); environment.push_back(std::move(guard));
+  }
+  vix::engine::tests::EnvGuard home("HOME"); home.set((project.path / "owned home").string());
   const auto compiler = tools.path / "compiler with spaces";
   fs::copy_file(fs::absolute(argv[0]), compiler);
   vix::engine::process::ObservationOptions observation;
@@ -73,6 +90,9 @@ int main(int argc, char **argv)
   require(identity.compilerFamily == "clang" && identity.compilerVersion == "17.0.0" &&
       identity.compilerTarget == "x86_64-unknown-linux-gnu" && identity.libstdcxxAbi == "1",
       "complete compiler evidence was not recognized");
+  require(identity.dataLayout.valid() && identity.dataLayout.pointerBytes == sizeof(void *) &&
+      identity.dataLayout.longBytes == sizeof(long) && identity.dataLayout.charBits == CHAR_BIT,
+      "compiler data layout was not established from the complete macro evidence");
   const auto evidence = read(tools.path / "probe-record");
   require(evidence.starts_with(project.path.generic_string() + "\n0\n"),
       "compiler probe inherited caller stdin or the wrong working directory");
@@ -82,6 +102,65 @@ int main(int argc, char **argv)
       n::NativeLanguage::cxx, nullptr, state.path);
   require(cached.compilerFamily == identity.compilerFamily && read(tools.path / "probe-record") == evidence,
       "compatible compiler identity cache changed its probe contract");
+  if (n::native_host_source_platform().architecture == n::NativeArchitecture::x86_64)
+  {
+    Root actualState;
+    const auto wrapper = actualState.path / "32 bit compiler";
+    std::string quoted{"'"};
+    for (const char byte : std::string{VIX_ENGINE_TEST_COMPILER}) quoted += byte == '\'' ? "'\"'\"'" : std::string{byte};
+    quoted += '\'';
+    { std::ofstream script(wrapper); script << "#!/bin/sh\nexec " << quoted << " -m32 \"$@\"\n"; }
+    fs::permissions(wrapper, fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
+    const auto actual = n::native_toolchain_identity(project.path, wrapper.string(), &observation,
+        n::NativeLanguage::c, nullptr, actualState.path, nullptr, n::NativeToolchainProbeMode::compiler_only);
+    require(actual.dataLayout.valid() && actual.dataLayout.pointerBytes == 4 && actual.dataLayout.longBytes == 4 &&
+        !n::native_linux_host_toolchain_compatible(actual),
+        "real 32-bit compiler evidence was replaced by host-width assumptions");
+  }
+  const auto layoutCache = n::native_toolchain_identity_cache_path(state.path);
+  auto corrupted = read(layoutCache);
+  const auto widthKey = corrupted.find("\"pointer_bytes\": ");
+  require(widthKey != std::string::npos, "cached compiler identity omitted the layout record");
+  const auto widthBegin = widthKey + std::string{"\"pointer_bytes\": "}.size();
+  corrupted.replace(widthBegin, corrupted.find_first_of(",}\r\n", widthBegin) - widthBegin, "-4294967288");
+  { std::ofstream output(layoutCache, std::ios::binary); output << corrupted; }
+  const auto repaired = n::native_toolchain_identity(project.path, compiler.string(), &observation,
+      n::NativeLanguage::cxx, nullptr, state.path);
+  require(repaired.dataLayout == identity.dataLayout && read(tools.path / "probe-record").size() > evidence.size(),
+      "invalid cached layout widths were trusted instead of establishing fresh compiler facts");
+  for (const auto *modeName : {"layout-mismatch", "layout-malformed"})
+  {
+    { std::ofstream mode(tools.path / "mode"); mode << modeName; }
+    Root layoutState;
+    const auto different = n::native_toolchain_identity(project.path, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, layoutState.path);
+    require(different.compilerTarget == identity.compilerTarget && !n::native_linux_host_toolchain_compatible(different),
+        "an unchanged target triple hid an incompatible or malformed compiler data layout");
+    require(n::native_toolchain_identity_material(different) != n::native_toolchain_identity_material(identity),
+        "distinct compiler data layouts shared the native toolchain identity");
+    fs::remove(tools.path / "mode");
+  }
+  if (n::native_host_source_platform().architecture == n::NativeArchitecture::x86_64)
+  {
+    Root mixed;
+    { std::ofstream manifest(mixed.path / "vix.toml");
+      manifest << "format=2\n[project]\nname='incompatible-layout'\n[[targets]]\nname='core'\nkind='static'\nsources=['unit.c','unit.cpp']\n"; }
+    { std::ofstream source(mixed.path / "unit.c"); source << "int c_value(void){return 41;}\n"; }
+    { std::ofstream source(mixed.path / "unit.cpp"); source << "int cpp_value(){return 42;}\n"; }
+    { std::ofstream mode(tools.path / "mode"); mode << "layout-mismatch"; }
+    vix::engine::NativeBuildRequest request;
+    request.projectRoot = mixed.path; request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = compiler.string();
+    request.controls.emit = n::parse_native_artifact_selection("object").kinds;
+    const auto rejected = vix::engine::Engine{}.build(request);
+    require(!rejected.success() && rejected.execution.tasksRun == 0 && rejected.emittedArtifacts.empty() &&
+        rejected.diagnostic.find("data layouts") != std::string::npos,
+        "the independent build API executed tasks with incompatible C/C++ data layouts");
+    fs::remove(tools.path / "mode");
+  }
+  const auto compilerOnly = n::native_toolchain_identity(project.path, compiler.string(), &observation,
+      n::NativeLanguage::cxx, nullptr, state.path, nullptr, n::NativeToolchainProbeMode::compiler_only);
+  require(compilerOnly.dataLayout == identity.dataLayout && compilerOnly.cxxStandardLibrary == "unknown" &&
+      compilerOnly.libstdcxxAbi == "unknown", "compiler-only probing confused data-layout facts with standard-library ABI");
   Root cState;
   const auto c = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
       n::NativeLanguage::c, nullptr, cState.path);

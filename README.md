@@ -132,6 +132,14 @@ source groups, language discovery, platform requirements and generator
 conditions use target facts. Host tools keep their own host compiler, profile
 and context; target artifacts are never run by `build`. An explicit assertion
 matching an already selected host compiler retains the compatible host context.
+Compiler observations also retain pointer/`long` widths, character bit width,
+byte order and the reported ARM calling convention. These data-layout facts
+participate in toolchain and build-context identities. Host-tool admission
+requires them to match the running Engine; an unchanged triple alone is
+insufficient. Mixed C/C++ drivers must agree. Old identity records are reprobed
+once; malformed or incomplete layout evidence cannot authorize host execution.
+These checks describe data layout, not a complete system-runtime or C++ ABI.
+
 The existing `AR` selection controls target archives; `HOST_AR` independently
 controls host archives. Cross SDK requirements, imported shared-library runtime
 metadata, explicit sysroot overrides and cross disassembly are not implemented

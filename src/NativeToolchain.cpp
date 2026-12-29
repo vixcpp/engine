@@ -10,6 +10,9 @@
 #include <fstream>
 #include <algorithm>
 #include <chrono>
+#include <bit>
+#include <charconv>
+#include <climits>
 #include <iterator>
 #if defined(__linux__)
 #include <features.h>
@@ -167,16 +170,93 @@ namespace vix::engine::native
     bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
     { return platform.operatingSystem == NativeOperatingSystem::linux_ && native_gnu_toolchain_matches(identity, platform); }
 
+    bool NativeDataLayout::valid() const noexcept
+    {
+      const auto width = [](std::uint32_t value) { return value != 0 && value <= 32 && (value & (value - 1)) == 0; };
+      return width(pointerBytes) && width(longBytes) && width(charBits) &&
+          (byteOrder == "little" || byteOrder == "big") &&
+          (armCallingConvention == "unknown" || armCallingConvention == "aapcs" || armCallingConvention == "aapcs-vfp");
+    }
+
+    std::string NativeDataLayout::identity() const
+    {
+      return "native-data-layout-v1:" + std::to_string(pointerBytes) + ":" + std::to_string(longBytes) +
+          ":" + std::to_string(charBits) + ":" + byteOrder + ":" + armCallingConvention;
+    }
+
     bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity)
     {
-      return native_linux_toolchain_matches(identity, native_source_platform_from_identity(native_platform_identity())) &&
-          identity.compilerTarget.find("gnux32") == std::string::npos;
+      const auto &layout = identity.dataLayout;
+      const auto hostOrder = std::endian::native == std::endian::little ? "little" :
+          std::endian::native == std::endian::big ? "big" : "unknown";
+      if (!native_linux_toolchain_matches(identity, native_source_platform_from_identity(native_platform_identity())) ||
+          identity.compilerTarget.find("gnux32") != std::string::npos || !layout.valid() ||
+          layout.pointerBytes != sizeof(void *) || layout.longBytes != sizeof(long) || layout.charBits != CHAR_BIT || layout.byteOrder != hostOrder)
+        return false;
+#if defined(__arm__) || defined(_M_ARM)
+#if defined(__ARM_PCS_VFP)
+      return layout.armCallingConvention == "aapcs-vfp";
+#elif defined(__ARM_PCS)
+      return layout.armCallingConvention == "aapcs";
+#else
+      return false;
+#endif
+#else
+      return true;
+#endif
     }
 
     NativeSourcePlatform native_host_source_platform()
     { return native_source_platform_from_identity(native_platform_identity()); }
 
 #ifndef _WIN32
+    static std::optional<std::string_view> macro_value(std::string_view text, std::string_view name)
+    {
+      const std::string prefix = "#define " + std::string{name} + " ";
+      std::optional<std::string_view> found;
+      for (std::size_t offset = 0; offset < text.size();)
+      {
+        const auto end = text.find('\n', offset);
+        auto line = text.substr(offset, end == std::string_view::npos ? text.size() - offset : end - offset);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.starts_with(prefix))
+        {
+          const auto value = line.substr(prefix.size());
+          if (found && *found != value) return std::nullopt;
+          found = value;
+        }
+        if (end == std::string_view::npos) break;
+        offset = end + 1;
+      }
+      return found;
+    }
+
+    static NativeDataLayout compiler_data_layout(std::string_view text)
+    {
+      NativeDataLayout layout;
+      const auto number = [&](std::string_view name) -> std::uint32_t {
+        const auto value = macro_value(text, name);
+        if (!value) return 0;
+        std::uint32_t parsed = 0;
+        const auto result = std::from_chars(value->data(), value->data() + value->size(), parsed);
+        return result.ec == std::errc{} && result.ptr == value->data() + value->size() ? parsed : 0;
+      };
+      layout.pointerBytes = number("__SIZEOF_POINTER__");
+      layout.longBytes = number("__SIZEOF_LONG__");
+      layout.charBits = number("__CHAR_BIT__");
+      const auto order = macro_value(text, "__BYTE_ORDER__");
+      if (order)
+      {
+        if (*order == "__ORDER_LITTLE_ENDIAN__" || (macro_value(text, "__ORDER_LITTLE_ENDIAN__") &&
+            order == macro_value(text, "__ORDER_LITTLE_ENDIAN__"))) layout.byteOrder = "little";
+        else if (*order == "__ORDER_BIG_ENDIAN__" || (macro_value(text, "__ORDER_BIG_ENDIAN__") &&
+            order == macro_value(text, "__ORDER_BIG_ENDIAN__"))) layout.byteOrder = "big";
+      }
+      if (number("__ARM_PCS_VFP") == 1) layout.armCallingConvention = "aapcs-vfp";
+      else if (number("__ARM_PCS") == 1) layout.armCallingConvention = "aapcs";
+      return layout;
+    }
+
     static std::string first_token_after(std::string_view text, std::string_view marker)
     {
       const auto position = text.find(marker);
@@ -269,7 +349,7 @@ namespace vix::engine::native
           {
             const auto cached = input ? nlohmann::json::parse(*input, nullptr, false, true) : nlohmann::json{};
             if (cached.is_object() && !cached.is_discarded() &&
-                cached.value("schema", std::string{}) == "native-toolchain-identity-v3" &&
+                cached.value("schema", std::string{}) == "native-toolchain-identity-v4" &&
                 cached.value("compiler_path", std::string{}) == identity.compilerPath &&
                 cached.value("executable_size", std::uintmax_t{}) == identity.executableSize &&
                 cached.value("executable_mtime_ticks", std::int64_t{}) == identity.executableMtimeTicks &&
@@ -278,13 +358,25 @@ namespace vix::engine::native
                 cached.contains("compiler_version") && cached.at("compiler_version").is_string() &&
                 cached.contains("compiler_target") && cached.at("compiler_target").is_string() &&
                 cached.contains("cxx_standard_library") && cached.at("cxx_standard_library").is_string() &&
-                cached.contains("libstdcxx_abi") && cached.at("libstdcxx_abi").is_string())
+                cached.contains("libstdcxx_abi") && cached.at("libstdcxx_abi").is_string() &&
+                cached.contains("data_layout") && cached.at("data_layout").is_object())
             {
-              identity.compilerFamily = cached.at("compiler_family").get<std::string>();
-              identity.compilerVersion = cached.at("compiler_version").get<std::string>();
-              identity.compilerTarget = cached.at("compiler_target").get<std::string>();
-              identity.cxxStandardLibrary = cached.at("cxx_standard_library").get<std::string>();
-              identity.libstdcxxAbi = cached.at("libstdcxx_abi").get<std::string>();
+              const auto &layout = cached.at("data_layout");
+              const auto width = [&](const char *name) -> std::uint32_t {
+                const auto &value = layout.at(name);
+                return value.is_number_unsigned() && value.get<std::uint64_t>() <= 32 ? value.get<std::uint32_t>() : 0;
+              };
+              NativeDataLayout facts{width("pointer_bytes"), width("long_bytes"), width("char_bits"),
+                  layout.at("byte_order").get<std::string>(), layout.at("arm_calling_convention").get<std::string>()};
+              if (facts.valid())
+              {
+                identity.dataLayout = std::move(facts);
+                identity.compilerFamily = cached.at("compiler_family").get<std::string>();
+                identity.compilerVersion = cached.at("compiler_version").get<std::string>();
+                identity.compilerTarget = cached.at("compiler_target").get<std::string>();
+                identity.cxxStandardLibrary = cached.at("cxx_standard_library").get<std::string>();
+                identity.libstdcxxAbi = cached.at("libstdcxx_abi").get<std::string>();
+              }
             }
           }
           catch (const nlohmann::json::exception &) {}
@@ -323,6 +415,7 @@ namespace vix::engine::native
         if (result.success())
         {
           const std::string_view output{result.output};
+          identity.dataLayout = compiler_data_layout(output);
           if (output.find("clang version ") != std::string_view::npos)
           {
             identity.compilerFamily = "clang";
@@ -361,7 +454,7 @@ namespace vix::engine::native
         {
           identity.compilerFamily = "unknown"; identity.compilerVersion = "unknown";
           identity.compilerTarget = "unknown"; identity.cxxStandardLibrary = "unknown";
-          identity.libstdcxxAbi = "unknown"; identity.executableContentIdentity.clear();
+          identity.libstdcxxAbi = "unknown"; identity.dataLayout = {}; identity.executableContentIdentity.clear();
           return identity;
         }
       }
@@ -374,12 +467,12 @@ namespace vix::engine::native
       if (identity.libstdcxxAbi != "0" && identity.libstdcxxAbi != "1")
         identity.libstdcxxAbi = "unknown";
       if (identity.executableStatAvailable && identity.compilerFamily != "unknown" &&
-          identity.compilerTarget != "unknown")
+          identity.compilerTarget != "unknown" && identity.dataLayout.valid())
       {
         try
         {
           nlohmann::json cached{
-            {"schema", "native-toolchain-identity-v3"},
+            {"schema", "native-toolchain-identity-v4"},
             {"compiler_path", identity.compilerPath},
             {"executable_size", identity.executableSize},
             {"executable_mtime_ticks", identity.executableMtimeTicks},
@@ -388,7 +481,10 @@ namespace vix::engine::native
             {"compiler_version", identity.compilerVersion},
             {"compiler_target", identity.compilerTarget},
             {"cxx_standard_library", identity.cxxStandardLibrary},
-            {"libstdcxx_abi", identity.libstdcxxAbi}};
+            {"libstdcxx_abi", identity.libstdcxxAbi},
+            {"data_layout", {{"pointer_bytes", identity.dataLayout.pointerBytes}, {"long_bytes", identity.dataLayout.longBytes},
+              {"char_bits", identity.dataLayout.charBits}, {"byte_order", identity.dataLayout.byteOrder},
+              {"arm_calling_convention", identity.dataLayout.armCallingConvention}}}};
           bool changed = false;
           (void)write_text_if_changed(
               identityCache, cached.dump(2) + "\n", changed);
@@ -403,6 +499,7 @@ namespace vix::engine::native
     auto result = tool.compilerPath + "\n" + tool.compilerFamily + "\n" + tool.compilerVersion + "\n" + tool.compilerTarget + "\n" +
         tool.cxxStandardLibrary + "\n" + tool.libstdcxxAbi + "\n" + std::to_string(tool.executableSize) + ":" + std::to_string(tool.executableMtimeTicks);
     if (!tool.executableContentIdentity.empty()) result += "\ncompiler-content-v1:" + tool.executableContentIdentity;
+    result += "\n" + tool.dataLayout.identity();
     return result;
   }
 

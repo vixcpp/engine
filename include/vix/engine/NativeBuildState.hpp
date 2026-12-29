@@ -10,6 +10,20 @@
 
 namespace vix::engine::native
 {
+  // Observed compiler data-layout facts, not a complete runtime or C++ ABI.
+  // Zero and "unknown" mean no compatible host-execution claim can be made.
+  struct NativeDataLayout
+  {
+    std::uint32_t pointerBytes{0};
+    std::uint32_t longBytes{0};
+    std::uint32_t charBits{0};
+    std::string byteOrder{"unknown"};
+    std::string armCallingConvention{"unknown"};
+    [[nodiscard]] bool valid() const noexcept;
+    [[nodiscard]] std::string identity() const;
+    bool operator==(const NativeDataLayout &) const = default;
+  };
+
   struct NativeToolchainIdentity
   {
     std::string compilerPath;
@@ -24,6 +38,7 @@ namespace vix::engine::native
     std::string buildEnvironmentIdentity{};
     // Existing local content fingerprint, not an authentication claim.
     std::string executableContentIdentity{};
+    NativeDataLayout dataLayout{};
   };
 
   struct NativeBuildStateContext

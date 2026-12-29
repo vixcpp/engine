@@ -36,6 +36,7 @@ namespace vix::engine::native
       append_field(canonical, toolchain.compilerTarget);
       append_field(canonical, toolchain.cxxStandardLibrary);
       append_field(canonical, toolchain.libstdcxxAbi);
+      append_field(canonical, toolchain.dataLayout.identity());
       append_field(canonical, toolchain.executableStatAvailable ? "stat" : "no-stat");
       if (toolchain.executableStatAvailable)
       {
@@ -210,6 +211,7 @@ namespace vix::engine::native
         << "compiler_target = " << toml_string(context.toolchain.compilerTarget) << "\n"
         << "cxx_standard_library = " << toml_string(context.toolchain.cxxStandardLibrary) << "\n"
         << "libstdcxx_abi = " << toml_string(context.toolchain.libstdcxxAbi) << "\n"
+        << "compiler_data_layout = " << toml_string(context.toolchain.dataLayout.identity()) << "\n"
         << "build_environment_identity = " << toml_string(context.toolchain.buildEnvironmentIdentity) << "\n"
         << "compiler_executable_stat_available = " << (context.toolchain.executableStatAvailable ? "true" : "false") << "\n"
         << "compiler_executable_content_identity = " << toml_string(context.toolchain.executableContentIdentity) << "\n"

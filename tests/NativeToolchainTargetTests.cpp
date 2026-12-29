@@ -1,6 +1,8 @@
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <cstdlib>
+#include <bit>
+#include <climits>
 #include <iostream>
 namespace n = vix::engine::native;
 namespace
@@ -43,6 +45,32 @@ int main()
   require(!n::native_linux_toolchain_matches(compiler, arm), "Android was treated as a Linux runtime");
   compiler.compilerTarget = "aarch64-linux-gnu"; compiler.compilerFamily = "msvc";
   require(!n::native_linux_toolchain_matches(compiler, arm), "unsupported compiler family was accepted by a GNU backend");
+  n::NativeToolchainIdentity host;
+  host.compilerFamily = "clang";
+  const auto hostPlatform = n::native_host_source_platform();
+  if (hostPlatform.operatingSystem == O::linux_ && hostPlatform.architecture == A::x86_64)
+  {
+    host.compilerTarget = "x86_64-unknown-linux-gnu";
+    host.dataLayout = {static_cast<std::uint32_t>(sizeof(void *)), static_cast<std::uint32_t>(sizeof(long)), CHAR_BIT,
+        std::endian::native == std::endian::little ? "little" : "big", "unknown"};
+    require(n::native_linux_host_toolchain_compatible(host), "matching observed host data layout was rejected");
+    const auto material = n::native_toolchain_identity_material(host);
+    const auto context = n::make_native_build_state_context(".", "debug", "host", host, "native-engine", vix::engine::SanitizerMode::None);
+    for (unsigned kind = 0; kind < 4; ++kind)
+    {
+      auto different = host;
+      if (kind == 0) different.dataLayout.pointerBytes = sizeof(void *) == 8 ? 4 : 8;
+      if (kind == 1) different.dataLayout.longBytes = sizeof(long) == 8 ? 4 : 8;
+      if (kind == 2) different.dataLayout.byteOrder = host.dataLayout.byteOrder == "little" ? "big" : "little";
+      if (kind == 3) different.dataLayout = {};
+      require(!n::native_linux_host_toolchain_compatible(different), "incompatible compiler data layout was accepted for host execution");
+      require(n::native_toolchain_identity_material(different) != material, "data layout was omitted from compiler identity");
+      require(n::make_native_build_state_context(".", "debug", "host", different, "native-engine", vix::engine::SanitizerMode::None).id != context.id,
+          "different data layouts reused a native build context");
+    }
+    require(n::native_build_context_metadata(context, "").find(host.dataLayout.identity()) != std::string::npos,
+        "context metadata omitted the observed data layout");
+  }
   n::NativeProject project; project.format = 2; project.name = "target-language";
   n::NativeTarget app; app.name = "app";
   app.sourceGroups = {{{"arm.c"}, {O::linux_}, {A::aarch64}}, {{"host.cpp"}, {O::linux_}, {A::x86_64}}};

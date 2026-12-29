@@ -90,6 +90,10 @@ namespace
       auto result = engine.build(request); check(result);
       require(result.context.toolchain.compilerTarget == triple && result.context.toolchain.cxxStandardLibrary == "unknown",
           "compiler-only probing invented a standard-library or target identity");
+      const auto &layout = result.context.toolchain.dataLayout;
+      require(layout.valid() && layout.pointerBytes == (kind == 3 ? 4u : 8u) &&
+          layout.longBytes == (kind == 0 || kind == 3 ? 4u : 8u) && layout.charBits == 8 && layout.byteOrder == "little",
+          "foreign compiler data-layout facts were replaced by host assumptions");
       require(result.emittedArtifacts.size() == 4 && std::all_of(result.plan.tasks.begin(), result.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }),
           "intermediate emission linked or omitted a requested category");
       for (const auto &artifact : result.emittedArtifacts)
