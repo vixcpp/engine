@@ -161,7 +161,8 @@ namespace vix::engine
 
   bool BuildTask::valid() const
   {
-    return !id.empty();
+    return !id.empty() && (kind != BuildTaskKind::Compile || dependencyFormat == CompilerDependencyFormat::make ||
+        dependencyFormat == CompilerDependencyFormat::msvc_source_dependencies);
   }
 
   bool BuildTask::pending() const
@@ -304,6 +305,23 @@ namespace vix::engine
     }
 
     return hex64(h);
+  }
+
+  std::string build_task_configuration_hash(const BuildTask &task)
+  {
+    if (task.commandHash.empty() || (task.kind == BuildTaskKind::Compile &&
+        task.dependencyFormat != CompilerDependencyFormat::make &&
+        task.dependencyFormat != CompilerDependencyFormat::msvc_source_dependencies)) return {};
+    std::vector<std::string> identity{task.commandHash};
+    if (task.kind == BuildTaskKind::Compile && task.dependencyFormat == CompilerDependencyFormat::msvc_source_dependencies)
+      identity.push_back("msvc-source-dependencies-v1");
+    if (!task.inheritEnvironment || !task.environment.empty())
+    {
+      identity.push_back(task.inheritEnvironment ? "task-environment-inherited-v1" : "task-environment-closed-v1");
+      for (const auto &[name, value] : task.environment)
+      { identity.push_back(name); identity.push_back(value); }
+    }
+    return identity.size() == 1 ? task.commandHash : hash_build_command(identity);
   }
 
   BuildTask make_compile_task(

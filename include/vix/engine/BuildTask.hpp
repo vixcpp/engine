@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <chrono>
 #include <filesystem>
+#include <vix/engine/DependencyFile.hpp>
 #include <string>
 #include <utility>
 #include <vector>
@@ -135,7 +136,7 @@ namespace vix::engine
     fs::path workingDirectory; ///< Directory where the command should run
     std::vector<std::pair<std::string, std::string>> environment;
     bool inheritEnvironment{true};
-    fs::path logFile;          ///< Optional log file for the task output
+    fs::path logFile;          ///< Legacy compile dependency-report path; otherwise an optional task log
 
     std::uint64_t startedUnixMs{0};  ///< Start timestamp in milliseconds
     std::uint64_t finishedUnixMs{0}; ///< Finish timestamp in milliseconds
@@ -149,6 +150,7 @@ namespace vix::engine
     // Built-in generation recipe. Literal argv may reference whole-argument
     // {input:N}, {output:N}, and {output-root} placeholders. No shell expansion.
     std::shared_ptr<const GeneratedFilesTask> generation{};
+    CompilerDependencyFormat dependencyFormat{CompilerDependencyFormat::make};
 
     [[nodiscard]] bool accepts_exit_code(int value) const noexcept
     { return expectNonzeroExit ? value > 0 && value <= 255 : value == expectedExitCode; }
@@ -307,6 +309,11 @@ namespace vix::engine
    * @return Stable hexadecimal hash
    */
   std::string hash_build_command(const std::vector<std::string> &command);
+
+  // Preserve legacy keys for ordinary inherited-environment GNU tasks. Explicit
+  // compiler evidence/environment policies extend the caller's command hash.
+  // An absent command hash remains ineligible for persistent cache reuse.
+  std::string build_task_configuration_hash(const BuildTask &task);
 
   /**
    * @brief Create a compile task.

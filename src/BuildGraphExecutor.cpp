@@ -327,9 +327,10 @@ namespace vix::engine
         const fs::path &dependencyFilePath,
         const fs::path &sourcePath,
         const fs::path &objectPath,
-        const fs::path &workingDirectory)
+        const fs::path &workingDirectory, CompilerDependencyFormat format)
     {
-      const auto file = read_dependency_file(dependencyFilePath);
+      std::string diagnostic;
+      const auto file = read_compiler_dependency_file(dependencyFilePath, format, objectPath, diagnostic);
       if (!file || !file->valid())
         return std::nullopt;
 
@@ -342,9 +343,15 @@ namespace vix::engine
       };
       if (resolved(file->target) != resolved(objectPath))
         return std::nullopt;
+      if (format == CompilerDependencyFormat::msvc_source_dependencies)
+      {
+        std::error_code error;
+        if (file->dependencies.empty() || !fs::equivalent(resolved(file->dependencies.front()), resolved(sourcePath), error) || error)
+          return std::nullopt; // Includes cannot impersonate MSVC Data.Source.
+      }
 
       std::vector<fs::path> dependencies;
-      bool namesSource = false;
+      bool namesSource = format == CompilerDependencyFormat::msvc_source_dependencies;
       for (const auto &path : file->dependencies)
       {
         const fs::path absolute = resolved(path);
@@ -379,6 +386,8 @@ namespace vix::engine
       process::Command command;
       command.argv = task.command;
       command.workingDirectory = task.workingDirectory;
+      command.environment = task.environment;
+      command.inheritEnvironment = task.inheritEnvironment;
       command.mergeStdErr = true;
 
       const process::Result processResult = process::execute(command);
@@ -425,8 +434,9 @@ namespace vix::engine
 
       const fs::path dependencyFilePath = task.logFile.empty()
           ? dependency_file_for_object(objectPath) : task.logFile;
+      const auto configurationHash = build_task_configuration_hash(task);
       const auto previousDependencies = validated_compiler_dependencies(
-          dependencyFilePath, sourcePath, objectPath, task.workingDirectory);
+          dependencyFilePath, sourcePath, objectPath, task.workingDirectory, task.dependencyFormat);
       ObjectCacheResult restored;
       if (previousDependencies)
       {
@@ -496,7 +506,7 @@ namespace vix::engine
       }
 
       const auto compilerDependencies = validated_compiler_dependencies(
-          dependencyFilePath, sourcePath, objectPath, task.workingDirectory);
+          dependencyFilePath, sourcePath, objectPath, task.workingDirectory, task.dependencyFormat);
       if (!compilerDependencies)
         return result; // Compilation succeeded, but its cache evidence is incomplete.
 
@@ -509,7 +519,7 @@ namespace vix::engine
           ObjectCache::compute_object_key(
               sourcePath,
               completeInputHash,
-              task.commandHash,
+              configurationHash,
               graph.config().buildFingerprint);
 
       (void)objectCache.store(
@@ -518,7 +528,7 @@ namespace vix::engine
           objectPath,
           dependencyFilePath,
           completeInputHash,
-          task.commandHash);
+          configurationHash);
 
       return result;
     }

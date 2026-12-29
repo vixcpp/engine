@@ -86,7 +86,8 @@ namespace vix::engine
         if (publication.compileObject)
         {
           std::vector<std::filesystem::path> dependencies;
-          if (!dependency_file_matches(publication.finalDependencyFile, publication.source, publication.finalPath, dependencies))
+          if (!compiler_dependency_file_matches(publication.finalDependencyFile, publication.dependencyFormat,
+              publication.source, publication.finalPath, dependencies, diagnostic))
           { diagnostic = "cannot retain published compiler dependency evidence for inspection"; return false; }
           const auto inputs = observations.compute_input_hash(publication.source, dependencies);
           if (!inputs) { diagnostic = "cannot observe published compilation inputs for inspection"; return false; }

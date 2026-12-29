@@ -195,6 +195,20 @@ Parsing does not open reported files; the separate matching operation checks
 explicitly supplied native file inputs. This API is a backend building block,
 not an operational MSVC native planner or a C++ module resolver.
 
+Compile tasks select `CompilerDependencyFormat` explicitly. The common graph
+executor and native publication pipeline consume the selected report through
+`read_compiler_dependency_file` and `compiler_dependency_file_matches`. MSVC
+`Data.Source` must name the expected file; an include cannot impersonate it.
+The existing object cache retains the report's exact bytes, and MSVC task cache
+keys distinguish this evidence contract. Explicit compiler environments are
+forwarded to the process and participate in the common
+`build_task_configuration_hash`, object cache and graph identities. Restoring a
+graph cannot mark outputs clean when their producer configuration changed.
+Default GNU task identities remain unchanged. The legacy graph
+snapshot format rejects tasks whose evidence or environment it cannot preserve,
+before touching an existing snapshot. Native build-state receipts retain their
+existing publication contract.
+
 The Engine reads the manifest, validates local targets, resolves their closure,
 selects a compatible build context and executes a single shared task engine.
 An unchanged build succeeds with zero tasks. The result owns its project,

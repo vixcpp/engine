@@ -25,6 +25,7 @@
 namespace vix::engine
 {
   namespace fs = std::filesystem;
+  enum class CompilerDependencyFormat { make, msvc_source_dependencies };
 
   /**
    * @brief Parsed content of a compiler dependency file.
@@ -116,6 +117,15 @@ namespace vix::engine
   bool dependency_file_matches(const fs::path &path, const fs::path &source,
                                const fs::path &object,
                                std::vector<fs::path> &dependencies);
+
+  // The backend selects the evidence format explicitly. No content sniffing
+  // can turn unrelated output into compiler dependency evidence. MSVC reports
+  // are bound to the expected object by the successful compilation transaction.
+  std::optional<DependencyFile> read_compiler_dependency_file(const fs::path &path,
+      CompilerDependencyFormat format, const fs::path &object, std::string &diagnostic);
+  bool compiler_dependency_file_matches(const fs::path &path, CompilerDependencyFormat format,
+      const fs::path &source, const fs::path &object,
+      std::vector<fs::path> &dependencies, std::string &diagnostic);
 
   // Explicit MSVC /sourceDependencies Version 1.2 support. Parsing owns its
   // results, performs no I/O and never infers a compiler result from JSON.

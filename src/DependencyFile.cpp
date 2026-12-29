@@ -375,6 +375,31 @@ namespace vix::engine
     return true;
   }
 
+  std::optional<DependencyFile> read_compiler_dependency_file(const fs::path &path,
+      CompilerDependencyFormat format, const fs::path &object, std::string &diagnostic)
+  {
+    diagnostic.clear();
+    if (format == CompilerDependencyFormat::msvc_source_dependencies)
+      return read_msvc_dependency_file(path, object, diagnostic);
+    if (format != CompilerDependencyFormat::make)
+    { diagnostic = "unsupported compiler dependency evidence format"; return std::nullopt; }
+    auto parsed = read_dependency_file(path);
+    if (!parsed) diagnostic = "invalid GNU-compatible compiler dependency evidence";
+    return parsed;
+  }
+
+  bool compiler_dependency_file_matches(const fs::path &path, CompilerDependencyFormat format,
+      const fs::path &source, const fs::path &object, std::vector<fs::path> &dependencies, std::string &diagnostic)
+  {
+    diagnostic.clear();
+    if (format == CompilerDependencyFormat::msvc_source_dependencies)
+      return msvc_dependency_file_matches(path, source, object, dependencies, diagnostic);
+    if (format != CompilerDependencyFormat::make)
+    { diagnostic = "unsupported compiler dependency evidence format"; return false; }
+    if (dependency_file_matches(path, source, object, dependencies)) return true;
+    diagnostic = "invalid GNU-compatible compiler dependency evidence"; return false;
+  }
+
   fs::path dependency_file_for_object(const fs::path &objectPath)
   {
     fs::path out = objectPath;

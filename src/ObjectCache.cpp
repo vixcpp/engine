@@ -1170,7 +1170,8 @@ namespace vix::engine
     if (task.kind != BuildTaskKind::Compile)
       return result;
 
-    if (task.commandHash.empty())
+    const auto configurationHash = build_task_configuration_hash(task);
+    if (configurationHash.empty())
       return result;
 
     const std::string inputHash =
@@ -1180,7 +1181,7 @@ namespace vix::engine
         compute_object_key(
             source,
             inputHash,
-            task.commandHash,
+            configurationHash,
             buildFingerprint);
 
     return restore(key, objectPath, dependencyFilePath);
@@ -1195,13 +1196,14 @@ namespace vix::engine
       const std::string &buildFingerprint,
       InputFingerprintSession &session) const
   {
-    if (task.kind != BuildTaskKind::Compile || task.commandHash.empty())
+    const auto configurationHash = build_task_configuration_hash(task);
+    if (task.kind != BuildTaskKind::Compile || configurationHash.empty())
       return {};
     const auto inputHash = session.compute_input_hash(source, dependencies);
     if (!inputHash)
       return {};
     const std::string key = compute_object_key(
-        source, *inputHash, task.commandHash, buildFingerprint);
+        source, *inputHash, configurationHash, buildFingerprint);
     return restore(key, objectPath, dependencyFilePath);
   }
 

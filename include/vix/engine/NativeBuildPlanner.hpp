@@ -163,6 +163,7 @@ namespace vix::engine::native
       bool machineOutput{false};
       bool archiveOutput{false};
       NativeSourcePlatform machinePlatform{};
+      CompilerDependencyFormat dependencyFormat{CompilerDependencyFormat::make};
     };
     std::filesystem::path projectRoot;
     std::filesystem::path buildRoot;

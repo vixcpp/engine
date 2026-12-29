@@ -291,12 +291,13 @@ namespace vix::engine::native
 
     bool dependency_file_matches(const fs::path &path, const fs::path &source,
                                  const fs::path &object,
-                                 std::vector<fs::path> &dependencies)
+                                 std::vector<fs::path> &dependencies,
+                                 CompilerDependencyFormat format = CompilerDependencyFormat::make)
     {
       VIX_PLAN_COUNT(dependencyMatchRequests);
       VIX_PLAN_TIMER(dependencyMatchNs);
-      return vix::engine::dependency_file_matches(path, source, object,
-                                                   dependencies);
+      std::string diagnostic;
+      return vix::engine::compiler_dependency_file_matches(path, format, source, object, dependencies, diagnostic);
     }
 
     std::optional<fs::path> create_native_temporary_directory(const fs::path &buildRoot,
@@ -929,6 +930,8 @@ namespace vix::engine::native
     if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
     const auto selectedPlatform = targetToolchain ? native_source_platform_from_compiler_target(targetToolchain->compilerTarget) : native_host_source_platform();
+    const auto dependencyFormat = targetToolchain && targetToolchain->compilerFamily == "msvc"
+        ? CompilerDependencyFormat::msvc_source_dependencies : CompilerDependencyFormat::make;
     std::optional<NativeProject> selectedProject;
     if (std::any_of(declaredProject.targets.begin(), declaredProject.targets.end(), [](const auto &target) { return !target.platformRequirements.empty(); }))
     {
@@ -1859,9 +1862,12 @@ namespace vix::engine::native
         cacheTask.inputs = {source.string()};
         cacheTask.outputs = {object.string()};
         cacheTask.commandHash = cmdHash;
+        cacheTask.dependencyFormat = dependencyFormat;
+        if (environment) environment->apply(cacheTask);
+        const auto cacheCommandHash = build_task_configuration_hash(cacheTask);
         std::vector<fs::path> dependencies;
         const bool haveDepfile =
-            dependency_file_matches(depfile, source, object, dependencies);
+            dependency_file_matches(depfile, source, object, dependencies, dependencyFormat);
         const auto cached = haveDepfile && !compileProbe ? objectCache.resolve_compile_task(
                                               cacheTask, source, dependencies,
                                               object, depfile, buildFingerprint,
@@ -1978,6 +1984,7 @@ namespace vix::engine::native
         task.kind = vix::engine::BuildTaskKind::Compile;
         task.command = std::move(argv);
         task.commandHash = cmdHash;
+        task.dependencyFormat = dependencyFormat;
         task.workingDirectory = plan.projectRoot;
         task.inputs = {source.string()};
         task.outputs = {temporaryObject.string()};
@@ -2003,9 +2010,10 @@ namespace vix::engine::native
         publication.includeSearchRootsAtPlan = includeDirectories;
         publication.includeDirectoriesAtPlan = includeDirectories;
         publication.includeDirectoryIdentityAtPlan = includeIdentity;
-        publication.commandHash = cmdHash;
+        publication.commandHash = cacheCommandHash;
         publication.buildFingerprint = buildFingerprint;
         publication.compileObject = true;
+        publication.dependencyFormat = dependencyFormat;
         publication.machineOutput = machineObject;
         publication.machinePlatform = selectedPlatform;
         plan.publications.push_back(std::move(publication));
@@ -2808,7 +2816,7 @@ namespace vix::engine::native
             ec ||
             !dependency_file_matches(publication.temporaryDependencyFile,
                                      publication.source, publication.finalPath,
-                                     dependencies))
+                                     dependencies, publication.dependencyFormat))
         {
           diagnostic = "compiler dependency evidence is invalid for " +
                        publication.taskId;
@@ -2998,7 +3006,7 @@ namespace vix::engine::native
         std::vector<fs::path> dependencies;
         if (!dependency_file_matches(publication.finalDependencyFile,
                                      publication.source, publication.finalPath,
-                                     dependencies))
+                                     dependencies, publication.dependencyFormat))
         {
           diagnostic = "compiler dependency evidence is invalid for " +
                        publication.taskId;

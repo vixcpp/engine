@@ -1025,11 +1025,24 @@ namespace vix::engine
       if (!objectNode)
         continue;
 
-      const fs::path depPath = dependency_file_for_object(objectNode->path);
-      const auto depFile = read_dependency_file(depPath);
+      const fs::path depPath = task.logFile.empty() ? dependency_file_for_object(objectNode->path) : task.logFile;
+      std::string diagnostic;
+      const auto depFile = read_compiler_dependency_file(depPath, task.dependencyFormat, objectNode->path, diagnostic);
 
       if (!depFile)
         continue;
+      if (task.dependencyFormat == CompilerDependencyFormat::msvc_source_dependencies)
+      {
+        bool sourceMatches = false;
+        for (const auto &input : task.inputs)
+          if (const auto *source = find_node(input); source && source->kind == BuildNodeKind::Source && !depFile->dependencies.empty())
+          {
+            std::error_code error;
+            sourceMatches = sourceMatches || source->path == depFile->dependencies.front() ||
+                (fs::equivalent(source->path, depFile->dependencies.front(), error) && !error);
+          }
+        if (!sourceMatches) continue;
+      }
 
       for (const auto &dep : depFile->dependencies)
       {
@@ -1091,6 +1104,17 @@ namespace vix::engine
         continue;
 
       node.mark_clean();
+    }
+    for (const auto &[id, task] : tasks_)
+    {
+      const auto *old = previous.find_task(id);
+      const auto identity = build_task_configuration_hash(task);
+      if (config_.buildFingerprint == previous.config_.buildFingerprint && old && !identity.empty() &&
+          old->kind == task.kind && build_task_configuration_hash(*old) == identity &&
+          old->inputs == task.inputs && old->outputs == task.outputs && old->deps == task.deps &&
+          old->workingDirectory == task.workingDirectory && old->logFile == task.logFile) continue;
+      for (const auto &output : task.outputs)
+        if (auto *node = find_node(output)) node->mark_dirty();
     }
   }
 
@@ -1438,7 +1462,7 @@ namespace vix::engine
 
       h = fnv_mix_string(h, task->id);
       h = fnv_mix_string(h, to_string(task->kind));
-      h = fnv_mix_string(h, task->commandHash);
+      h = fnv_mix_string(h, build_task_configuration_hash(*task));
 
       for (const auto &input : task->inputs)
         h = fnv_mix_string(h, input);
@@ -1455,10 +1479,14 @@ namespace vix::engine
 
   bool BuildGraph::save(const fs::path &path) const
   {
-    // The legacy graph format has no generation recipe/provenance fields.
+    // The legacy graph format lacks generation, environment and evidence fields.
     // Refuse a lossy export before touching an existing graph file.
     for (const auto &[id, task] : tasks_)
-    { (void)id; if (task.generation) return false; }
+    {
+      (void)id;
+      if (task.generation || task.dependencyFormat != CompilerDependencyFormat::make ||
+          !task.inheritEnvironment || !task.environment.empty()) return false;
+    }
     std::ostringstream out;
     out << BUILD_GRAPH_MAGIC << "\n";
     out << "project=" << escape_field(config_.projectDir.string()) << "\n";

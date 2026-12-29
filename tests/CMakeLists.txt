@@ -280,7 +280,7 @@ add_test(NAME vix_engine_compilation_policy_tests
   COMMAND vix_engine_compilation_policy_tests)
 
 add_executable(vix_engine_msvc_dependency_file_tests MsvcDependencyFileTests.cpp)
-target_link_libraries(vix_engine_msvc_dependency_file_tests PRIVATE vix::engine)
+target_link_libraries(vix_engine_msvc_dependency_file_tests PRIVATE vix::engine vix::env)
 add_test(NAME vix_engine_msvc_dependency_file_tests COMMAND vix_engine_msvc_dependency_file_tests)
 set_tests_properties(vix_engine_msvc_dependency_file_tests PROPERTIES TIMEOUT 30)
 
