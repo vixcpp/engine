@@ -117,6 +117,35 @@ namespace vix::engine
       policy.compileOptions.push_back("-fno-sanitize-recover=all");
     return policy;
   }
+
+  // This is argument policy, not proof that a selected compiler/SDK provides
+  // the requested runtime. Backend admission must establish those facts too.
+  inline std::optional<CompilationPolicy> resolve_msvc_compilation_policy(
+      std::string_view profile, SanitizerMode sanitizer,
+      DefaultWarningMode warnings = DefaultWarningMode::Enabled,
+      CompilationLanguage language = CompilationLanguage::Cxx, bool staticRuntime = false)
+  {
+    if ((profile != "debug" && profile != "development" && profile != "release") ||
+        (sanitizer != SanitizerMode::None && sanitizer != SanitizerMode::Address) ||
+        (warnings != DefaultWarningMode::Enabled && warnings != DefaultWarningMode::Omitted) ||
+        (language != CompilationLanguage::C && language != CompilationLanguage::Cxx)) return std::nullopt;
+    CompilationPolicy policy;
+    const bool release = profile == "release";
+    policy.compileOptions = release ? std::vector<std::string>{"/O2", "/DNDEBUG"} : std::vector<std::string>{"/Od", "/Z7"};
+    policy.compileOptions.push_back(staticRuntime ? release ? "/MT" : "/MTd" : release ? "/MD" : "/MDd");
+    if (warnings == DefaultWarningMode::Enabled)
+      for (const auto option : msvc_default_warning_options) policy.compileOptions.emplace_back(option);
+    if (language == CompilationLanguage::Cxx)
+      policy.compileOptions.insert(policy.compileOptions.end(), {"/EHsc", "/GR"});
+    if (!release) policy.linkOptions.insert(policy.linkOptions.end(), {"/DEBUG:FULL", "/INCREMENTAL:NO"});
+    if (sanitizer == SanitizerMode::Address)
+    {
+      policy.compileOptions.push_back("/fsanitize=address");
+      if (release) policy.compileOptions.push_back("/Z7");
+      policy.linkOptions.insert(policy.linkOptions.end(), {"/INFERASANLIBS", "/INCREMENTAL:NO"});
+    }
+    return policy;
+  }
 }
 
 #endif

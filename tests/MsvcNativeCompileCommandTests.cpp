@@ -1,0 +1,111 @@
+#include "../src/NativeCompileCommand.hpp"
+#include "../src/MsvcNativeArguments.hpp"
+#include <algorithm>
+#include <cstdlib>
+#include <future>
+#include <iostream>
+
+namespace n = vix::engine::native;
+namespace d = n::detail;
+namespace fs = std::filesystem;
+using namespace vix::engine;
+namespace
+{
+  unsigned checks = 0;
+  void require(bool value, const char *message)
+  { ++checks; if (!value) { std::cerr << message << '\n'; std::exit(1); } }
+  bool contains(const std::vector<std::string> &arguments, std::string_view value)
+  { return std::find(arguments.begin(), arguments.end(), value) != arguments.end(); }
+}
+int main()
+{
+  const fs::path root{u8"virtual project é"}; const auto source = root / "source file.cpp";
+  const auto object = root / "build output.obj"; const auto depfile = root / "dependency evidence.json";
+  std::vector<std::string> includes{"include", "include"}, definitions{"VALUE=41", "TEXT=\"literal;$<CONFIG>\""}, sdkOptions;
+  n::NativeCompileOptions options;
+  const auto release = resolve_msvc_compilation_policy("release", SanitizerMode::None);
+  require(release && contains(release->compileOptions, "/O2") && contains(release->compileOptions, "/MD") &&
+      contains(release->compileOptions, "/W4") && !contains(release->compileOptions, "/WX"), "MSVC release policy lost optimization, runtime or nonfatal warnings");
+  const auto debug = resolve_msvc_compilation_policy("debug", SanitizerMode::None);
+  require(debug && contains(debug->compileOptions, "/Od") && contains(debug->compileOptions, "/Z7") &&
+      contains(debug->compileOptions, "/MDd") && contains(debug->linkOptions, "/DEBUG:FULL"), "MSVC debug compile and link policies disagree");
+  const auto staticC = resolve_msvc_compilation_policy("release", SanitizerMode::None,
+      DefaultWarningMode::Enabled, CompilationLanguage::C, true);
+  require(staticC && contains(staticC->compileOptions, "/MT") && !contains(staticC->compileOptions, "/EHsc") &&
+      !contains(staticC->compileOptions, "/GR"), "C compilation inherited C++ runtime language controls");
+  const auto address = resolve_msvc_compilation_policy("release", SanitizerMode::Address);
+  require(address && contains(address->compileOptions, "/fsanitize=address") && contains(address->compileOptions, "/Z7") &&
+      contains(address->linkOptions, "/INFERASANLIBS") && contains(address->linkOptions, "/INCREMENTAL:NO"), "MSVC ASan policy lost runtime linkage controls");
+  for (const auto mode : {SanitizerMode::Undefined, SanitizerMode::Thread, SanitizerMode::AddressUndefined, static_cast<SanitizerMode>(999)})
+    require(!resolve_msvc_compilation_policy("debug", mode), "unsupported MSVC sanitizer policy silently became an ordinary build");
+  require(!resolve_msvc_compilation_policy("unknown", SanitizerMode::None), "unknown MSVC profile silently became Debug");
+  require(!resolve_msvc_compilation_policy("debug", SanitizerMode::None, static_cast<DefaultWarningMode>(999)) &&
+      !resolve_msvc_compilation_policy("debug", SanitizerMode::None, DefaultWarningMode::Enabled, static_cast<CompilationLanguage>(999)),
+      "invalid typed MSVC policy settings silently changed language or warning behavior");
+  const auto omitted = resolve_msvc_compilation_policy("debug", SanitizerMode::None, DefaultWarningMode::Omitted);
+  require(omitted && !contains(omitted->compileOptions, "/W4") && !contains(omitted->compileOptions, "/W0"), "explicit warning omission forced a different warning policy");
+  auto policy = *release;
+  d::NativeCompileCommandInput input{.compiler="selected cl.exe", .language=n::NativeLanguage::cxx, .forceLanguage=false,
+      .cxxStandard=n::CxxStandard::cxx20, .cStandard=n::CStandard::c17, .policy=policy, .options=options,
+      .threads=true, .includes=includes, .definitions=definitions, .sdkOptions=sdkOptions,
+      .projectRoot=root, .source=source, .object=object, .depfile=depfile, .sdkInclude=std::nullopt};
+  auto command = d::make_native_compile_command(input, "msvc");
+  require(command.valid() && command.dependencyFormat == CompilerDependencyFormat::msvc_source_dependencies &&
+      command.arguments.front() == "selected cl.exe" && command.arguments.back() == d::native_command_path(source), "MSVC command lost its tool, source or evidence format");
+  require(contains(command.arguments, "/TP") && contains(command.arguments, "/std:c++20") &&
+      contains(command.arguments, "/Fo" + d::native_command_path(object)) && contains(command.arguments, "/sourceDependencies") &&
+      contains(command.arguments, d::native_command_path(depfile)), "MSVC compilation did not bind its owned outputs");
+  require(contains(command.arguments, "/DTEXT=\"literal;$<CONFIG>\"") &&
+      std::count(command.arguments.begin(), command.arguments.end(), "/I" + d::native_command_path(root / "include")) == 1,
+      "MSVC arguments gained shell semantics or duplicate includes");
+  require(!contains(command.arguments, "-pthread") && !contains(command.arguments, "-fPIC") && !contains(command.arguments, "-Wall"),
+      "GNU policies leaked into the MSVC command");
+  input.language = n::NativeLanguage::c; input.cStandard = n::CStandard::c11;
+  policy = *staticC;
+  command = d::make_native_compile_command(input, "msvc");
+  require(contains(command.arguments, "/TC") && contains(command.arguments, "/std:c11") && !contains(command.arguments, "/EHsc") &&
+      !contains(command.arguments, "/GR"), "mixed-language planning cannot select an explicit C policy");
+  input.cStandard = n::CStandard::c99;
+  require(!d::make_native_compile_command(input, "msvc").valid(), "unsupported MSVC C99 mode was silently upgraded");
+  input.language = n::NativeLanguage::cxx; input.cxxStandard = n::CxxStandard::cxx23;
+  policy = *release;
+  require(!d::make_native_compile_command(input, "msvc").valid(), "unobserved MSVC C++23 support was assumed");
+  input.supportsCxx23 = true;
+  require(contains(d::make_native_compile_command(input, "msvc").arguments, "/std:c++23"), "explicit MSVC C++23 capability did not select its standard mode");
+  input.cxxStandard = n::CxxStandard::cxx20;
+  input.emission = n::NativeArtifactKind::preprocessed;
+  command = d::make_native_compile_command(input, "msvc");
+  require(command.valid() && contains(command.arguments, "/P") && contains(command.arguments, "/Fi" + d::native_command_path(object)) &&
+      !contains(command.arguments, "/c"), "MSVC preprocessed emission requested a compile or lost its output");
+  input.emission = n::NativeArtifactKind::assembly;
+  command = d::make_native_compile_command(input, "msvc");
+  require(command.valid() && contains(command.arguments, "/FA") && contains(command.arguments, "/Fa" + d::native_command_path(object)) &&
+      command.auxiliaryOutputs.size() == 1 && command.auxiliaryOutputs.front() != object, "MSVC assembly listing collided with its necessary auxiliary object");
+  input.syntaxOnly = true;
+  command = d::make_native_compile_command(input, "msvc");
+  require(command.valid() && contains(command.arguments, "/Zs") && !contains(command.arguments, "/c") &&
+      !contains(command.arguments, "/sourceDependencies"), "MSVC syntax checking acquired a publishable output contract");
+  input.syntaxOnly = false; input.emission = n::NativeArtifactKind::object;
+  std::vector<std::string> extra{"/Od", "/DCLI_SCOPE=1", "/I", "extra headers"}; input.extraArguments = &extra;
+  command = d::make_native_compile_command(input, "msvc");
+  require(command.valid() && std::find(command.arguments.begin(), command.arguments.end(), "/Od") >
+      std::find(command.arguments.begin(), command.arguments.end(), "/O2") && contains(command.arguments, "/DCLI_SCOPE=1"), "explicit MSVC options lost their order or priority");
+  for (const auto *opaque : {"@opaque.rsp", "/Foescaped.obj", "/Fiescaped.i", "/P", "/E", "/EP", "/c", "/LD", "/FIheader.hpp",
+      "/FUmodule.dll", "/Yupch.hpp", "/Fpunknown.pch", "/Zi", "/sourceDependencies", "/link", "/std:c++latest"})
+    require(!d::resolve_msvc_native_compiler_arguments({opaque}, root).issue.empty(), "opaque inputs or raw driver controls bypassed MSVC admission");
+  extra = {"/Foescaped.obj"};
+  require(!d::make_native_compile_command(input, "msvc").valid(), "MSVC command publication accepted a user-owned output override");
+  input.extraArguments = nullptr; options.pic = true;
+  require(!d::make_native_compile_command(input, "msvc").valid(), "COFF compilation pretended to implement ELF PIC flags");
+  options.pic = false;
+  require(!d::make_native_compile_command(input, "unknown").valid(), "unknown compiler family silently became GNU");
+  const auto expected = d::make_native_compile_command(input, "msvc").arguments;
+  const auto repeat = [&] {
+    for (unsigned iteration = 0; iteration < 100; ++iteration)
+      if (d::make_native_compile_command(input, "msvc").arguments != expected) return false;
+    return true;
+  };
+  auto left = std::async(std::launch::async, repeat); auto right = std::async(std::launch::async, repeat);
+  require(left.get() && right.get(), "independent MSVC command construction shared mutable state");
+  std::cout << checks << " MSVC command contract checks passed; no MSVC execution was performed\n";
+}

@@ -1779,7 +1779,7 @@ namespace vix::engine::native
           const auto directory = fs::absolute(sdkPrefix).lexically_normal() / "include";
           if (fs::is_directory(directory, includeError) && !includeError) sdkInclude = directory;
         }
-        auto command = detail::make_gnu_native_compile_command({
+        auto command = detail::make_native_compile_command({
             .compiler = isC ? plan.cCompiler : plan.compiler,
             .language = language, .forceLanguage = target.language.has_value(),
             .cxxStandard = cxxStandard,
@@ -1789,7 +1789,9 @@ namespace vix::engine::native
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
             .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
             .interproceduralOptimization = ipo,
-            .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories});
+            .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories},
+            targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"});
+        if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
         // Environment search roots remain environment settings, not injected

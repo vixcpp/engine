@@ -1,0 +1,60 @@
+#ifndef VIX_ENGINE_NATIVE_COMPILE_COMMAND_HPP
+#define VIX_ENGINE_NATIVE_COMPILE_COMMAND_HPP
+
+#include <vix/engine/CompilationPolicy.hpp>
+#include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeBuildControls.hpp>
+#include <vix/engine/DependencyFile.hpp>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace vix::engine::native::detail
+{
+  // Borrowed semantic inputs, consumed synchronously. These routines construct
+  // individual arguments; they perform no I/O, process launch or publication.
+  struct NativeCompileCommandInput
+  {
+    std::string_view compiler;
+    NativeLanguage language;
+    bool forceLanguage;
+    CxxStandard cxxStandard;
+    CStandard cStandard;
+    const CompilationPolicy &policy;
+    const NativeCompileOptions &options;
+    bool threads;
+    const std::vector<std::string> &includes;
+    const std::vector<std::string> &definitions;
+    const std::vector<std::string> &sdkOptions;
+    const std::filesystem::path &projectRoot;
+    const std::filesystem::path &source;
+    const std::filesystem::path &object;
+    const std::filesystem::path &depfile;
+    std::optional<std::filesystem::path> sdkInclude;
+    bool syntaxOnly{false};
+    std::optional<bool> interproceduralOptimization{};
+    NativeArtifactKind emission{NativeArtifactKind::object};
+    const std::vector<std::string> *extraArguments{nullptr};
+    const std::vector<std::filesystem::path> *extraIncludeDirectories{nullptr};
+    bool supportsCxx23{false};
+  };
+
+  struct NativeCompileCommand
+  {
+    std::vector<std::string> arguments;
+    std::vector<std::filesystem::path> includeDirectories;
+    CompilerDependencyFormat dependencyFormat{CompilerDependencyFormat::make};
+    std::vector<std::filesystem::path> auxiliaryOutputs;
+    std::string issue;
+    [[nodiscard]] bool valid() const noexcept { return issue.empty() && !arguments.empty(); }
+  };
+
+  inline std::string native_command_path(const std::filesystem::path &path)
+  { const auto bytes = path.u8string(); return {bytes.begin(), bytes.end()}; }
+
+  [[nodiscard]] NativeCompileCommand make_native_compile_command(const NativeCompileCommandInput &input,
+      std::string_view family);
+}
+#endif

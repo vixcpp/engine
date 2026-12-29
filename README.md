@@ -195,6 +195,14 @@ Parsing does not open reported files; the separate matching operation checks
 explicitly supplied native file inputs. This API is a backend building block,
 not an operational MSVC native planner or a C++ module resolver.
 
+`resolve_msvc_compilation_policy` provides separate MSVC Debug/Release argument
+policies, dynamic/static CRT selection, nonfatal default warnings and the ASan
+argument policy. Unsupported sanitizer/profile combinations return no policy.
+Internal command construction selects a GNU or MSVC dialect from compiler
+facts; MSVC uses its own language, output and dependency switches rather than
+translated GNU flags. These command contracts are fixture-tested; they do not
+establish an available Windows SDK, sanitizer runtime or operational MSVC backend.
+
 Compile tasks select `CompilerDependencyFormat` explicitly. The common graph
 executor and native publication pipeline consume the selected report through
 `read_compiler_dependency_file` and `compiler_dependency_file_matches`. MSVC
