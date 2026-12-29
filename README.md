@@ -148,11 +148,23 @@ an explicit backend contract and are not admitted as ordinary 64-bit targets.
 The existing `AR` selection controls target archives; `HOST_AR` independently
 controls host archives. For non-Linux archives, an explicit `AR` takes precedence;
 otherwise Engine selects `llvm-ar` beside the configured compiler or on the
-selected `PATH`, binding that selection to tool identity. Cross SDK requirements,
-imported shared-library runtime metadata and explicit sysroot overrides are not
-implemented by this API yet. Unsupported combinations fail explicitly. The CLI forwards
+selected `PATH`, binding that selection to tool identity. Cross-target Vix SDK usage and non-Android shared-library imports still require
+further backend support. Unsupported combinations fail explicitly. The CLI forwards
 `-p`/`--platform` assertions to this same native model; standalone cross builds
 require explicit emission. External CMake toolchain options are unchanged.
+`NativeBuildRequest.sysroot` selects a GNU-compatible target SDK root; relative
+paths belong to `projectRoot`. `host.sysroot` independently selects the host
+root and is never inherited from the target. CLI `build --sysroot PATH` uses the
+caller's working directory for relative paths; standalone use requires explicit
+`--emit`. Raw compiler/linker arguments cannot replace this structured selection.
+The driver must report its actual preprocessing root. Requested, reported and
+resolved roots are distinct toolchain facts and participate in context identity.
+An ignored override or missing root fails before tasks run. Explicit-root Linux links also bind the driver-selected CRT and runtime files
+to publication receipts. Root bindings and the
+finite observed header/runtime closure are checked before publication; Apple
+SDK settings, when present, are also observed. There is no recursive SDK scan,
+implicit installation, target runner or claim of complete hermeticity.
+
 Actual cross tests require installed target drivers and inspect the target
 machine format; they do not certify execution on that target.
 
@@ -196,7 +208,8 @@ match the observed driver and data layout; a host SDK prefix is not substituted.
 The driver-reported final link command identifies the actual linker, CRT files,
 library search order and runtime libraries. Their content identities and bounded
 lookup observations participate in link reuse and publication validation. The
-collector follows `INPUT`, `GROUP` and `AS_NEEDED` file-list scripts; unsupported
+collector follows `INPUT`, `GROUP` and `AS_NEEDED` file-list scripts, bounded
+`OUTPUT_FORMAT` declarations, script-relative inputs and explicit sysroot prefixes; unsupported
 scripts or missing/incompatible libraries fail explicitly. Limits are 512 files,
 128 MiB per runtime file, 256 MiB total runtime bytes, 128 search roots, 4,096
 observations and 16 KiB per supported linker script. It does not execute printed

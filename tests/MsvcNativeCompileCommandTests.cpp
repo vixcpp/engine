@@ -132,5 +132,8 @@ int main()
   };
   auto left = std::async(std::launch::async, repeat); auto right = std::async(std::launch::async, repeat);
   require(left.get() && right.get(), "independent MSVC command construction shared mutable state");
+  input.sysroot = root / "GNU SDK";
+  require(d::make_native_compile_command(input, "msvc").issue.find("native environment") != std::string::npos,
+      "GNU sysroot was silently translated to an MSVC SDK");
   std::cout << checks << " MSVC command contract checks passed; no MSVC execution was performed\n";
 }

@@ -27,7 +27,9 @@ namespace vix::engine
       for (std::size_t index = 0; index < options.size(); ++index)
         if (options[index] == "-B" && index + 1 < options.size())
         { arguments.push_back(options[index]); arguments.push_back(options[++index]); }
-        else if (options[index].starts_with("-B") && options[index].size() > 2)
+        else if ((options[index] == "--sysroot" || options[index] == "-isysroot") && index + 1 < options.size())
+        { arguments.push_back(options[index]); arguments.push_back(options[++index]); }
+        else if ((options[index].starts_with("-B") && options[index].size() > 2) || options[index].starts_with("--sysroot="))
           arguments.push_back(options[index]);
     }
   }

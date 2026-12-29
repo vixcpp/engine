@@ -9,6 +9,33 @@
 #include <vector>
 namespace vix::engine::detail
 {
+  // Observe a preprocessor's actual sysroot argument, rather than treating the
+  // requested driver option as proof that a wrapper forwarded it.
+  inline std::optional<std::filesystem::path> compiler_driver_sysroot(std::string_view evidence)
+  {
+    std::optional<std::filesystem::path> selected;
+    std::istringstream lines{std::string{evidence}};
+    std::string line;
+    while (std::getline(lines, line))
+    {
+      if (line.empty() || (line.front() != ' ' && line.front() != '\t')) continue;
+      if (line.size() > 65536) return std::nullopt;
+      const auto arguments = parse_compile_command_arguments(line);
+      if (!arguments || arguments->empty() || arguments->size() > 4096) continue;
+      const auto name = std::filesystem::path{arguments->front()}.filename().string();
+      if (std::find(arguments->begin(), arguments->end(), "-cc1") == arguments->end() &&
+          ((name != "cc1" && name != "cc1plus") || std::find(arguments->begin(), arguments->end(), "-E") == arguments->end())) continue;
+      std::optional<std::filesystem::path> root;
+      for (std::size_t index = 1; index < arguments->size(); ++index)
+        if (((*arguments)[index] == "-isysroot" || (*arguments)[index] == "--sysroot") && index + 1 < arguments->size())
+          root = (*arguments)[++index];
+        else if ((*arguments)[index].starts_with("--sysroot=")) root = (*arguments)[index].substr(10);
+      if (!root || root->empty() || (selected && *selected != *root)) return std::nullopt;
+      selected = std::move(root);
+    }
+    return selected;
+  }
+
   // Driver command evidence is data. Select exactly one printed producer of
   // the operation-owned output; never execute a parsed command or a shell.
   inline std::optional<std::vector<std::string>> compiler_driver_output_command(

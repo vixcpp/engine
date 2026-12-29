@@ -47,6 +47,7 @@ namespace vix::engine::native::detail
     // Physical operation-owned destinations. The logical object identity above
     // remains the dependency target and stable command/cache identity.
     std::optional<NativeCompileDestinations> destinations{};
+    std::filesystem::path sysroot{};
   };
 
   inline std::string_view native_compile_destinations_issue(const NativeCompileCommandInput &input)

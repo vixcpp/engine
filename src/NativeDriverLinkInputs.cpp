@@ -129,7 +129,11 @@ namespace vix::engine::native::detail
       }
     };
     std::vector<fs::path> roots;
+    fs::path sysroot;
     const auto &arguments = *selected;
+    for (std::size_t index = 1; index < arguments.size(); ++index)
+      if (arguments[index] == "--sysroot" && index + 1 < arguments.size()) sysroot = absolute(arguments[++index]);
+      else if (arguments[index].starts_with("--sysroot=")) sysroot = absolute(fs::path{arguments[index].substr(10)});
     if (!fs::path{arguments.front()}.is_absolute())
     { result.issue = "target driver did not identify an absolute linker executable"; return result; }
     const auto linkerIdentity = executable_file_identity(arguments.front(), projectRoot, environment, &fingerprints, &result.observations);
@@ -186,8 +190,25 @@ namespace vix::engine::native::detail
       const auto tokens = script_tokens(script); if (!tokens || tokens->empty()) return false;
       activeScripts.insert(declared);
       unsigned depth = 0; bool wantsOpen = false;
-      for (const auto &token : *tokens)
+      for (std::size_t index = 0; index < tokens->size(); ++index)
       {
+        const auto &token = (*tokens)[index];
+        // OUTPUT_FORMAT adds no input or search path. The actual files and
+        // published artifact are independently admitted by machine format.
+        if (!depth && !wantsOpen && token == "OUTPUT_FORMAT")
+        {
+          if (++index == tokens->size() || (*tokens)[index] != "(") return false;
+          unsigned formats = 0; bool wantName = true;
+          for (++index; index < tokens->size() && (*tokens)[index] != ")"; ++index)
+          {
+            const auto &name = (*tokens)[index];
+            if (!wantName) { if (name != ",") return false; wantName = true; continue; }
+            if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.") != name.npos) return false;
+            ++formats; wantName = false;
+          }
+          if (index == tokens->size() || wantName || (formats != 1 && formats != 3)) return false;
+          continue;
+        }
         if (token == "INPUT" || token == "GROUP" || token == "AS_NEEDED") { if (wantsOpen) return false; wantsOpen = true; }
         else if (token == "(") { if (!wantsOpen || depth >= 32) return false; ++depth; wantsOpen = false; }
         else if (token == ")") { if (!depth || wantsOpen) return false; --depth; }
@@ -198,8 +219,38 @@ namespace vix::engine::native::detail
           if (token.starts_with("-l")) { if (!library(std::string_view{token}.substr(2), staticOnly)) return false; }
           else
           {
-            const fs::path path{token};
-            if (!path.is_absolute() || !admit(path, staticOnly)) return false;
+            std::string_view name{token};
+            const bool forceRoot = name.starts_with("=") || name.starts_with("$SYSROOT");
+            if (forceRoot) name.remove_prefix(name.starts_with("=") ? 1 : 8);
+            const fs::path path{name};
+            const auto relativeScript = sysroot.empty() ? fs::path{} : resolved.lexically_relative(fs::weakly_canonical(sysroot, error));
+            if (error) return false;
+            const bool insideRoot = !relativeScript.empty() && *relativeScript.begin() != "..";
+            if (forceRoot || (path.is_absolute() && insideRoot))
+            {
+              if (sysroot.empty() || !path.is_absolute() || !admit(sysroot / path.relative_path(), staticOnly)) return false;
+            }
+            else if (path.is_absolute()) { if (!admit(path, staticOnly)) return false; }
+            else
+            {
+              // GNU INPUT/GROUP search: script directory, working directory,
+              // then the driver's ordered library paths. Observe misses too.
+              std::vector<fs::path> searches{declared.parent_path(), projectRoot};
+              searches.insert(searches.end(), roots.begin(), roots.end());
+              bool found = false;
+              for (const auto &search : searches)
+              {
+                const auto candidate = normalize_dependency_path(search / path);
+                if (!bindings(candidate) || !observe(candidate) || !parentObservation(candidate.parent_path())) return false;
+                const auto status = fs::status(candidate, error);
+                if (error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory) { error.clear(); continue; }
+                if (error) return false;
+                if (!fs::exists(status)) continue;
+                if (!fs::is_regular_file(status) || !admit(candidate, staticOnly)) return false;
+                found = true; break;
+              }
+              if (!found) return false;
+            }
           }
         }
       }
@@ -215,7 +266,7 @@ namespace vix::engine::native::detail
       if (argument == "--push-state") { states.push_back(staticOnly); continue; }
       if (argument == "--pop-state") { if (states.empty()) { result.issue = "unbalanced target linker state"; return result; } staticOnly = states.back(); states.pop_back(); continue; }
       if (argument.starts_with("-l") && argument.size() > 2)
-      { if (!library(argument.substr(2), staticOnly)) { if (result.issue.empty()) result.issue = "cannot verify selected target runtime library inputs"; return result; } }
+      { if (!library(argument.substr(2), staticOnly)) { if (result.issue.empty()) result.issue = "cannot verify selected target runtime library inputs: -l" + std::string{argument.substr(2)}; return result; } }
       else if (argument == "-o" || argument == "-L" || argument == "-m" || argument == "-dynamic-linker" || argument == "--dynamic-linker" ||
           argument == "-z" || argument == "-soname" || argument == "--soname" || argument == "-rpath" || argument == "-rpath-link" ||
           argument == "-Map" || argument == "--Map" || argument == "-u" || argument == "-e" || argument == "--defsym") ++index;

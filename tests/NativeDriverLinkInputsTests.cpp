@@ -90,6 +90,18 @@ int main(int argc, char **argv)
     const auto changed = collect(platform); require(changed.valid() && changed.identity != first.identity, "runtime content change with restored date did not change identity");
     require(!n::native_plan_configuration_matches(saved, diagnostic) && diagnostic.find("changed after observation") != std::string::npos,
         "a runtime changed after planning passed the existing execution/publication observation gate");
+    write(script, "OUTPUT_FORMAT(elf64-x86-64) GROUP(libactual.so)");
+    require(collect(platform).valid(), "bounded format declaration or script-relative runtime input was lost");
+    write(script, "OUTPUT_FORMAT(elf64-x86-64,elf64-little,elf64-big) INPUT(libactual.so)");
+    require(collect(platform).valid(), "three-format GNU script declaration was rejected");
+    write(script, "OUTPUT_FORMAT(elf64-x86-64,) INPUT(libactual.so)");
+    require(!collect(platform).valid(), "malformed output format was accepted");
+    write(evidence, libraryRoot + " " + quote("--sysroot=" + root.path.string()) + " -lscript");
+    write(script, "INPUT(/runtime.o)");
+    require(collect(platform).valid(), "absolute script input was not bound to the declared sysroot");
+    write(script, "INPUT(=/runtime.o $SYSROOT/runtime.o)");
+    require(collect(platform).valid(), "explicit script sysroot prefixes were not resolved");
+    write(evidence, libraryRoot + " -lscript -lscript");
     write(script, std::string(16385, ' ')); require(!collect(platform).valid(), "oversized unknown runtime script was accepted");
     write(script, "INPUT(-lscript)"); require(!collect(platform).valid(), "recursive runtime script was accepted");
     write(script, "SEARCH_DIR(/host) INPUT(-lactual)"); require(!collect(platform).valid(), "untracked script search state was accepted");

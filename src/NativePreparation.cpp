@@ -174,19 +174,19 @@ namespace vix::engine
       const auto cxx = request.host.compiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CXX").value_or("")) : request.host.compiler;
       const auto c = request.host.cCompiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CC").value_or("")) : request.host.cCompiler;
       hostTools = native::native_toolchain_identity(request.projectRoot, languages.cxx ? cxx : c, &observation,
-          languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs);
+          languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs, native::NativeToolchainProbeMode::standard_library, request.host.sysroot);
       if (cancelled()) return result;
       const auto hostIdentity = native::native_platform_identity();
       if (!native::native_linux_host_toolchain_compatible(hostTools))
       { fail(result, "host tool compiler must target the supported Linux host; target artifacts cannot be executed as host tools"); return result; }
       if (languages.c)
-        hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs) : hostTools;
+        hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs, native::NativeToolchainProbeMode::standard_library, request.host.sysroot) : hostTools;
       if (cancelled()) return result;
       if (hostCTools && !native::native_linux_host_toolchain_compatible(*hostCTools))
       { fail(result, "host C compiler must target the supported Linux host"); return result; }
       auto contextTools = hostTools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(hostTools.compilerPath,
-          &observation, request.projectRoot, hostCTools ? &*hostCTools : nullptr, &hostEnvironment, &hostProbeInputs, nullptr, hostTools.compilerTarget));
+          &observation, request.projectRoot, hostCTools ? &*hostCTools : nullptr, &hostEnvironment, &hostProbeInputs, nullptr, hostTools.compilerTarget, hostTools.sysroot));
       if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + request.projectRoot.generic_string());
       result.hostContext = native::make_native_build_state_context(request.stateDirectory.empty() ? request.projectRoot : request.stateDirectory, request.host.profile, hostIdentity,
           contextTools, "native-host-tools", SanitizerMode::None);
@@ -312,7 +312,7 @@ namespace vix::engine
           }
           auto planned = native::plan_resolved_native_graph(project, request.plan.targets, request.projectRoot, result.hostContext->backendDir,
               hostTools.compilerPath, tool_identity(hostTools), request.host.profile, SanitizerMode::None, {}, {}, hostTools.libstdcxxAbi,
-              {}, &observation, hostCTools ? &*hostCTools : nullptr, roots, nullptr, &inputs, &hostEnvironment, native::NativeBuildRole::host, nullptr, {}, &compilerInputs);
+              {}, &observation, hostCTools ? &*hostCTools : nullptr, roots, nullptr, &inputs, &hostEnvironment, native::NativeBuildRole::host, nullptr, {}, &compilerInputs, &hostTools);
           if (compilerInputs.file_content_identity(hostTools.compilerPath) != hostTools.executableContentIdentity ||
               (hostCTools && compilerInputs.file_content_identity(hostCTools->compilerPath) != hostCTools->executableContentIdentity))
           { planned.issues.push_back("selected host compiler changed during planning"); }

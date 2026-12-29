@@ -19,6 +19,44 @@ namespace vix::engine::native::detail
     static constexpr std::uintmax_t fileBytes = 4 * 1024 * 1024, totalBytes = 32 * 1024 * 1024;
     std::map<std::filesystem::path, std::string> files, observations;
 
+    bool capture_sysroot(const std::filesystem::path &root, InputFingerprintSession &inputs, bool sdkSettings)
+    {
+      namespace fs = std::filesystem;
+      if (root.empty()) return true;
+      std::size_t visits = 0;
+      const auto visit = [&] { return ++visits <= 16384; };
+      const auto record = [&](const fs::path &path, bool follow) {
+        std::error_code error;
+        const auto key = follow ? fs::weakly_canonical(path, error) : path;
+        if (error || key.native().size() > pathLimit || observations.size() >= observationLimit) return false;
+        const auto value = inputs.file_observation_identity(key, follow); if (!value) return false;
+        const auto [old, inserted] = observations.emplace(key, *value);
+        if (inserted || old->second == *value) return true;
+        const bool previousFollow = !old->second.starts_with("native-file-binding-v1:");
+        if (follow == previousFollow || inputs.file_observation_identity(key, previousFollow) != old->second) return false;
+        if (follow) old->second = *value;
+        return true;
+      };
+      std::string issue;
+      if (!observe_native_path_bindings(root, record, visit, issue) || !record(root, true)) return false;
+      if (!sdkSettings) return inputs.valid();
+      // Driver-owned SDK configuration can affect builtins without appearing in
+      // a preprocessor dependency report. Bind these finite configuration files;
+      // this is not a recursive SDK inventory or a hermetic compiler closure.
+      for (const auto *name : {"SDKSettings.json", "SDKSettings.plist"})
+      {
+        const auto path = root / name;
+        if (!observe_native_path_bindings(path, record, visit, issue) || !record(path, true)) return false;
+        std::error_code error; const auto status = fs::status(path, error);
+        if (error == std::errc::no_such_file_or_directory || (!error && !fs::exists(status))) continue;
+        if (error || !fs::is_regular_file(status) || files.size() >= fileLimit) return false;
+        const auto hash = inputs.sha256_file_identity_bounded(path, fileBytes); if (!hash) return false;
+        const auto [old, inserted] = files.emplace(path, *hash);
+        if (!inserted && old->second != *hash) return false;
+      }
+      return inputs.valid();
+    }
+
     bool matches(InputFingerprintSession &inputs) const
     {
       std::uintmax_t bytes = 0;

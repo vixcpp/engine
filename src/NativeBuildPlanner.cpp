@@ -188,7 +188,7 @@ namespace vix::engine::native
     std::string compiler_environment_identity(std::string_view compiler,
         const process::ObservationOptions *observation, const fs::path &workingDirectory,
         const NativeToolchainEnvironment *environment, InputFingerprintSession *fingerprints,
-        std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget)
+        std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget, const fs::path &sysroot)
     {
       std::string material;
       for (const char *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH",
@@ -219,6 +219,8 @@ namespace vix::engine::native
             linker = option.substr(sizeof("-fuse-ld=") - 1);
           }
       }
+      if (!sysroot.empty())
+      { material += "explicit-sysroot=" + sysroot.generic_string() + "\n"; linkOptions.insert(linkOptions.begin(), "--sysroot=" + sysroot.string()); }
       material += "linker_file=" + vix::engine::linker_file_identity(compiler, linker,
           linkOptions, observation, workingDirectory, environment, fingerprints, toolObservations, false, compilerTarget) + "\n";
       return material;
@@ -927,15 +929,15 @@ namespace vix::engine::native
   std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation, const fs::path &workingDirectory,
       const NativeToolchainIdentity *cToolchain, const NativeToolchainEnvironment *environment,
-      InputFingerprintSession *fingerprints, std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget)
+      InputFingerprintSession *fingerprints, std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget, const fs::path &sysroot)
   {
-    std::string material = compiler_environment_identity(compiler, observation, workingDirectory, environment, fingerprints, toolObservations, compilerTarget);
+    std::string material = compiler_environment_identity(compiler, observation, workingDirectory, environment, fingerprints, toolObservations, compilerTarget, sysroot);
     if (cToolchain)
     {
       material += "\nC=" + native_toolchain_identity_material(*cToolchain) + "\n" +
           executable_file_identity(cToolchain->compilerPath, workingDirectory, environment, fingerprints, toolObservations) + "\n";
       if (cToolchain->compilerPath != compiler)
-        material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory, environment, fingerprints, toolObservations, cToolchain->compilerTarget);
+        material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory, environment, fingerprints, toolObservations, cToolchain->compilerTarget, cToolchain->sysroot);
     }
     if (environment) material += "\nclosed-environment=" + environment->identity();
     return material;
@@ -1217,12 +1219,15 @@ namespace vix::engine::native
     {
       if (!native_environment_value(environment, "CFLAGS").value_or("").empty())
       { plan.issues.push_back("CFLAGS is not supported by the native Engine planner because its effects cannot be validated"); return plan; }
-      if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c, environment, plan.buildRoot);
+      if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c, environment, plan.buildRoot, nullptr,
+          NativeToolchainProbeMode::standard_library, targetToolchain ? targetToolchain->sysroot : fs::path{});
       const auto &cTools = cToolchain ? *cToolchain : *cObservation;
       cToolchain = &cTools;
       if ((!cross && !native_linux_host_toolchain_compatible(cTools)) ||
           (targetToolchain && (!cTools.dataLayout.valid() || !targetToolchain->dataLayout.valid() || cTools.dataLayout != targetToolchain->dataLayout)))
       { plan.issues.push_back("native C and C++ compiler data layouts must match the selected build context"); return plan; }
+      if (targetToolchain && cTools.sysroot != targetToolchain->sysroot)
+      { plan.issues.push_back("native C and C++ sysroots must match the selected target context"); return plan; }
       if (!native_gnu_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
       { plan.issues.push_back("native C compilation requires GCC or Clang with a matching target and observed data layout"); return plan; }
       plan.cCompiler = cTools.compilerPath;
@@ -1437,7 +1442,7 @@ namespace vix::engine::native
              : fs::absolute(sdkPrefix).lexically_normal().generic_string()) +
         "\n" + (sdkUsage ? sdkUsage->fingerprint : std::string{}) +
         "\n" + native_compiler_environment_identity(plan.compiler, observation, plan.projectRoot, cToolchain, environment,
-            &toolFingerprints, compilerObservations.get(), targetToolchain ? targetToolchain->compilerTarget : std::string{}));
+            &toolFingerprints, compilerObservations.get(), targetToolchain ? targetToolchain->compilerTarget : std::string{}, targetToolchain ? targetToolchain->sysroot : fs::path{}));
     plan.configurationIdentity = buildFingerprint;
     const auto operation =
         std::to_string(
@@ -1499,7 +1504,8 @@ namespace vix::engine::native
       {
         if (!ltoFingerprints) ltoFingerprints.emplace();
         auto tools = detail::observe_native_lto_tools(compilerPath, language, plan.projectRoot,
-            toolOptions, linking, observation, &*ltoFingerprints, environment, plan.buildRoot);
+            toolOptions, linking, observation, &*ltoFingerprints, environment, plan.buildRoot,
+            targetToolchain ? targetToolchain->sysroot : fs::path{});
         if (!tools.valid()) plan.issues.push_back(tools.issue);
         else for (const auto &input : tools.inputs)
         {
@@ -1874,7 +1880,8 @@ namespace vix::engine::native
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
             .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
             .interproceduralOptimization = ipo,
-            .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories};
+            .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories,
+            .sysroot = targetToolchain ? targetToolchain->sysroot : fs::path{}};
         const auto family = targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"};
         auto command = detail::make_native_compile_command(commandInput, family);
         if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
@@ -2328,6 +2335,7 @@ namespace vix::engine::native
       else
       {
         linkArgv = {cxxLinkRequired ? plan.compiler : plan.cCompiler};
+        if (targetToolchain && !targetToolchain->sysroot.empty()) linkArgv.push_back("--sysroot=" + targetToolchain->sysroot.string());
         linkArgv.insert(linkArgv.end(), compilationPolicy.linkOptions.begin(),
                         compilationPolicy.linkOptions.end());
         if (ltoLinkRequired) linkArgv.push_back("-flto");
@@ -2376,7 +2384,9 @@ namespace vix::engine::native
       emit(NativeArtifactKind::artifact, targetOutput, {}, linkArgv,
           target.kind == TargetKind::static_library ? "native archive operation" : "native linker operation");
       std::string targetRuntimeIdentity;
-      if (selectedPlatform.operatingSystem == NativeOperatingSystem::android && target.kind != TargetKind::static_library)
+      if ((selectedPlatform.operatingSystem == NativeOperatingSystem::android ||
+          (selectedPlatform.operatingSystem == NativeOperatingSystem::linux_ && targetToolchain && !targetToolchain->sysroot.empty())) &&
+          target.kind != TargetKind::static_library)
       {
         auto runtime = detail::observe_native_driver_link_inputs(linkArgv, linkInputs, plan.projectRoot, selectedPlatform,
             toolFingerprints, observation, environment);

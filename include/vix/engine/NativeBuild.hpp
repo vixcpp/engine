@@ -13,6 +13,8 @@ namespace vix::engine
     std::string cCompiler;
     std::string profile{"release"};
     std::optional<native::NativeToolchainEnvironment> environment;
+    // Explicit host SDK root, independent of the target request's sysroot.
+    std::filesystem::path sysroot{};
   };
   struct NativeBuildRequest
   {
@@ -54,6 +56,9 @@ namespace vix::engine
     // A closed target-tool environment, independent of host.environment. When
     // absent, preserve inherited tool lookup and process environment behavior.
     std::optional<native::NativeToolchainEnvironment> environment;
+    // Explicit GNU-compatible SDK root. Relative paths belong to projectRoot.
+    // This selects a compiler input; it neither installs nor qualifies an SDK.
+    std::filesystem::path sysroot{};
   };
   struct NativePlanExecution
   {

@@ -85,6 +85,10 @@ int main()
     };
     require(materialized.valid() && argument("-o") == physical.string() && argument("-MF") == evidence.string() &&
         argument("-MQ") == object.string(), "GNU materialization changed its stable dependency target or physical destinations");
+    staged.sysroot = root / "SDK root";
+    const auto rooted = n::detail::make_gnu_native_compile_command(staged);
+    require(rooted.valid() && rooted.arguments[1] == "--sysroot=" + staged.sysroot.string(),
+        "structured sysroot did not reach the physical compile command as one argument");
     staged.destinations->output.clear();
     require(n::detail::make_gnu_native_compile_command(staged).issue.find("both physical") != std::string::npos,
         "incomplete GNU materialization destinations were accepted");

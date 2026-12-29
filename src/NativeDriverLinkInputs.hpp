@@ -15,7 +15,9 @@ namespace vix::engine::native::detail
   // Bounded ELF driver-selected CRT/library closure. Caller-owned object and
   // library operands are already tracked separately. No link or user source
   // compilation is performed by this metadata query. Supported linker scripts
-  // are limited to INPUT/GROUP/AS_NEEDED file lists; others fail explicitly.
+  // are limited to INPUT/GROUP/AS_NEEDED file lists and OUTPUT_FORMAT; other
+  // directives fail explicitly. Script-relative paths and sysroot prefixes are
+  // observed in their defined lookup order.
   [[nodiscard]] NativeDriverLinkInputs observe_native_driver_link_inputs(
       const std::vector<std::string> &command, const std::vector<std::filesystem::path> &trackedOperands,
       const std::filesystem::path &projectRoot, const NativeSourcePlatform &platform,

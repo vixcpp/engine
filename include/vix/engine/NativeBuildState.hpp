@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <map>
+#include <optional>
 
 #include <vix/engine/SanitizerMode.hpp>
 
@@ -50,6 +51,12 @@ namespace vix::engine::native
     // observed wrapper/predefine changes beyond the
     // separately interpreted ABI facts; not a hermetic compiler-input closure.
     std::string predefinedMacrosIdentity{};
+    // Explicit logical SDK locator, not a claim of complete SDK/ABI discovery.
+    std::filesystem::path sysroot{};
+    // Driver-reported SDK locator and its canonical binding. Either may be
+    // present for a preconfigured wrapper without an explicit request sysroot.
+    std::optional<std::filesystem::path> observedSysroot{};
+    std::optional<std::filesystem::path> resolvedSysroot{};
   };
 
   struct NativeBuildStateContext

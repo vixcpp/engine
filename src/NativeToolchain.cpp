@@ -1,6 +1,7 @@
 #include <vix/engine/NativeToolchain.hpp>
 #include "FileReplacement.hpp"
 #include "CompilerProbeInputs.hpp"
+#include "CompilerDriverCommand.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -325,7 +326,7 @@ namespace vix::engine::native
     NativeToolchainIdentity native_toolchain_identity(const fs::path &projectRoot,
         std::string_view selectedCompiler, const process::ObservationOptions *observation,
         NativeLanguage language, const NativeToolchainEnvironment *environment,
-        const fs::path &stateDirectory, InputFingerprintSession *fingerprints, NativeToolchainProbeMode mode)
+        const fs::path &stateDirectory, InputFingerprintSession *fingerprints, NativeToolchainProbeMode mode, const fs::path &sysroot)
     {
 #ifdef _WIN32
       (void)observation;
@@ -341,6 +342,17 @@ namespace vix::engine::native
       NativeToolchainIdentity identity;
       const auto workingRoot = fs::absolute(projectRoot.empty() ? fs::path{"."} : projectRoot, ec);
       if (ec) { identity.compilerFamily = "unknown"; return identity; }
+      if (!sysroot.empty())
+      {
+#ifdef _WIN32
+        identity.compilerFamily = "unknown"; return identity;
+#endif
+        if (sysroot.native().find(fs::path::value_type{}) != fs::path::string_type::npos)
+        { identity.compilerFamily = "unknown"; return identity; }
+        identity.sysroot = normalize_dependency_path(sysroot.is_absolute() ? sysroot : workingRoot / sysroot);
+        if (identity.sysroot.native().size() > detail::CompilerProbeInputs::pathLimit || !fs::is_directory(identity.sysroot, ec) || ec)
+        { identity.compilerFamily = "unknown"; return identity; }
+      }
       InputFingerprintSession ownedInputs;
       auto &inputs = fingerprints ? *fingerprints : ownedInputs;
       detail::CompilerProbeInputs probeInputs;
@@ -389,6 +401,7 @@ namespace vix::engine::native
       auto identityCache = native_toolchain_identity_cache_path(stateDirectory.empty() ? projectRoot : stateDirectory);
       if (mode == NativeToolchainProbeMode::compiler_only) identityCache += ".compiler-only";
       if (language == NativeLanguage::c) identityCache += ".c";
+      if (!identity.sysroot.empty()) identityCache += ".sysroot-" + sha256_hex(identity.sysroot.generic_string());
       if (environment)
       {
         if (!environment->issue().empty()) { identity.compilerFamily = "unknown"; return identity; }
@@ -406,7 +419,7 @@ namespace vix::engine::native
       const auto probeEnvironmentIdentity = sha256_hex(probeEnvironment);
       // A script may select its real compiler or flags from the environment
       // without changing its own file. Reprobe it before using SDK ABI data.
-      if (identity.executableStatAvailable && !scriptCompiler)
+      if (identity.executableStatAvailable && !scriptCompiler && identity.sysroot.empty())
       {
         std::error_code cacheError;
         if (fs::is_regular_file(identityCache, cacheError) && !cacheError)
@@ -416,7 +429,7 @@ namespace vix::engine::native
           {
             const auto cached = input ? nlohmann::json::parse(*input, nullptr, false, true) : nlohmann::json{};
             if (cached.is_object() && !cached.is_discarded() &&
-                cached.value("schema", std::string{}) == "native-toolchain-identity-v7" &&
+                cached.value("schema", std::string{}) == "native-toolchain-identity-v8" &&
                 cached.value("probe_environment", std::string{}) == probeEnvironmentIdentity &&
                 cached.value("working_directory", std::string{}) == workingRoot.generic_string() &&
                 cached.value("compiler_path", std::string{}) == identity.compilerPath &&
@@ -455,10 +468,30 @@ namespace vix::engine::native
               const bool inputRecord = readInputs("probe_inputs", probeInputs.files, detail::CompilerProbeInputs::fileLimit, true) &&
                   readInputs("probe_observations", probeInputs.observations, detail::CompilerProbeInputs::observationLimit, false) &&
                   (mode == NativeToolchainProbeMode::compiler_only || (!probeInputs.files.empty() && !probeInputs.observations.empty()));
+              const auto readRoot = [&](const char *field, std::optional<fs::path> &destination) {
+                if (!cached.contains(field)) return false;
+                const auto &value = cached.at(field);
+                if (value.is_null()) return true;
+                if (!value.is_string()) return false;
+                const auto text = value.get<std::string>();
+                if (text.empty() || text.size() > detail::CompilerProbeInputs::pathLimit || text.find('\0') != std::string::npos) return false;
+                fs::path path{std::u8string{text.begin(), text.end()}};
+                if (!path.is_absolute()) return false;
+                destination = std::move(path); return true;
+              };
+              std::optional<fs::path> observedRoot, resolvedRoot;
+              bool validRoots = readRoot("observed_sysroot", observedRoot) && readRoot("resolved_sysroot", resolvedRoot) &&
+                  observedRoot.has_value() == resolvedRoot.has_value();
+              if (validRoots && observedRoot)
+              {
+                std::error_code bindingError;
+                validRoots = fs::canonical(*observedRoot, bindingError) == *resolvedRoot && !bindingError &&
+                    probeInputs.observations.contains(*resolvedRoot);
+              }
               const auto macros = cached.at("predefined_macros_identity").get<std::string>();
               const bool validMacros = macros.size() == 64 && std::all_of(macros.begin(), macros.end(),
                   [](char value) { return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'); });
-              if (facts.valid() && validMacros && inputRecord && probeInputs.matches(inputs))
+              if (facts.valid() && validMacros && validRoots && inputRecord && probeInputs.matches(inputs))
               {
                 identity.dataLayout = std::move(facts);
                 identity.compilerFamily = cached.at("compiler_family").get<std::string>();
@@ -467,6 +500,7 @@ namespace vix::engine::native
                 identity.cxxStandardLibrary = cached.at("cxx_standard_library").get<std::string>();
                 identity.libstdcxxAbi = cached.at("libstdcxx_abi").get<std::string>();
                 identity.predefinedMacrosIdentity = macros;
+                identity.observedSysroot = std::move(observedRoot); identity.resolvedSysroot = std::move(resolvedRoot);
               }
             }
           }
@@ -487,6 +521,7 @@ namespace vix::engine::native
         if (temporary.path.empty()) { identity.compilerFamily = "unknown"; return identity; }
         const auto dependencyReport = temporary.path / "probe.d";
         probe.argv = {identity.compilerPath, "-v", "-dM"};
+        if (!identity.sysroot.empty()) probe.argv.push_back("--sysroot=" + identity.sysroot.string());
         if (mode == NativeToolchainProbeMode::standard_library)
           probe.argv.insert(probe.argv.end(), {"-MD", "-MF", dependencyReport.string(), "-MT", "vix-toolchain-probe",
               "-include", language == NativeLanguage::c ? "stddef.h" : "string"});
@@ -510,13 +545,29 @@ namespace vix::engine::native
           return value.started && value.exitCode == 0 && value.evidenceComplete && value.captureComplete &&
               value.inputComplete && !value.interrupted && !value.timedOut;
         };
-        if (complete(observed) && mode == NativeToolchainProbeMode::standard_library)
+        const auto reportedRoot = complete(observed) ? vix::engine::detail::compiler_driver_sysroot(observed.stderrEvidence) : std::nullopt;
+        if (reportedRoot)
+        {
+          const auto logical = normalize_dependency_path(reportedRoot->is_absolute() ? *reportedRoot : workingRoot / *reportedRoot);
+          const auto actual = fs::canonical(logical, ec);
+          if (ec || !fs::is_directory(actual, ec) || ec) { identity.compilerFamily = "unknown"; return identity; }
+          if (!identity.sysroot.empty() && fs::canonical(identity.sysroot, ec) != actual)
+          { identity.compilerFamily = "unknown"; return identity; }
+          if (ec) { identity.compilerFamily = "unknown"; return identity; }
+          identity.observedSysroot = logical; identity.resolvedSysroot = actual;
+        }
+        else if (!identity.sysroot.empty()) { identity.compilerFamily = "unknown"; return identity; }
+        const auto reportedTarget = first_token_after(observed.stdoutEvidence + observed.stderrEvidence, "Target: ");
+        const bool sdkSettings = native_source_platform_from_compiler_target(reportedTarget).operatingSystem == NativeOperatingSystem::macos;
+        const auto sdkRoot = identity.observedSysroot.value_or(fs::path{});
+        if (complete(observed) && (mode == NativeToolchainProbeMode::standard_library || identity.observedSysroot))
         {
           // The discovery run names the finite inputs. The second run binds
           // facts to observations acquired before and after actual consumption.
           probeInputs = {};
           InputFingerprintSession before;
-          if (!probeInputs.capture(dependencyReport, observed.stderrEvidence, workingRoot, before))
+          if ((mode == NativeToolchainProbeMode::standard_library && !probeInputs.capture(dependencyReport, observed.stderrEvidence, workingRoot, before)) ||
+              !probeInputs.capture_sysroot(sdkRoot, before, sdkSettings))
           { identity.compilerFamily = "unknown"; return identity; }
           const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
           if (remaining <= std::chrono::milliseconds::zero())
@@ -525,8 +576,10 @@ namespace vix::engine::native
           const auto verified = process::observe(probe, options);
           detail::CompilerProbeInputs afterInputs;
           InputFingerprintSession after;
-          if (!complete(verified) || !probeInputs.matches(after) ||
-              !afterInputs.capture(dependencyReport, verified.stderrEvidence, workingRoot, after) ||
+          if (!complete(verified) || vix::engine::detail::compiler_driver_sysroot(verified.stderrEvidence) != reportedRoot ||
+              first_token_after(verified.stdoutEvidence + verified.stderrEvidence, "Target: ") != reportedTarget || !probeInputs.matches(after) ||
+              (mode == NativeToolchainProbeMode::standard_library && !afterInputs.capture(dependencyReport, verified.stderrEvidence, workingRoot, after)) ||
+              !afterInputs.capture_sysroot(sdkRoot, after, sdkSettings) ||
               afterInputs.files != probeInputs.files || afterInputs.observations != probeInputs.observations ||
               verified.stdoutEvidence != observed.stdoutEvidence)
           { identity.compilerFamily = "unknown"; return identity; }
@@ -606,9 +659,12 @@ namespace vix::engine::native
         try
         {
           nlohmann::json cached{
-            {"schema", "native-toolchain-identity-v7"},
+            {"schema", "native-toolchain-identity-v8"},
             {"probe_environment", probeEnvironmentIdentity},
             {"working_directory", workingRoot.generic_string()},
+            {"declared_sysroot", identity.sysroot.generic_string()},
+            {"observed_sysroot", identity.observedSysroot ? nlohmann::json(identity.observedSysroot->generic_string()) : nlohmann::json(nullptr)},
+            {"resolved_sysroot", identity.resolvedSysroot ? nlohmann::json(identity.resolvedSysroot->generic_string()) : nlohmann::json(nullptr)},
             {"compiler_path", identity.compilerPath},
             {"executable_size", identity.executableSize},
             {"executable_mtime_ticks", identity.executableMtimeTicks},
@@ -642,6 +698,9 @@ namespace vix::engine::native
     if (!tool.executableContentIdentity.empty()) result += "\ncompiler-content-v1:" + tool.executableContentIdentity;
     result += "\n" + tool.dataLayout.identity();
     if (!tool.predefinedMacrosIdentity.empty()) result += "\ncompiler-predefines-v1:" + tool.predefinedMacrosIdentity;
+    if (!tool.sysroot.empty()) result += "\nexplicit-sysroot-v1:" + tool.sysroot.generic_string();
+    if (tool.observedSysroot) result += "\nreported-sysroot-v1:" + tool.observedSysroot->generic_string();
+    if (tool.resolvedSysroot) result += "\nobserved-sysroot-v1:" + tool.resolvedSysroot->generic_string();
     for (const auto &[path, hash] : tool.probeInputHashes)
       result += "\nprobe-input:" + std::to_string(path.generic_string().size()) + ":" + path.generic_string() + ":" + hash;
     return result;

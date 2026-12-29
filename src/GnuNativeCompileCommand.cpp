@@ -14,6 +14,7 @@ namespace vix::engine::native::detail
     auto &directories = result.includeDirectories;
     const bool isC = input.language == NativeLanguage::c;
     argv.emplace_back(input.compiler);
+    if (!input.sysroot.empty()) argv.push_back("--sysroot=" + native_command_path(input.sysroot));
     directories.push_back(input.source.parent_path());
     if (isC)
       argv.push_back(input.cStandard == CStandard::c99 ? "-std=c99" : input.cStandard == CStandard::c11 ? "-std=c11" : "-std=c17");

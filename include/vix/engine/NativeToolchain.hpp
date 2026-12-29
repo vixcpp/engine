@@ -35,6 +35,7 @@ namespace vix::engine::native
       const NativeToolchainEnvironment *environment = nullptr,
       const std::filesystem::path &stateDirectory = {},
       InputFingerprintSession *fingerprints = nullptr,
-      NativeToolchainProbeMode mode = NativeToolchainProbeMode::standard_library);
+      NativeToolchainProbeMode mode = NativeToolchainProbeMode::standard_library,
+      const std::filesystem::path &sysroot = {});
 }
 #endif

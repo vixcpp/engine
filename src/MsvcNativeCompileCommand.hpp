@@ -9,6 +9,8 @@ namespace vix::engine::native::detail
   inline NativeCompileCommand make_msvc_native_compile_command(const NativeCompileCommandInput &input)
   {
     NativeCompileCommand result;
+    if (!input.sysroot.empty())
+    { result.issue = "MSVC SDK selection requires its native environment, not a GNU sysroot option"; return result; }
     if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
     { result.issue = issue; return result; }
     const auto &output = input.destinations ? input.destinations->output : input.object;

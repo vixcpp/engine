@@ -23,6 +23,6 @@ namespace vix::engine::native::detail
       const std::vector<std::string> &linkOptions, bool linking,
       const process::ObservationOptions *observation, InputFingerprintSession *fingerprints = nullptr,
       const NativeToolchainEnvironment *environment = nullptr,
-      const std::filesystem::path &stateDirectory = {});
+      const std::filesystem::path &stateDirectory = {}, const std::filesystem::path &sysroot = {});
 }
 #endif

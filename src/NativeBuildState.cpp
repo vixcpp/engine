@@ -42,6 +42,12 @@ namespace vix::engine::native
         append_field(canonical, "compiler-predefines-v1");
         append_field(canonical, toolchain.predefinedMacrosIdentity);
       }
+      if (!toolchain.sysroot.empty())
+      { append_field(canonical, "explicit-sysroot-v1"); append_field(canonical, toolchain.sysroot.generic_string()); }
+      if (toolchain.observedSysroot)
+      { append_field(canonical, "reported-sysroot-v1"); append_field(canonical, toolchain.observedSysroot->generic_string()); }
+      if (toolchain.resolvedSysroot)
+      { append_field(canonical, "observed-sysroot-v1"); append_field(canonical, toolchain.resolvedSysroot->generic_string()); }
       append_field(canonical, toolchain.executableStatAvailable ? "stat" : "no-stat");
       if (toolchain.executableStatAvailable)
       {
@@ -216,6 +222,9 @@ namespace vix::engine::native
         << "compiler_family = " << toml_string(context.toolchain.compilerFamily) << "\n"
         << "compiler_version = " << toml_string(context.toolchain.compilerVersion) << "\n"
         << "compiler_target = " << toml_string(context.toolchain.compilerTarget) << "\n"
+        << "sysroot = " << toml_string(context.toolchain.sysroot.generic_string()) << "\n"
+        << "sysroot_observed = " << toml_string(context.toolchain.observedSysroot ? context.toolchain.observedSysroot->generic_string() : std::string{}) << "\n"
+        << "sysroot_resolved = " << toml_string(context.toolchain.resolvedSysroot ? context.toolchain.resolvedSysroot->generic_string() : std::string{}) << "\n"
         << "cxx_standard_library = " << toml_string(context.toolchain.cxxStandardLibrary) << "\n"
         << "libstdcxx_abi = " << toml_string(context.toolchain.libstdcxxAbi) << "\n"
         << "compiler_data_layout = " << toml_string(context.toolchain.dataLayout.identity()) << "\n"

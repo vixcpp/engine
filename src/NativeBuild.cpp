@@ -488,8 +488,15 @@ namespace vix::engine
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       InputFingerprintSession compilerInputs;
       const auto tools = native::native_toolchain_identity(root,
-          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode);
+          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cancelled()) return result;
+      if (!request.sysroot.empty() && tools.compilerFamily == "unknown")
+      {
+        fail(result, "cannot qualify the selected native sysroot, compiler or target headers", ExecutionStatus::Unsupported, 2);
+        result.execution.diagnostics.back().category = vix::diagnostics::Category::toolchain;
+        result.execution.diagnostics.back().domainCode = "invalid_sysroot";
+        return result;
+      }
       if (androidLink && tools.compilerFamily == "unknown")
       { fail(result, "Android target SDK headers or compiler facts could not be observed; intermediate-only emission does not establish final-link support", ExecutionStatus::Unsupported, 2); return result; }
       const auto platform = native::native_linux_host_toolchain_compatible(tools)
@@ -503,7 +510,7 @@ namespace vix::engine
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
-            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, environment, stateOwner, &compilerInputs, probeMode);
+            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cTools && (!cTools->dataLayout.valid() || cTools->dataLayout != tools.dataLayout))
       { fail(result, "native C and C++ compiler data layouts must match the selected build context", ExecutionStatus::Unsupported, 2); return result; }
       if (cTools && request.targetTriple && (cTools->compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))
@@ -511,7 +518,7 @@ namespace vix::engine
       const auto compiler = tools.compilerPath;
       const auto identity = native::native_toolchain_identity_material(tools);
       auto contextTools = tools;
-      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr, environment, &compilerInputs, nullptr, tools.compilerTarget));
+      contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr, environment, &compilerInputs, nullptr, tools.compilerTarget, tools.sysroot));
       if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + root.generic_string());
       result.context = native::make_native_build_state_context(stateOwner, request.profile, platform, contextTools,
           "native-engine", request.diagnosticMode);

@@ -53,7 +53,7 @@ namespace vix::engine::native::detail
       NativeLanguage language, const std::filesystem::path &root,
       const std::vector<std::string> &linkOptions, bool linking,
       const process::ObservationOptions *observation, InputFingerprintSession *fingerprints,
-      const NativeToolchainEnvironment *environment, const std::filesystem::path &stateDirectory)
+      const NativeToolchainEnvironment *environment, const std::filesystem::path &stateDirectory, const std::filesystem::path &sysroot)
   {
     namespace fs = std::filesystem;
     NativeLtoTools result;
@@ -66,7 +66,8 @@ namespace vix::engine::native::detail
     options.ownProcessGroup = true;
     options.sink = {};
     options.inheritOutput = false;
-    const auto identity = native_toolchain_identity(root, compiler, &options, language, environment, stateDirectory);
+    const auto identity = native_toolchain_identity(root, compiler, &options, language, environment, stateDirectory, fingerprints,
+        NativeToolchainProbeMode::standard_library, sysroot);
     if (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")
     { result.issue = "interprocedural optimization requires an identified GNU-compatible native compiler"; return result; }
     std::map<fs::path, NativeConfigurationInput> inputs;
@@ -96,6 +97,7 @@ namespace vix::engine::native::detail
     query.environment = {{"LC_ALL", "C"}};
     if (environment) environment->apply(query);
     query.argv = {std::string{compiler}, "-flto", "-###"};
+    if (!sysroot.empty()) query.argv.push_back("--sysroot=" + sysroot.string());
     if (linking) query.argv.insert(query.argv.end(), linkOptions.begin(), linkOptions.end());
     else query.argv.push_back("-c");
     query.argv.insert(query.argv.end(), {"-x", language == NativeLanguage::c ? "c" : "c++", "-",
@@ -112,6 +114,7 @@ namespace vix::engine::native::detail
       selection.environment = {{"LC_ALL", "C"}};
       if (environment) environment->apply(selection);
       selection.argv = {std::string{compiler}};
+      if (!sysroot.empty()) selection.argv.push_back("--sysroot=" + sysroot.string());
       if (linking) vix::engine::detail::append_compiler_tool_search_options(selection.argv, linkOptions);
       selection.argv.push_back("-print-prog-name=" + std::string{tool});
       const auto backend = process::observe(selection, options);
