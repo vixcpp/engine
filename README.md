@@ -292,6 +292,14 @@ bounded to 1 MiB, reject metadata symlinks, and are atomically
 replaced through an owned staging directory. Concurrent complete records remain
 safe optimization hints; normal Engine builds retain their transaction lock.
 A compiler replaced during observation cannot certify mismatched probe facts.
+The same preprocessing probe records an identity for its macro directives and
+continuations. Observed predefine changes participate in compilation keys and
+persistent contexts, even when a wrapper's path, bytes, version and triple are
+unchanged. Probe cache schema 7 requalifies older records once; ordinary native
+compiler cache hits add no probe process. This finite observation does not
+discover arbitrary wrapper inputs. Compiled wrappers depending on additional
+environment variables must receive those variables through an explicit closed
+tool environment; arbitrary external files or services are not a hermetic closure.
 Standard-library probes retain the headers actually reported by the compiler,
 their SHA-256 content identities and bounded native lookup observations.
 Inherited include/search environment changes invalidate the probe record too.

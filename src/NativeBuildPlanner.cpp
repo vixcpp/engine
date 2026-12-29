@@ -890,8 +890,7 @@ namespace vix::engine::native
     std::string material = compiler_environment_identity(compiler, observation, workingDirectory, environment, fingerprints, toolObservations, compilerTarget);
     if (cToolchain)
     {
-      material += "\nC=" + cToolchain->compilerPath + "\n" + cToolchain->compilerFamily + "\n" +
-          cToolchain->compilerVersion + "\n" + cToolchain->compilerTarget + "\n" +
+      material += "\nC=" + native_toolchain_identity_material(*cToolchain) + "\n" +
           executable_file_identity(cToolchain->compilerPath, workingDirectory, environment, fingerprints, toolObservations) + "\n";
       if (cToolchain->compilerPath != compiler)
         material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory, environment, fingerprints, toolObservations, cToolchain->compilerTarget);

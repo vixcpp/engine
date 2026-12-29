@@ -132,6 +132,8 @@ int main(int argc, char **argv)
   require(identity.dataLayout.valid() && identity.dataLayout.pointerBytes == sizeof(void *) &&
       identity.dataLayout.longBytes == sizeof(long) && identity.dataLayout.charBits == CHAR_BIT,
       "compiler data layout was not established from the complete macro evidence");
+  require(identity.predefinedMacrosIdentity.size() == 64,
+      "complete preprocessor evidence did not participate in tool identity");
   require(leaked.load() == 0, "compiler metadata leaked into the caller terminal sink");
   const auto evidence = read(tools.path / "probe-record");
   require(evidence.starts_with(project.path.generic_string() + "\n0\n"),
@@ -142,6 +144,22 @@ int main(int argc, char **argv)
       n::NativeLanguage::cxx, nullptr, state.path);
   require(cached.compilerFamily == identity.compilerFamily && read(tools.path / "probe-record") == evidence,
       "compatible compiler identity cache changed its probe contract");
+  require(cached.predefinedMacrosIdentity == identity.predefinedMacrosIdentity,
+      "persistent tool identity omitted the preprocessing evidence identity");
+  {
+    Root otherProject;
+    const auto before = read(tools.path / "probe-record");
+    const auto other = n::native_toolchain_identity(otherProject.path, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, state.path);
+    require(other.predefinedMacrosIdentity == identity.predefinedMacrosIdentity &&
+        read(tools.path / "probe-record").size() > before.size() &&
+        read(tools.path / "probe-record").find(otherProject.path.generic_string() + "\n0\n") != std::string::npos,
+        "shared state reused compiler facts from a different working directory");
+    const auto restored = n::native_toolchain_identity(project.path, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, state.path);
+    require(restored.predefinedMacrosIdentity == identity.predefinedMacrosIdentity,
+        "restoring the probe working directory lost compatible compiler facts");
+  }
   if (n::native_host_source_platform().architecture == n::NativeArchitecture::x86_64)
   {
     Root actualState;
@@ -172,6 +190,21 @@ int main(int argc, char **argv)
     }
   }
   const auto layoutCache = n::native_toolchain_identity_cache_path(state.path);
+  for (const auto &invalid : {std::string{""}, std::string(64, 'z')})
+  {
+    auto record = read(layoutCache);
+    const std::string key{"\"predefined_macros_identity\": \""};
+    const auto position = record.find(key);
+    require(position != std::string::npos, "tool identity cache omitted the predefines record");
+    record.replace(position + key.size(), 64, invalid);
+    { std::ofstream output(layoutCache, std::ios::binary); output << record; }
+    const auto before = read(tools.path / "probe-record");
+    const auto repaired = n::native_toolchain_identity(project.path, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, state.path);
+    require(repaired.predefinedMacrosIdentity == identity.predefinedMacrosIdentity &&
+        read(tools.path / "probe-record").size() > before.size(),
+        "incomplete predefines metadata authorized persistent tool reuse");
+  }
   auto corrupted = read(layoutCache);
   const auto widthKey = corrupted.find("\"pointer_bytes\": ");
   require(widthKey != std::string::npos, "cached compiler identity omitted the layout record");

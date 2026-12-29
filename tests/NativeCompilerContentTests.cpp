@@ -49,10 +49,14 @@ int main(int argc, char **argv)
     process::Command command;
     command.argv = {VIX_ENGINE_TEST_COMPILER, body(argv[0]) == 'B' ? "-DNATIVE_TOOL_BODY_CODE=42" : "-DNATIVE_TOOL_BODY_CODE=41"};
     for (int index = 1; index < argc; ++index) command.argv.emplace_back(argv[index]);
-    const auto result = process::execute(command);
+    command.mergeStdErr = false;
+    process::ObservationOptions options; options.retainedBytes = 1024 * 1024;
+    const auto result = process::observe(command, options);
+    const bool complete = result.started && result.evidenceComplete && result.captureComplete && result.inputComplete &&
+        !result.interrupted && !result.timedOut;
     const auto tool = fs::absolute(argv[0]);
     const auto interrupt = tool.parent_path() / "replace after compile";
-    if (result.success() && fs::exists(interrupt) &&
+    if (complete && result.exitCode == 0 && fs::exists(interrupt) &&
         std::find(command.argv.begin(), command.argv.end(), "-c") != command.argv.end() &&
         std::find(command.argv.begin(), command.argv.end(), "-###") == command.argv.end())
     {
@@ -61,8 +65,8 @@ int main(int argc, char **argv)
       replace_body(pending, 'B', fs::last_write_time(tool));
       fs::rename(pending, tool); fs::remove(interrupt);
     }
-    std::cout << result.output;
-    return result.started ? result.exitCode : 127;
+    std::cout << result.stdoutEvidence; std::cerr << result.stderrEvidence;
+    return complete ? result.exitCode : 127;
   }
   Root tools, project;
   const auto compiler = tools.path / "compiler with spaces";

@@ -255,6 +255,33 @@ namespace vix::engine::native
       return found;
     }
 
+    static std::optional<std::string> compiler_predefines_identity(std::string_view text)
+    {
+      // Reuse the bounded -dM evidence already collected by the metadata probe.
+      // Keep macro definitions and their continuations in reported order;
+      // wrapper progress messages and verbose tool paths are not macro inputs.
+      if (text.size() > 1024 * 1024) return std::nullopt;
+      std::string material{"native-compiler-predefines-v1\n"};
+      bool found = false, continuation = false;
+      for (std::size_t offset = 0; offset < text.size();)
+      {
+        const auto end = text.find('\n', offset);
+        auto line = text.substr(offset, end == std::string_view::npos ? text.size() - offset : end - offset);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (continuation || line.starts_with("#define "))
+        {
+          found = true;
+          material += std::to_string(line.size()) + ":";
+          material.append(line); material.push_back('\n');
+          continuation = !line.empty() && line.back() == '\\';
+        }
+        if (end == std::string_view::npos) break;
+        offset = end + 1;
+      }
+      if (!found || continuation) return std::nullopt;
+      return sha256_hex(material);
+    }
+
     static NativeDataLayout compiler_data_layout(std::string_view text)
     {
       NativeDataLayout layout;
@@ -389,8 +416,9 @@ namespace vix::engine::native
           {
             const auto cached = input ? nlohmann::json::parse(*input, nullptr, false, true) : nlohmann::json{};
             if (cached.is_object() && !cached.is_discarded() &&
-                cached.value("schema", std::string{}) == "native-toolchain-identity-v6" &&
+                cached.value("schema", std::string{}) == "native-toolchain-identity-v7" &&
                 cached.value("probe_environment", std::string{}) == probeEnvironmentIdentity &&
+                cached.value("working_directory", std::string{}) == workingRoot.generic_string() &&
                 cached.value("compiler_path", std::string{}) == identity.compilerPath &&
                 cached.value("executable_size", std::uintmax_t{}) == identity.executableSize &&
                 cached.value("executable_mtime_ticks", std::int64_t{}) == identity.executableMtimeTicks &&
@@ -400,7 +428,8 @@ namespace vix::engine::native
                 cached.contains("compiler_target") && cached.at("compiler_target").is_string() &&
                 cached.contains("cxx_standard_library") && cached.at("cxx_standard_library").is_string() &&
                 cached.contains("libstdcxx_abi") && cached.at("libstdcxx_abi").is_string() &&
-                cached.contains("data_layout") && cached.at("data_layout").is_object())
+                cached.contains("data_layout") && cached.at("data_layout").is_object() &&
+                cached.contains("predefined_macros_identity") && cached.at("predefined_macros_identity").is_string())
             {
               const auto &layout = cached.at("data_layout");
               const auto width = [&](const char *name) -> std::uint32_t {
@@ -426,7 +455,10 @@ namespace vix::engine::native
               const bool inputRecord = readInputs("probe_inputs", probeInputs.files, detail::CompilerProbeInputs::fileLimit, true) &&
                   readInputs("probe_observations", probeInputs.observations, detail::CompilerProbeInputs::observationLimit, false) &&
                   (mode == NativeToolchainProbeMode::compiler_only || (!probeInputs.files.empty() && !probeInputs.observations.empty()));
-              if (facts.valid() && inputRecord && probeInputs.matches(inputs))
+              const auto macros = cached.at("predefined_macros_identity").get<std::string>();
+              const bool validMacros = macros.size() == 64 && std::all_of(macros.begin(), macros.end(),
+                  [](char value) { return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'); });
+              if (facts.valid() && validMacros && inputRecord && probeInputs.matches(inputs))
               {
                 identity.dataLayout = std::move(facts);
                 identity.compilerFamily = cached.at("compiler_family").get<std::string>();
@@ -434,6 +466,7 @@ namespace vix::engine::native
                 identity.compilerTarget = cached.at("compiler_target").get<std::string>();
                 identity.cxxStandardLibrary = cached.at("cxx_standard_library").get<std::string>();
                 identity.libstdcxxAbi = cached.at("libstdcxx_abi").get<std::string>();
+                identity.predefinedMacrosIdentity = macros;
               }
             }
           }
@@ -506,6 +539,9 @@ namespace vix::engine::native
         result.output = observed.stdoutEvidence + observed.stderrEvidence;
         if (result.success())
         {
+          const auto predefines = compiler_predefines_identity(observed.stdoutEvidence);
+          if (!predefines) { identity.compilerFamily = "unknown"; return identity; }
+          identity.predefinedMacrosIdentity = *predefines;
           const std::string_view output{result.output};
           identity.dataLayout = compiler_data_layout(output);
           if (output.find("clang version ") != std::string_view::npos)
@@ -547,6 +583,7 @@ namespace vix::engine::native
           identity.compilerFamily = "unknown"; identity.compilerVersion = "unknown";
           identity.compilerTarget = "unknown"; identity.cxxStandardLibrary = "unknown";
           identity.libstdcxxAbi = "unknown"; identity.dataLayout = {}; identity.executableContentIdentity.clear();
+          identity.predefinedMacrosIdentity.clear();
           return identity;
         }
       }
@@ -569,8 +606,9 @@ namespace vix::engine::native
         try
         {
           nlohmann::json cached{
-            {"schema", "native-toolchain-identity-v6"},
+            {"schema", "native-toolchain-identity-v7"},
             {"probe_environment", probeEnvironmentIdentity},
+            {"working_directory", workingRoot.generic_string()},
             {"compiler_path", identity.compilerPath},
             {"executable_size", identity.executableSize},
             {"executable_mtime_ticks", identity.executableMtimeTicks},
@@ -580,6 +618,7 @@ namespace vix::engine::native
             {"compiler_target", identity.compilerTarget},
             {"cxx_standard_library", identity.cxxStandardLibrary},
             {"libstdcxx_abi", identity.libstdcxxAbi},
+            {"predefined_macros_identity", identity.predefinedMacrosIdentity},
             {"data_layout", {{"pointer_bytes", identity.dataLayout.pointerBytes}, {"long_bytes", identity.dataLayout.longBytes},
               {"char_bits", identity.dataLayout.charBits}, {"byte_order", identity.dataLayout.byteOrder},
               {"arm_calling_convention", identity.dataLayout.armCallingConvention}}}};
@@ -602,6 +641,7 @@ namespace vix::engine::native
         tool.cxxStandardLibrary + "\n" + tool.libstdcxxAbi + "\n" + std::to_string(tool.executableSize) + ":" + std::to_string(tool.executableMtimeTicks);
     if (!tool.executableContentIdentity.empty()) result += "\ncompiler-content-v1:" + tool.executableContentIdentity;
     result += "\n" + tool.dataLayout.identity();
+    if (!tool.predefinedMacrosIdentity.empty()) result += "\ncompiler-predefines-v1:" + tool.predefinedMacrosIdentity;
     for (const auto &[path, hash] : tool.probeInputHashes)
       result += "\nprobe-input:" + std::to_string(path.generic_string().size()) + ":" + path.generic_string() + ":" + hash;
     return result;

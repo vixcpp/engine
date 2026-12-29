@@ -51,6 +51,16 @@ int main()
   const auto address = make_native_build_state_context(root, "Release", "host", tools,
       "native-engine", SanitizerMode::Address);
   assert(context.id != address.id);
+  auto macroTools = tools;
+  macroTools.predefinedMacrosIdentity = sha256_hex("#define SELECTED 41\n");
+  const auto macroContext = make_native_build_state_context(root, "Release", "host", macroTools,
+      "native-engine", SanitizerMode::None);
+  assert(macroContext.id != context.id);
+  macroTools.predefinedMacrosIdentity = sha256_hex("#define SELECTED 42\n");
+  const auto changedMacros = make_native_build_state_context(root, "Release", "host", macroTools,
+      "native-engine", SanitizerMode::None);
+  assert(changedMacros.id != macroContext.id);
+  assert(native_build_context_metadata(changedMacros, "").find(macroTools.predefinedMacrosIdentity) != std::string::npos);
   std::string error;
   assert(reset_native_build_state_context(context, error));
   const auto marker = context.backendDir / "owned";

@@ -45,6 +45,11 @@ namespace vix::engine::native
     // bind those facts to this operation and are rechecked before publication.
     std::map<std::filesystem::path, std::string> probeInputHashes{};
     std::map<std::filesystem::path, std::string> probeObservations{};
+    // SHA-256 of macro directives and continuations retained from the existing
+    // metadata probe, excluding unrelated wrapper progress messages. Captures
+    // observed wrapper/predefine changes beyond the
+    // separately interpreted ABI facts; not a hermetic compiler-input closure.
+    std::string predefinedMacrosIdentity{};
   };
 
   struct NativeBuildStateContext
