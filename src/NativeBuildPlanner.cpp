@@ -184,7 +184,7 @@ namespace vix::engine::native
     std::string compiler_environment_identity(std::string_view compiler,
         const process::ObservationOptions *observation, const fs::path &workingDirectory,
         const NativeToolchainEnvironment *environment, InputFingerprintSession *fingerprints,
-        std::map<fs::path, std::string> *toolObservations)
+        std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget)
     {
       std::string material;
       for (const char *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH",
@@ -216,7 +216,7 @@ namespace vix::engine::native
           }
       }
       material += "linker_file=" + vix::engine::linker_file_identity(compiler, linker,
-          linkOptions, observation, workingDirectory, environment, fingerprints, toolObservations) + "\n";
+          linkOptions, observation, workingDirectory, environment, fingerprints, toolObservations, false, compilerTarget) + "\n";
       return material;
     }
 
@@ -776,7 +776,7 @@ namespace vix::engine::native
     for (const auto &selection : snapshot.linkerSelections)
     {
       const auto actual = linker_file_identity(selection.compiler, selection.selection, selection.searchOptions,
-          observation, selection.workingDirectory, selection.environment ? &*selection.environment : nullptr, &inputs, nullptr, true);
+          observation, selection.workingDirectory, selection.environment ? &*selection.environment : nullptr, &inputs, nullptr, true, selection.compilerTarget, selection.evidence);
       if (actual != selection.identity || actual.starts_with("unresolved-") ||
           actual.starts_with("unresolved:") || actual.starts_with("unstable-or-unreadable-tool:") || actual.starts_with("unreadable:"))
       { diagnostic = "native linker selection changed or cannot be verified after observation: " + selection.compiler; return false; }
@@ -792,7 +792,8 @@ namespace vix::engine::native
       const bool sameEnvironment = (!previous.environment && !selected.environment) ||
           (previous.environment && selected.environment && previous.environment->variables == selected.environment->variables);
       if (previous.compiler != selected.compiler || previous.selection != selected.selection ||
-          previous.searchOptions != selected.searchOptions || previous.workingDirectory != selected.workingDirectory || !sameEnvironment) continue;
+          previous.searchOptions != selected.searchOptions || previous.workingDirectory != selected.workingDirectory ||
+          previous.compilerTarget != selected.compilerTarget || previous.evidence != selected.evidence || !sameEnvironment) continue;
       if (previous.identity != selected.identity) snapshot.linkerSelectionsComplete = false;
       return;
     }
@@ -804,6 +805,7 @@ namespace vix::engine::native
       std::string &diagnostic, InputFingerprintSession &observations, bool checkNamespaces = true,
       const process::ObservationOptions *observation = nullptr)
   {
+    if (!namespace_observations_match(snapshot.toolFileObservations, observations, diagnostic, "tool input")) return false;
     if (!native_inputs_match(snapshot.configurationInputs, diagnostic, &observations)) return false;
     for (const auto &[file, expected] : snapshot.files)
     {
@@ -844,7 +846,7 @@ namespace vix::engine::native
         { diagnostic = names->issue().empty() ? "native include search path changed during compilation or after observation" : names->issue(); return false; }
       }
     }
-    return true;
+    return namespace_observations_match(snapshot.toolFileObservations, observations, diagnostic, "tool input");
   }
   bool native_input_snapshot_matches(const NativeBuildInputSnapshot &snapshot, std::string &diagnostic,
       const process::ObservationOptions *observation)
@@ -879,16 +881,16 @@ namespace vix::engine::native
   std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation, const fs::path &workingDirectory,
       const NativeToolchainIdentity *cToolchain, const NativeToolchainEnvironment *environment,
-      InputFingerprintSession *fingerprints, std::map<fs::path, std::string> *toolObservations)
+      InputFingerprintSession *fingerprints, std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget)
   {
-    std::string material = compiler_environment_identity(compiler, observation, workingDirectory, environment, fingerprints, toolObservations);
+    std::string material = compiler_environment_identity(compiler, observation, workingDirectory, environment, fingerprints, toolObservations, compilerTarget);
     if (cToolchain)
     {
       material += "\nC=" + cToolchain->compilerPath + "\n" + cToolchain->compilerFamily + "\n" +
           cToolchain->compilerVersion + "\n" + cToolchain->compilerTarget + "\n" +
           executable_file_identity(cToolchain->compilerPath, workingDirectory, environment, fingerprints, toolObservations) + "\n";
       if (cToolchain->compilerPath != compiler)
-        material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory, environment, fingerprints, toolObservations);
+        material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory, environment, fingerprints, toolObservations, cToolchain->compilerTarget);
     }
     if (environment) material += "\nclosed-environment=" + environment->identity();
     return material;
@@ -1347,7 +1349,7 @@ namespace vix::engine::native
              : fs::absolute(sdkPrefix).lexically_normal().generic_string()) +
         "\n" + (sdkUsage ? sdkUsage->fingerprint : std::string{}) +
         "\n" + native_compiler_environment_identity(plan.compiler, observation, plan.projectRoot, cToolchain, environment,
-            &toolFingerprints, compilerObservations.get()));
+            &toolFingerprints, compilerObservations.get(), targetToolchain ? targetToolchain->compilerTarget : std::string{}));
     plan.configurationIdentity = buildFingerprint;
     const auto operation =
         std::to_string(
@@ -2288,12 +2290,13 @@ namespace vix::engine::native
         std::string linker;
         for (const auto &option : linkArgv) if (option.starts_with("-fuse-ld=")) linker = option.substr(9);
         const auto toolIdentity = linker_file_identity(linkArgv.front(), linker, toolOptions, observation, plan.projectRoot, environment,
-            &toolFingerprints, compilerObservations.get(), true);
+            &toolFingerprints, compilerObservations.get(), true, targetToolchain ? targetToolchain->compilerTarget : std::string{});
         NativeBuildInputSnapshot::LinkerSelection selectedTool;
         selectedTool.compiler = linkArgv.front(); selectedTool.selection = linker;
         selectedTool.searchOptions = std::move(toolOptions); selectedTool.workingDirectory = plan.projectRoot;
         if (environment) selectedTool.environment = *environment;
         selectedTool.identity = toolIdentity;
+        if (targetToolchain) selectedTool.compilerTarget = targetToolchain->compilerTarget;
         retain_linker_selection(plan.inputSnapshot, std::move(selectedTool));
         signatureParts.push_back(toolIdentity);
       }

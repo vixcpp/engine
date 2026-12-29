@@ -1,5 +1,6 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ToolIdentity.hpp>
+#include <vix/engine/CompileCommands.hpp>
 #include <vix/env/Env.hpp>
 #include <algorithm>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <sstream>
 #include <thread>
 namespace fs = std::filesystem;
 using namespace vix::engine;
@@ -79,8 +81,14 @@ namespace
     {
       Environment mode("VIX_TOOL_IDENTITY_QUERY_MODE", "input");
       process::ObservationOptions options; options.standardInput = "caller input must not enter a tool query";
+      std::atomic<unsigned> leaked{0};
+      options.inheritOutput = true;
+      options.sink = {&leaked, [](void *context, process::OutputStream, std::string_view) noexcept {
+        static_cast<std::atomic<unsigned> *>(context)->fetch_add(1); return true;
+      }};
       require(linker_file_identity(self.string(), "", {}, &options, root.path) == executable_file_identity(tool.string()),
           "linker query did not own empty input or preserve its working directory");
+      require(leaked.load() == 0, "linker metadata leaked into the caller's terminal sink");
     }
     {
       Environment mode("VIX_TOOL_IDENTITY_QUERY_MODE", "timeout");
@@ -95,6 +103,68 @@ namespace
           "a truncated linker query supplied accepted tool facts");
     }
   }
+#if defined(VIX_ENGINE_TEST_FOREIGN_CLANG)
+  void foreign_linker_queries(const fs::path &self)
+  {
+    Root root;
+    const auto previousPath = vix::env::get("PATH");
+    Environment searchPath("PATH", root.path.string() + ":" + (previousPath ? previousPath.value() : std::string{}));
+    for (const auto *name : {"ld", "ld.lld", "ld64.lld", "lld-link", "link.exe", "wasm-ld"})
+      fs::create_symlink(self, root.path / name);
+    for (const auto *triple : {"x86_64-unknown-linux-gnu", "arm64-apple-darwin", "x86_64-pc-windows-msvc", "wasm32-unknown-wasi", "aarch64-unknown-linux-android24"})
+    {
+      const auto compiler = root.path / (std::string{triple} + "-clang++");
+      fs::create_symlink(VIX_ENGINE_TEST_FOREIGN_CLANG, compiler);
+      for (const auto *selection : {"", "lld"})
+      {
+        process::Command command; command.argv = {compiler.string(), "-###", "-nostdlib"};
+        if (*selection) command.argv.push_back("-fuse-ld=" + std::string{selection});
+        const auto output = root.path / "owned probe.exe";
+        command.argv.insert(command.argv.end(), {"-x", "c++", "-", "-o", output.string()});
+        command.workingDirectory = root.path;
+        command.environment = {{"LC_ALL", "C"}};
+        process::ObservationOptions options; options.standardInput = std::string_view{};
+        options.ownProcessGroup = true; options.retireDescendantsOnExit = true;
+        options.timeout = std::chrono::seconds{5}; options.retainedBytes = 1024 * 1024;
+        const auto observed = process::observe(command, options);
+        require(observed.started && observed.exitCode == 0 && observed.evidenceComplete && observed.captureComplete,
+            "real Clang linker-selection evidence was unavailable");
+        std::istringstream lines(observed.stdoutEvidence + observed.stderrEvidence);
+        std::string line, selected;
+        while (std::getline(lines, line))
+        {
+          if (line.empty() || (line.front() != ' ' && line.front() != '\t')) continue;
+          const auto arguments = parse_compile_command_arguments(line);
+          if (!arguments || arguments->empty() || std::find(arguments->begin(), arguments->end(), "-cc1") != arguments->end()) continue;
+          if (std::find(arguments->begin(), arguments->end(), output.string()) != arguments->end() ||
+              std::find(arguments->begin(), arguments->end(), "-out:" + output.string()) != arguments->end())
+            selected = arguments->front();
+        }
+        require(!selected.empty(), "real driver did not report a link command with the owned output");
+        if (!resolve_executable_on_path(selected, root.path))
+        {
+          const fs::path name{selected};
+          require(!name.empty() && !name.has_parent_path() && name != "." && name != "..",
+              "driver selected an unavailable absolute tool; the fixture cannot substitute it");
+          fs::create_symlink(self, root.path / name);
+          // Some distributions select a versioned wasm-ld. Make that explicit
+          // fixture available and reobserve its selection through the real driver.
+        }
+        const auto expected = executable_file_identity(selected, root.path);
+        require(!expected.starts_with("unresolved:") && !expected.starts_with("unreadable:") &&
+            !expected.starts_with("unstable-or-unreadable-tool:"), "foreign linker fixture has no verified tool bytes");
+        const auto identity = linker_file_identity(compiler.string(), selection, {}, &options, root.path, nullptr, nullptr, nullptr, false, triple);
+        if (identity != expected) std::cerr << triple << " selection=" << selection << " actual=" << identity << " expected=" << expected << '\n';
+        require(identity == expected, "tool identity did not bind the program actually selected by the foreign driver");
+        require(!fs::exists(output), "linker metadata executed a build or contaminated the source fixture");
+      }
+    }
+    require(linker_executable_name("lld", "arm64-apple-darwin") == "ld64.lld" &&
+        linker_executable_name("lld", "x86_64-pc-windows-msvc") == "lld-link" &&
+        linker_executable_name("", "wasm32-unknown-wasi") == "wasm-ld" &&
+        linker_executable_name("lld", "unknown").empty(), "nominal linker naming lost its explicit target contract");
+  }
+#endif
 #if defined(VIX_ENGINE_TEST_ID_CXX) && defined(VIX_ENGINE_TEST_ID_LD)
   void integration(const fs::path &self)
   {
@@ -323,6 +393,9 @@ int main(int argc, char **argv)
   { selection_integration(fs::absolute(argv[0])); return 0; }
 #endif
   const bool integrationOnly = argc == 2 && std::string_view{argv[1]} == "--integration";
+#if defined(VIX_ENGINE_TEST_FOREIGN_CLANG)
+  if (!integrationOnly) foreign_linker_queries(fs::absolute(argv[0]));
+#endif
   if (!integrationOnly) { primitive(fs::absolute(argv[0])); queries(fs::absolute(argv[0])); }
 #if defined(VIX_ENGINE_TEST_ID_CXX) && defined(VIX_ENGINE_TEST_ID_LD)
   integration(fs::absolute(argv[0]));

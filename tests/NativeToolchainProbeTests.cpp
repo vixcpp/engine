@@ -3,6 +3,7 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
 #include <chrono>
+#include <atomic>
 #include <bit>
 #include <climits>
 #include <cstdlib>
@@ -84,6 +85,11 @@ int main(int argc, char **argv)
   fs::copy_file(fs::absolute(argv[0]), compiler);
   vix::engine::process::ObservationOptions observation;
   observation.standardInput = "unrelated caller input";
+  std::atomic<unsigned> leaked{0};
+  observation.inheritOutput = true;
+  observation.sink = {&leaked, [](void *context, vix::engine::process::OutputStream, std::string_view) noexcept {
+    static_cast<std::atomic<unsigned> *>(context)->fetch_add(1); return true;
+  }};
   observation.timeout = std::chrono::seconds{2};
   const auto identity = n::native_toolchain_identity(project.path, compiler.string(), &observation,
       n::NativeLanguage::cxx, nullptr, state.path);
@@ -93,6 +99,7 @@ int main(int argc, char **argv)
   require(identity.dataLayout.valid() && identity.dataLayout.pointerBytes == sizeof(void *) &&
       identity.dataLayout.longBytes == sizeof(long) && identity.dataLayout.charBits == CHAR_BIT,
       "compiler data layout was not established from the complete macro evidence");
+  require(leaked.load() == 0, "compiler metadata leaked into the caller terminal sink");
   const auto evidence = read(tools.path / "probe-record");
   require(evidence.starts_with(project.path.generic_string() + "\n0\n"),
       "compiler probe inherited caller stdin or the wrong working directory");

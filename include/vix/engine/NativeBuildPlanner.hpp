@@ -20,7 +20,7 @@
 #include <vix/engine/ExecutionResult.hpp>
 #include <vix/engine/SanitizerMode.hpp>
 
-namespace vix::engine { class InputFingerprintSession; }
+namespace vix::engine { class InputFingerprintSession; enum class LinkerIdentityEvidence; }
 namespace vix::engine::native
 {
   struct NativeToolchainIdentity;
@@ -61,6 +61,8 @@ namespace vix::engine::native
       std::filesystem::path workingDirectory;
       std::optional<NativeToolchainEnvironment> environment;
       std::string identity;
+      std::string compilerTarget{};
+      vix::engine::LinkerIdentityEvidence evidence{};
     };
     // Existing ObjectCache input identity, not metadata-only persistent trust.
     std::map<std::filesystem::path, std::string> files;
@@ -83,6 +85,8 @@ namespace vix::engine::native
     // does not prove that the driver's ordered search still selects it.
     std::vector<LinkerSelection> linkerSelections{};
     bool linkerSelectionsComplete{true};
+    // Optional operation-scoped tool witnesses, never persistent content trust.
+    std::shared_ptr<const std::map<std::filesystem::path, std::string>> toolFileObservations{};
   };
 
   struct NativeGeneratedTargetInputs
@@ -250,7 +254,8 @@ namespace vix::engine::native
       const NativeToolchainIdentity *cToolchain = nullptr,
       const NativeToolchainEnvironment *environment = nullptr,
       InputFingerprintSession *fingerprints = nullptr,
-      std::map<std::filesystem::path, std::string> *toolObservations = nullptr);
+      std::map<std::filesystem::path, std::string> *toolObservations = nullptr,
+      std::string_view compilerTarget = {});
 
   // Plans validated package-free native manifest targets into Engine tasks.
   // Optional compilerInputs share verified tool bytes from the same planning

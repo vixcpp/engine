@@ -401,6 +401,7 @@ namespace vix::engine::native
         // caller's program input, and retire descendants before accepting facts.
         auto options = observation ? *observation : process::ObservationOptions{};
         options.standardInput = std::string_view{};
+        options.inheritOutput = false; options.sink = {};
         options.ownProcessGroup = true;
         options.retireDescendantsOnExit = true;
         options.retainedBytes = std::min(options.retainedBytes, std::size_t{1024 * 1024});

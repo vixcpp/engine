@@ -238,6 +238,17 @@ cancelled result and retires the owned metadata process. Generic tool identity
 lookups keep script execution disabled; native callers explicitly enable
 metadata queries after qualifying a GNU-compatible driver.
 
+Foreign GNU-compatible drivers resolve their linker through the command reported
+by `-###`, rather than assuming that every LLVM target uses `ld.lld`. This also
+preserves versioned WebAssembly linker selections. Callers can explicitly request
+this evidence with `LinkerIdentityEvidence::driver_command`; GCC link-wrapper
+observations bind both `collect2` and its selected GNU linker. These dry-run
+queries use an operation-owned output path, suppress terminal output and retire
+their descendants. They identify tools, not platform SDK compatibility.
+Optional `NativeBuildInputSnapshot::toolFileObservations` retain operation-scoped
+file witnesses for frontends that also need validation before cache reuse and
+after compilation. They are not persistent trust records.
+
 GCC/Clang identity probes use an explicitly empty stdin stream and run from the
 owning project directory, independently of frontend stdin. The observation is
 bounded to 1 MiB and at most 15 seconds; tighter caller limits remain effective.

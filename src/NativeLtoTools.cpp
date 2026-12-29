@@ -1,4 +1,5 @@
 #include "NativeLtoTools.hpp"
+#include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/CompileCommands.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -14,32 +15,6 @@ namespace vix::engine::native::detail
 {
   namespace
   {
-    // A selected compiler wrapper may ignore -###. Even then its explicit
-    // output belongs to this operation, never to the project source tree.
-    struct ToolQueryDirectory
-    {
-      std::filesystem::path path;
-      ToolQueryDirectory()
-      {
-        namespace fs = std::filesystem;
-        std::error_code error;
-        const auto parent = fs::temp_directory_path(error);
-        if (error) return;
-        for (unsigned attempt = 0; attempt < 100; ++attempt)
-        {
-          const auto candidate = parent / ("vix-lto-query-" +
-              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(attempt));
-          if (fs::create_directory(candidate, error)) { path = candidate; return; }
-          if (error && error != std::errc::file_exists) return;
-          error.clear();
-        }
-      }
-      ~ToolQueryDirectory()
-      { if (!path.empty()) { std::error_code error; std::filesystem::remove_all(path, error); } }
-      ToolQueryDirectory(const ToolQueryDirectory &) = delete;
-      ToolQueryDirectory &operator=(const ToolQueryDirectory &) = delete;
-    };
-
     bool complete_tool_observation(const process::Observation &observed)
     {
       return observed.started && observed.exitCode == 0 && !observed.terminatingSignal && !observed.timedOut &&
@@ -113,7 +88,7 @@ namespace vix::engine::native::detail
     };
     if (!admit(fs::path{compiler}, true))
     { result.issue = "cannot verify the interprocedural optimization compiler"; return result; }
-    ToolQueryDirectory temporary;
+    CompilerToolQueryDirectory temporary;
     if (temporary.path.empty())
     { result.issue = "cannot create an isolated interprocedural optimization observation directory"; return result; }
     process::Command query;
@@ -209,7 +184,7 @@ namespace vix::engine::native::detail
       std::string linker;
       for (const auto &option : linkOptions)
         if (option.starts_with("-fuse-ld=")) linker = option.substr(9);
-      for (const auto &tool : {std::string{"lto1"}, std::string{"lto-wrapper"}, linker_executable_name(linker)})
+      for (const auto &tool : {std::string{"lto1"}, std::string{"lto-wrapper"}, linker_executable_name(linker, identity.compilerTarget)})
       {
         const auto selected = selectedTool(tool);
         if (!selected || !admit(*selected, true))

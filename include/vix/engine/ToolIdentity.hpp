@@ -12,11 +12,13 @@
 
 #include <vix/engine/ExecutableLookup.hpp>
 #include <vix/engine/NativeToolchainEnvironment.hpp>
+#include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/engine/ObjectCache.hpp>
 
 namespace vix::engine
 {
+  enum class LinkerIdentityEvidence { platform_default, driver_command };
   namespace detail
   {
     inline void append_compiler_tool_search_options(std::vector<std::string> &arguments,
@@ -30,13 +32,28 @@ namespace vix::engine
     }
   }
 
-  inline std::string linker_executable_name(std::string_view selection)
+  // Nominal target-specific names, not proof of a selected tool. Foreign
+  // drivers can choose versioned tools; linker_file_identity observes their
+  // actual link command. An absent target preserves legacy GNU/ELF lookup.
+  inline std::string linker_executable_name(std::string_view selection, std::string_view compilerTarget = {})
   {
+    const auto platform = native::native_source_platform_from_compiler_target(compilerTarget);
+    if (!compilerTarget.empty() && (!platform.operatingSystem || !platform.architecture)) return {};
+    const auto abi = compilerTarget.substr(compilerTarget.rfind('-') == std::string_view::npos ? 0 : compilerTarget.rfind('-') + 1);
+    const bool msvc = platform.operatingSystem == native::NativeOperatingSystem::windows &&
+        (abi == "msvc" || (abi.starts_with("msvc") && abi.size() > 4 && abi[4] >= '0' && abi[4] <= '9'));
     if (selection == "mold") return "ld.mold";
-    if (selection == "lld") return "ld.lld";
+    if (selection == "lld")
+    {
+      if (platform.operatingSystem == native::NativeOperatingSystem::macos) return "ld64.lld";
+      if (platform.operatingSystem == native::NativeOperatingSystem::wasi) return "wasm-ld";
+      return msvc ? "lld-link" : "ld.lld";
+    }
     if (selection == "bfd") return "ld.bfd";
     if (selection == "gold") return "ld.gold";
-    return selection.empty() ? "ld" : std::string{selection};
+    if (!selection.empty()) return std::string{selection};
+    if (platform.operatingSystem == native::NativeOperatingSystem::wasi) return "wasm-ld";
+    return msvc ? "link.exe" : "ld";
   }
 
   inline std::string executable_file_identity(std::string_view name,
@@ -84,7 +101,7 @@ namespace vix::engine
   // Generic identity lookups do not execute arbitrary script wrappers. Native
   // planning can opt in after qualifying a GNU-compatible compiler: those
   // explicit metadata queries own empty stdin, bounded capture and cancellation.
-  inline std::string linker_file_identity(std::string_view compiler,
+  std::string linker_file_identity(std::string_view compiler,
                                           std::string_view selection,
                                           const std::vector<std::string> &linkOptions = {},
                                           const process::ObservationOptions *observation = nullptr,
@@ -92,58 +109,10 @@ namespace vix::engine
                                           const native::NativeToolchainEnvironment *environment = nullptr,
                                           InputFingerprintSession *fingerprints = nullptr,
                                           std::map<std::filesystem::path, std::string> *observations = nullptr,
-                                          bool allowScriptQuery = false)
-  {
-    if (compiler.empty()) return "unresolved-compiler-linker";
-#ifdef _WIN32
-    (void)linkOptions;
-    (void)observation;
-    (void)workingDirectory;
-    (void)environment;
-    (void)fingerprints;
-    (void)observations;
-    (void)allowScriptQuery;
-    return "compiler-selected:" + std::string{compiler} + ':' + std::string{selection};
-#else
-    const std::string linker = linker_executable_name(selection);
-    const auto selectedCompiler = native::resolve_native_executable(
-        std::filesystem::path{compiler}, workingDirectory, environment);
-    if (!selectedCompiler)
-      return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
-    std::ifstream input(*selectedCompiler, std::ios::binary);
-    char magic[2]{};
-    if (input.read(magic, sizeof(magic)) && magic[0] == '#' && magic[1] == '!' && !allowScriptQuery)
-      return "compiler-script-linker:" + executable_file_identity(compiler, workingDirectory, environment, fingerprints, observations) + ':' + linker;
-    vix::engine::process::Command query;
-    query.argv = {selectedCompiler->string()};
-    query.workingDirectory = workingDirectory;
-    detail::append_compiler_tool_search_options(query.argv, linkOptions);
-    query.argv.push_back("-print-prog-name=" + linker);
-    query.environment.emplace_back("LC_ALL", "C");
-    if (environment) environment->apply(query);
-    query.mergeStdErr = false;
-    // A metadata query owns its input and descendants just like the compiler
-    // probe. Never inherit user input or accept truncated/incomplete facts.
-    auto options = observation ? *observation : process::ObservationOptions{};
-    options.standardInput = std::string_view{};
-    options.inheritOutput = false;
-    options.ownProcessGroup = true;
-    options.retireDescendantsOnExit = true;
-    options.retainedBytes = std::min(options.retainedBytes, std::size_t{1024 * 1024});
-    if (options.timeout == std::chrono::milliseconds::zero() || options.timeout > std::chrono::seconds{15})
-      options.timeout = std::chrono::seconds{15};
-    const auto result = process::observe(query, options);
-    if (!result.started || result.exitCode != 0 || !result.evidenceComplete || !result.captureComplete ||
-        !result.inputComplete || result.interrupted || result.timedOut)
-      return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
-    std::string selected = result.stdoutEvidence;
-    const auto end = selected.find_first_of("\r\n");
-    if (end != std::string::npos) selected.resize(end);
-    if (selected.empty())
-      return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
-    return executable_file_identity(selected, workingDirectory, environment, fingerprints, observations);
-#endif
-  }
+                                          bool allowScriptQuery = false,
+                                          std::string_view compilerTarget = {},
+                                          LinkerIdentityEvidence evidence = LinkerIdentityEvidence::platform_default);
+
 }
 
 #endif
