@@ -1,3 +1,4 @@
+#include "EnvGuard.hpp"
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/Process.hpp>
@@ -95,7 +96,8 @@ void run(const fs::path &path, const fs::path &root, int expected)
 } // namespace
 int main()
 {
-  Root root, runtime;
+  Root root, runtime, cache;
+  tests::EnvGuard home("HOME"); home.set(cache.path.string());
   write(root.path / "value.hpp", "inline constexpr int value=41;\n");
   write(root.path / "core.cpp", "#include \"value.hpp\"\nint answer(){return value;}\n");
   write(root.path / "main.cpp", "#include <cstdio>\nint answer();int main(){if(auto "
@@ -214,10 +216,12 @@ sources=["core.cpp"]
           "combined requests lost the distinction between compiler listing, linked artifact, map and disassembly");
   request.controls.emit = n::parse_native_artifact_selection("disassembly").kinds;
   request.target = "core";
-  const auto unsupported = engine.build(request);
-  require(!unsupported.success() && unsupported.execution.tasksRun == 0 &&
-              unsupported.diagnostic.find("archives") != std::string::npos,
-          "archive inspection was accepted without a qualified machine/archive policy");
+  const auto archive = engine.build(request);
+  check(archive);
+  require(disassembly(archive).source.extension() == ".a" &&
+      disassembly(archive).producer.find("archive") != std::string::npos &&
+      read(disassembly(archive).path).find("answer") != std::string::npos,
+      "native archive inspection lost its member code or actual input provenance");
   request.target = "shared";
   const auto shared = engine.build(request);
   check(shared);

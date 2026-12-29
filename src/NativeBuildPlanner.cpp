@@ -1053,8 +1053,8 @@ namespace vix::engine::native
         if (!controls.compilerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library))
         { plan.issues.push_back("compiler arguments require a locally compiled selected target: " + name); return plan; }
         if (requests_native_artifact(controls, NativeArtifactKind::disassembly) &&
-            (target.artifact || target.kind == TargetKind::interface_library || (target.kind == TargetKind::static_library && !objectDisassembly)))
-        { plan.issues.push_back("disassembly currently requires a locally linked executable or shared library; archives, interfaces and imports are unsupported by this inspection backend: " + name); return plan; }
+            target.kind == TargetKind::interface_library)
+        { plan.issues.push_back("disassembly requires a machine artifact; interface targets have no machine code: " + name); return plan; }
         if (requests_native_artifact(controls, NativeArtifactKind::link_map) &&
             (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
         { plan.issues.push_back("link-map requires a selected executable or shared-library link, not an archive or import: " + name); return plan; }
@@ -1062,7 +1062,7 @@ namespace vix::engine::native
         { plan.issues.push_back("linker arguments require a selected executable or shared-library link, not an archive or import: " + name); return plan; }
         if (controls.emit && (target.artifact || target.kind == TargetKind::interface_library))
           for (const auto category : *controls.emit)
-            if (category != NativeArtifactKind::artifact || target.kind == TargetKind::interface_library)
+            if ((category != NativeArtifactKind::artifact && category != NativeArtifactKind::disassembly) || target.kind == TargetKind::interface_library)
             { plan.issues.push_back("selected target does not produce the requested artifact category: " + name + ": " + std::string{to_string(category)}); return plan; }
       }
     for (const auto &name : selected)
@@ -2516,14 +2516,16 @@ namespace vix::engine::native
         if (!inspector) inspector = resolve_native_executable(llvmName, plan.projectRoot, environment);
       }
       else inspector = resolve_native_executable("objdump", plan.projectRoot, environment);
-      struct MachineInput { std::string target; fs::path path; };
+      struct MachineInput { std::string target; fs::path path; bool archive{false}; bool imported{false}; };
       std::vector<MachineInput> machineInputs;
       if (objectDisassembly)
       {
         for (const auto &artifact : plan.emittedArtifacts)
           if (artifact.category == NativeArtifactKind::object) machineInputs.push_back({artifact.target, artifact.path});
       }
-      else for (const auto &artifact : plan.artifacts) machineInputs.push_back({artifact.target, artifact.path});
+      else for (const auto &artifact : plan.artifacts)
+        machineInputs.push_back({artifact.target, artifact.path, artifact.kind == TargetKind::static_library,
+            targets.at(artifact.target)->artifact.has_value()});
       if (!inspector) plan.issues.push_back(cross ?
           "cross-target object disassembly requires a compatible llvm-objdump in the compiler directory or selected PATH" :
           "disassembly requires a compatible objdump executable in the selected tool environment");
@@ -2553,7 +2555,8 @@ namespace vix::engine::native
           task.generation = std::move(recipe);
           NativeEmittedArtifact emitted{NativeArtifactKind::disassembly, artifact.target, artifact.path, {},
               std::string{cross ? "llvm-objdump" : "objdump"} + (objectDisassembly ? " disassembly of the published native object" :
-                  " disassembly of the published native machine artifact"), plan.compilerIdentity,
+                  artifact.archive ? artifact.imported ? " disassembly of the imported native archive" : " disassembly of the published native archive" :
+                  artifact.imported ? " disassembly of the imported native machine artifact" : " disassembly of the published native machine artifact"), plan.compilerIdentity,
               std::string{profile}, plan.configurationIdentity, task.command, {}, {}};
           emitted.command.back() = artifact.path.string();
           std::size_t bytes = emitted.target.size() + emitted.source.string().size() + emitted.producer.size() +

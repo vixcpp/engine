@@ -105,6 +105,30 @@ sources=["first.cpp","second.cpp"]
     const auto incoherent = Engine{}.build(request);
     require(!incoherent.success() && incoherent.execution.tasksRun == 0 && incoherent.diagnostic.find("linker arguments") != std::string::npos,
         "object inspection silently consumed linker arguments");
+    request.controls = {};
+    const auto archived = Engine{}.build(request);
+    require(archived.success() && archived.plan.artifacts.size() == 1, "cannot produce the independent imported archive fixture");
+    fs::create_directory(root.path / "provided");
+    const auto importedFile = root.path / "provided/core.a";
+    fs::copy_file(archived.plan.artifacts.front().path, importedFile);
+    n::NativeProject imported;
+    imported.format = 2; imported.name = "imported-inspection";
+    n::NativeTarget target; target.name = "provided"; target.kind = n::TargetKind::static_library; target.artifact = "provided/core.a";
+    imported.targets.push_back(target);
+    request.sourceProject = imported; request.target = "provided";
+    request.controls.emit = n::parse_native_artifact_selection("disassembly").kinds;
+    const auto inspectedImport = Engine{}.build(request);
+    if (!inspectedImport.success()) std::cerr << inspectedImport.diagnostic << '\n';
+    require(inspectedImport.success() && inspectedImport.plan.tasks.empty() && inspectedImport.emittedArtifacts.size() == 1 &&
+        inspectedImport.emittedArtifacts.front().source == importedFile &&
+        inspectedImport.emittedArtifacts.front().producer.find("imported native archive") != std::string::npos,
+        "imported archive inspection compiled, linked or lost provider provenance");
+    const auto importDigest = sha256_file(importedFile);
+    require(importDigest && inspectedImport.emittedArtifacts.front().sourceContentIdentity == "sha256:" + *importDigest,
+        "imported archive inspection lost its actual content identity");
+    const auto warmImport = Engine{}.build(request);
+    require(warmImport.success() && warmImport.execution.tasksRun == 0,
+        "unchanged imported archive inspection repeated tool work");
     std::cout << "native multi-object inspection, warm reuse, A-B-A and corruption recovery passed\n";
   }
   catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

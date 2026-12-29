@@ -1678,8 +1678,10 @@ using `objdump -d` from the selected tool environment. It executes no user
 program. An explicit `object,disassembly` selection instead inspects each
 selected compilation object without linking or archiving. Cross objects use
 a compatible `llvm-objdump` from the compiler directory or selected PATH.
-Static archive inspection, interface libraries and imported artifacts remain
-unsupported. Its ordinary generated-file task
+Self-contained native archives and compatible imported static/shared libraries
+can also be inspected. Imported bytes retain provider provenance; inspection
+does not compile, relink or rewrite the provider's library. Interface targets
+have no machine code and are rejected. Its ordinary generated-file task
 binds the actual tool and machine-input SHA-256 identities, ordered arguments,
 environment and configuration; verified reports are reused without another
 inspection. The returned `sourceContentIdentity` identifies those machine bytes.

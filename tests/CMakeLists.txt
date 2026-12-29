@@ -495,7 +495,7 @@ add_test(NAME vix_engine_native_link_map_tests COMMAND vix_engine_native_link_ma
 set_tests_properties(vix_engine_native_link_map_tests PROPERTIES TIMEOUT 120)
 
 add_executable(vix_engine_native_disassembly_tests NativeDisassemblyTests.cpp)
-target_link_libraries(vix_engine_native_disassembly_tests PRIVATE vix::engine)
+target_link_libraries(vix_engine_native_disassembly_tests PRIVATE vix::engine vix::env)
 target_compile_definitions(vix_engine_native_disassembly_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
 add_test(NAME vix_engine_native_disassembly_tests COMMAND vix_engine_native_disassembly_tests)
 set_tests_properties(vix_engine_native_disassembly_tests PROPERTIES TIMEOUT 120)
