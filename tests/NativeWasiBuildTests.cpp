@@ -90,6 +90,11 @@ uses={private=["base"]}
           std::any_of(initial.plan.inputSnapshot.linkerSelections.begin(), initial.plan.inputSnapshot.linkerSelections.end(), [](const auto &tool) { return tool.selection == VIX_ENGINE_TEST_WASI_LINKER && !tool.identity.empty(); }), "WASI archive closure or selected tool inputs were omitted");
       const auto original = sha256_file(output);
       const auto warm = Engine{}.build(request); check(warm); require(warm.execution.tasksRun == 0, "unchanged WASI module repeated compilation/archive/link work");
+      auto vendorAlias = request;
+      vendorAlias.targetTriple = "wasm" + std::to_string(bits) + "-none-wasi";
+      const auto alias = Engine{}.build(vendorAlias); check(alias);
+      require(alias.context.id == initial.context.id && alias.execution.tasksRun == 0 && module(alias) == output,
+          "a vendor-only target assertion separated compatible WASI contexts or repeated work");
       auto inherited = request; inherited.controls.linkerArguments = {"-fuse-ld=" VIX_ENGINE_TEST_WASI_LINKER};
       ld.set("-nostdlib"); const auto inheritedBuild = Engine{}.build(inherited); check(inheritedBuild);
       const auto inheritedWarm = Engine{}.build(inherited); check(inheritedWarm);

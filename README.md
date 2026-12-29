@@ -127,7 +127,10 @@ auto result = vix::engine::Engine{}.build(request);
 ```
 
 The triple does not install a compiler, inject opaque target flags or select a
-runner. Both selected target drivers must report exactly that triple. Their
+runner. Both selected target drivers must match that triple, allowing only
+conventional optional vendor spelling differences. Architecture, ABI, Android
+API and WASI environment remain significant; contexts use observed target facts.
+Their
 source groups, language discovery, platform requirements and generator
 conditions use target facts. Host tools keep their own host compiler, profile
 and context; target artifacts are never run by `build`. An explicit assertion

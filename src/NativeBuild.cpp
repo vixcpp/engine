@@ -505,8 +505,8 @@ namespace vix::engine
           "Android target SDK headers or compiler facts could not be observed; intermediate-only emission does not establish final-link support" :
           "WASI target SDK headers or compiler facts could not be observed; compiler-only emission does not establish final-link support", ExecutionStatus::Unsupported, 2); return result; }
       const auto platform = native::native_linux_host_toolchain_compatible(tools)
-          ? native::native_platform_identity() : request.targetTriple.value_or(native::native_platform_identity());
-      if (request.targetTriple ? (tools.compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :
+          ? native::native_platform_identity() : tools.compilerTarget;
+      if (request.targetTriple ? (!native::native_compiler_targets_equivalent(*request.targetTriple, tools.compilerTarget) || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :
           !native::native_linux_host_toolchain_compatible(tools))
       { fail(result, "native compiler target and observed data layout must match the declared targetTriple; without it GCC or Clang must target the Linux host", ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
@@ -518,7 +518,7 @@ namespace vix::engine
             native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cTools && (!cTools->dataLayout.valid() || cTools->dataLayout != tools.dataLayout))
       { fail(result, "native C and C++ compiler data layouts must match the selected build context", ExecutionStatus::Unsupported, 2); return result; }
-      if (cTools && request.targetTriple && (cTools->compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))
+      if (cTools && request.targetTriple && (!native::native_compiler_targets_equivalent(*request.targetTriple, cTools->compilerTarget) || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))
       { fail(result, "native C compiler does not match targetTriple", ExecutionStatus::Unsupported, 2); return result; }
       const auto compiler = tools.compilerPath;
       const auto identity = native::native_toolchain_identity_material(tools);
