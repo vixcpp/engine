@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeArtifactNaming.hpp"
+#include <vix/engine/NativeArtifactInfo.hpp>
 #include "NativePathDefinitions.hpp"
 #include "IncludeNamespace.hpp"
 #include "ArtifactPublicationPaths.hpp"
@@ -1341,6 +1342,7 @@ namespace vix::engine::native
     { plan.issues.push_back("native compiler changed or cannot be observed reliably during planning"); return plan; }
     plan.compilerObservations = compilerObservations;
     const std::string buildFingerprint = sha256_hex(
+        std::string{"native-machine-output-validation-v1\n"} +
         (role == NativeBuildRole::host ? std::string{"host\n"} : std::string{}) + plan.compilerIdentity + "\ncompiler-content-v1:" + *compilerContent + ":" + *cCompilerContent + "\n" + std::string{profile} + "\n" +
         std::to_string(static_cast<int>(diagnostics)) + "\n" +
         plan.projectRoot.generic_string() + "\n" +
@@ -1576,6 +1578,9 @@ namespace vix::engine::native
           { plan.issues.push_back("thin archive imports require an explicit member input closure and are not supported"); return false; }
           if (archive.gcount() != static_cast<std::streamsize>(sizeof(magic)) || header != "!<arch>\n")
           { plan.issues.push_back("imported static library must be a self-contained archive"); return false; }
+          const auto machine = inspect_native_artifact(input);
+          if (const auto issue = native_artifact_target_issue(machine, selectedPlatform, true); !issue.empty())
+          { plan.issues.push_back("imported native library: " + name + ": " + issue); return false; }
         }
         const auto after = file_content_identity(input, {}, &inputFingerprints);
         if (!after || before != after)
@@ -2001,6 +2006,8 @@ namespace vix::engine::native
         publication.commandHash = cmdHash;
         publication.buildFingerprint = buildFingerprint;
         publication.compileObject = true;
+        publication.machineOutput = machineObject;
+        publication.machinePlatform = selectedPlatform;
         plan.publications.push_back(std::move(publication));
         if (machineObject)
         {
@@ -2437,6 +2444,9 @@ namespace vix::engine::native
         publication.commandHash = signature;
         publication.linkInputs = std::move(plannedInputs);
         publication.additionalOutputs = std::move(additionalOutputs);
+        publication.machineOutput = true;
+        publication.archiveOutput = target.kind == TargetKind::static_library;
+        publication.machinePlatform = selectedPlatform;
         plan.publications.push_back(std::move(publication));
         stablePublicationPaths.emplace(temporaryOutput.string(), targetOutput.string());
         executionArtifacts[name] = temporaryOutput;
@@ -2755,6 +2765,13 @@ namespace vix::engine::native
         discard_unpublished();
         return false;
       }
+      if (publication.machineOutput)
+        if (const auto issue = native_artifact_target_issue(inspect_native_artifact(publication.temporaryPath),
+                publication.machinePlatform, publication.archiveOutput); !issue.empty())
+        {
+          diagnostic = "native output is incompatible with its declared target: " + publication.taskId + ": " + issue;
+          discard_unpublished(); return false;
+        }
       for (const auto &output : publication.additionalOutputs)
         if (output.symbolicTarget)
         {

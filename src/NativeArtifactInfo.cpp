@@ -1,0 +1,290 @@
+#include <vix/engine/NativeArtifactInfo.hpp>
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <fstream>
+#include <limits>
+#include <span>
+#include <string_view>
+
+namespace vix::engine::native
+{
+  namespace
+  {
+    using Bytes = std::span<const unsigned char>;
+    std::uint64_t integer(Bytes bytes, std::size_t offset, std::size_t count, bool little = true)
+    {
+      std::uint64_t result = 0;
+      for (std::size_t index = 0; index < count; ++index)
+        result |= static_cast<std::uint64_t>(bytes[offset + index]) << (8 * (little ? index : count - index - 1));
+      return result;
+    }
+    std::optional<std::uint64_t> decimal(std::string_view text)
+    {
+      while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+      if (text.empty()) return std::nullopt;
+      std::uint64_t value = 0;
+      const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+      if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) return std::nullopt;
+      return value;
+    }
+    std::optional<NativeArchitecture> elf_arch(std::uint64_t machine)
+    {
+      switch (machine)
+      {
+      case 3: return NativeArchitecture::x86_32;
+      case 40: return NativeArchitecture::arm32;
+      case 62: return NativeArchitecture::x86_64;
+      case 183: return NativeArchitecture::aarch64;
+      case 243: return NativeArchitecture::riscv64;
+      default: return std::nullopt;
+      }
+    }
+    std::optional<NativeArchitecture> coff_arch(std::uint64_t machine)
+    {
+      switch (machine)
+      {
+      case 0x14c: return NativeArchitecture::x86_32;
+      case 0x8664: return NativeArchitecture::x86_64;
+      case 0x1c0: case 0x1c4: return NativeArchitecture::arm32;
+      case 0xaa64: return NativeArchitecture::aarch64;
+      default: return std::nullopt;
+      }
+    }
+    std::optional<NativeArchitecture> macho_arch(std::uint64_t machine)
+    {
+      switch (machine)
+      {
+      case 7: return NativeArchitecture::x86_32;
+      case 12: return NativeArchitecture::arm32;
+      case 0x1000007: return NativeArchitecture::x86_64;
+      case 0x100000c: return NativeArchitecture::aarch64;
+      default: return std::nullopt;
+      }
+    }
+    std::uint32_t machine_width(NativeArchitecture architecture)
+    { return architecture == NativeArchitecture::x86_32 || architecture == NativeArchitecture::arm32 ||
+        architecture == NativeArchitecture::wasm32 ? 4u : 8u; }
+
+    struct Reader
+    {
+      std::ifstream input;
+      std::uint64_t size{0};
+      std::size_t budget{16 * 1024 * 1024};
+      std::size_t members{0};
+      NativeArtifactInfo result;
+      explicit Reader(const std::filesystem::path &path)
+      {
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(path, error) || error)
+        { result.issue = "native artifact is not a readable regular file"; return; }
+        const auto length = std::filesystem::file_size(path, error);
+        if (error || length > static_cast<std::uintmax_t>(std::numeric_limits<std::streamoff>::max()))
+          result.issue = "native artifact length cannot be inspected";
+        else
+        {
+          size = static_cast<std::uint64_t>(length); input.open(path, std::ios::binary);
+          if (!input) result.issue = "native artifact is not a readable regular file";
+        }
+      }
+      bool fail(std::string text) { result.issue = std::move(text); return false; }
+      bool read(std::uint64_t offset, std::span<unsigned char> bytes)
+      {
+        if (bytes.size() > budget) return fail("native artifact inspection exceeds its header budget");
+        if (offset > size || bytes.size() > size - offset) return fail("native artifact header is truncated");
+        budget -= bytes.size(); input.clear(); input.seekg(static_cast<std::streamoff>(offset));
+        input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        return (input.gcount() == static_cast<std::streamsize>(bytes.size()) && !input.bad()) || fail("cannot read native artifact header");
+      }
+      bool machine(NativeObjectFormat format, std::optional<NativeArchitecture> architecture,
+          std::optional<std::uint32_t> width, std::string order)
+      {
+        result.machineEvidenceComplete = result.machineEvidenceComplete && architecture.has_value() && width.has_value();
+        NativeMachineInfo entry{format, architecture, width, std::move(order)};
+        if (std::none_of(result.machines.begin(), result.machines.end(), [&](const auto &previous) {
+              return previous.format == entry.format && previous.architecture == entry.architecture &&
+                  previous.pointerBytes == entry.pointerBytes && previous.byteOrder == entry.byteOrder;
+            })) result.machines.push_back(std::move(entry));
+        return true;
+      }
+      bool inspect(std::uint64_t base, std::uint64_t length, unsigned depth)
+      {
+        if (depth > 3) return fail("native artifact nesting exceeds its inspection limit");
+        if (length < 8) return fail("native artifact header is truncated");
+        std::array<unsigned char, 64> data{};
+        const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(length, data.size()));
+        if (!read(base, std::span{data}.first(count))) return false;
+        const Bytes bytes{data.data(), count};
+        const std::string_view magic{reinterpret_cast<const char *>(data.data()), 8};
+        if (magic == "!<thin>\n") return fail("thin archive imports require an explicit member input closure and are not supported");
+        if (magic == "!<arch>\n")
+        {
+          if (depth != 0 && !(depth == 1 && result.universal)) return fail("nested archives are not supported as native link inputs");
+          result.archive = true; std::uint64_t offset = 8;
+          while (offset < length)
+          {
+            if (++members > 65536) return fail("native archive exceeds 65536 members");
+            std::array<unsigned char, 60> header{};
+            if (length - offset < header.size() || !read(base + offset, header)) return fail("native archive member header is truncated");
+            const std::string_view text{reinterpret_cast<const char *>(header.data()), header.size()};
+            const auto memberSize = decimal(text.substr(48, 10));
+            if (text.substr(58) != "`\n" || !memberSize || *memberSize > length - offset - 60)
+              return fail("native archive member has an invalid length or header");
+            auto name = text.substr(0, 16);
+            while (!name.empty() && name.back() == ' ') name.remove_suffix(1);
+            auto content = base + offset + 60; auto contentSize = *memberSize;
+            std::string extendedName;
+            if (name.starts_with("#1/"))
+            {
+              const auto nameSize = decimal(name.substr(3));
+              if (!nameSize || *nameSize > contentSize || *nameSize > 4096)
+                return fail("native archive extended member name is invalid");
+              extendedName.resize(static_cast<std::size_t>(*nameSize));
+              if (!read(content, {reinterpret_cast<unsigned char *>(extendedName.data()), extendedName.size()})) return false;
+              while (!extendedName.empty() && extendedName.back() == '\0') extendedName.pop_back();
+              name = extendedName; content += *nameSize; contentSize -= *nameSize;
+            }
+            const bool index = name == "/" || name == "//" || name == "/SYM64/" || name == "__.SYMDEF" ||
+                name == "__.SYMDEF SORTED" || name == "__.SYMDEF_64" || name == "__.SYMDEF_64 SORTED";
+            if (!index && !inspect(content, contentSize, depth + 1)) return false;
+            offset += 60 + *memberSize;
+            if (offset & 1)
+            {
+              if (offset == length) return fail("native archive member padding is missing");
+              ++offset;
+            }
+          }
+          return true;
+        }
+        if (data[0] == 0x7f && data[1] == 'E' && data[2] == 'L' && data[3] == 'F')
+        {
+          if ((data[4] != 1 && data[4] != 2) || (data[5] != 1 && data[5] != 2) || data[6] != 1 ||
+              length < (data[4] == 1 ? 52u : 64u)) return fail("native ELF header is invalid or truncated");
+          return machine(NativeObjectFormat::elf, elf_arch(integer(bytes, 18, 2, data[5] == 1)),
+              data[4] == 1 ? 4u : 8u, data[5] == 1 ? "little" : "big");
+        }
+        if (integer(bytes, 0, 4) == 0x6d736100)
+        {
+          if (integer(bytes, 4, 4) != 1) return fail("unsupported WebAssembly binary version");
+          return machine(NativeObjectFormat::wasm, std::nullopt, std::nullopt, "little");
+        }
+        if (integer(bytes, 0, 4) == 0xdec04342 || integer(bytes, 0, 4) == 0x0b17c0de)
+          return machine(NativeObjectFormat::llvm_bitcode, std::nullopt, std::nullopt, {});
+        const auto magic32 = integer(bytes, 0, 4);
+        if (magic32 == 0xfeedface || magic32 == 0xfeedfacf || magic32 == 0xcefaedfe || magic32 == 0xcffaedfe)
+        {
+          const bool little = magic32 == 0xfeedface || magic32 == 0xfeedfacf;
+          const bool wide = magic32 == 0xfeedfacf || magic32 == 0xcffaedfe;
+          if (length < (wide ? 32u : 28u)) return fail("native Mach-O header is truncated");
+          return machine(NativeObjectFormat::macho, macho_arch(integer(bytes, 4, 4, little)), wide ? 8u : 4u, little ? "little" : "big");
+        }
+        if (magic32 == 0xbebafeca || magic32 == 0xbfbafeca || magic32 == 0xcafebabe || magic32 == 0xcafebabf)
+        {
+          if (depth != 0) return fail("nested universal Mach-O containers are unsupported");
+          result.universal = true;
+          const bool little = magic32 == 0xcafebabe || magic32 == 0xcafebabf;
+          const bool wide = magic32 == 0xbfbafeca || magic32 == 0xcafebabf;
+          const auto slices = integer(bytes, 4, 4, little);
+          const std::uint64_t entrySize = wide ? 32 : 20;
+          if (!slices || slices > 64 || slices > (length - 8) / entrySize) return fail("native universal Mach-O slice table is invalid");
+          for (std::uint64_t index = 0; index < slices; ++index)
+          {
+            std::array<unsigned char, 32> entry{};
+            if (!read(base + 8 + index * entrySize, std::span{entry}.first(static_cast<std::size_t>(entrySize)))) return false;
+            const auto offset = integer(entry, 8, wide ? 8 : 4, little);
+            const auto sliceSize = integer(entry, wide ? 16 : 12, wide ? 8 : 4, little);
+            if (offset < 8 + slices * entrySize || offset > length || sliceSize > length - offset)
+              return fail("native universal Mach-O slice is outside its container");
+            std::array<unsigned char, 8> slice{};
+            if (sliceSize < slice.size() || !read(base + offset, slice)) return fail("native universal Mach-O slice is truncated");
+            const auto sliceMagic = integer(slice, 0, 4);
+            const bool sliceLittle = sliceMagic == 0xfeedface || sliceMagic == 0xfeedfacf;
+            const bool sliceMacho = sliceLittle || sliceMagic == 0xcefaedfe || sliceMagic == 0xcffaedfe;
+            if (sliceMacho && integer(slice, 4, 4, sliceLittle) != integer(entry, 0, 4, little))
+              return fail("native universal Mach-O slice contradicts its declared CPU");
+            auto previousMachines = std::move(result.machines);
+            result.machines.clear();
+            if (!inspect(base + offset, sliceSize, depth + 1)) return false;
+            for (const auto &member : result.machines)
+              if (member.format != NativeObjectFormat::macho ||
+                  member.architecture != macho_arch(integer(entry, 0, 4, little)))
+                return fail("native universal Mach-O member contradicts its declared CPU");
+            auto sliceMachines = std::move(result.machines); result.machines = std::move(previousMachines);
+            for (const auto &member : sliceMachines)
+              if (!machine(member.format, member.architecture, member.pointerBytes, member.byteOrder)) return false;
+          }
+          return true;
+        }
+        if (data[0] == 'M' && data[1] == 'Z')
+        {
+          if (length < 64) return fail("native PE DOS header is truncated");
+          const auto pe = integer(bytes, 60, 4);
+          std::array<unsigned char, 26> header{};
+          if (pe > length || header.size() > length - pe || !read(base + pe, header)) return fail("native PE header offset is invalid");
+          if (integer(header, 0, 4) != 0x4550) return fail("native PE signature is invalid");
+          const auto optionalMagic = integer(header, 24, 2);
+          if (optionalMagic != 0x10b && optionalMagic != 0x20b) return fail("native PE optional header is unsupported");
+          const auto optionalSize = integer(header, 20, 2);
+          if (optionalSize < (optionalMagic == 0x20b ? 112u : 96u) || optionalSize > length - pe - 24)
+            return fail("native PE optional header is truncated");
+          return machine(NativeObjectFormat::pe, coff_arch(integer(header, 4, 2)), optionalMagic == 0x20b ? 8u : 4u, "little");
+        }
+        if (integer(bytes, 0, 2) == 0 && integer(bytes, 2, 2) == 0xffff)
+        {
+          const auto version = integer(bytes, 4, 2);
+          if ((version != 0 && version != 2) || length < (version == 2 ? 56u : 20u))
+            return fail("native COFF anonymous header is unsupported or truncated");
+          if (version == 2)
+          {
+            constexpr std::array<unsigned char, 16> identifier{
+                0xc7, 0xa1, 0xba, 0xd1, 0xee, 0xba, 0xa9, 0x4b, 0xaf, 0x20, 0xfa, 0xf6, 0x6a, 0xa4, 0xdc, 0xb8};
+            if (!std::equal(identifier.begin(), identifier.end(), data.begin() + 12))
+              return fail("native COFF bigobj identifier is invalid");
+          }
+          const auto architecture = coff_arch(integer(bytes, 6, 2));
+          return machine(NativeObjectFormat::coff, architecture,
+              architecture ? std::optional{machine_width(*architecture)} : std::nullopt, "little");
+        }
+        const auto architecture = coff_arch(integer(bytes, 0, 2));
+        if (architecture && length >= 20 && integer(bytes, 2, 2) != 0)
+          return machine(NativeObjectFormat::coff, architecture, machine_width(*architecture), "little");
+        return fail("native artifact has an unrecognized machine format");
+      }
+    };
+  }
+  NativeArtifactInfo inspect_native_artifact(const std::filesystem::path &path)
+  {
+    Reader reader(path);
+    if (reader.result.valid()) (void)reader.inspect(0, reader.size, 0);
+    if (reader.result.machines.empty()) reader.result.machineEvidenceComplete = false;
+    return std::move(reader.result);
+  }
+  std::string native_artifact_target_issue(const NativeArtifactInfo &info, const NativeSourcePlatform &platform, bool requireArchive)
+  {
+    if (!info.valid()) return info.issue;
+    if (requireArchive && !info.archive) return "imported static library must be a self-contained archive";
+    if (!platform.operatingSystem || !platform.architecture || to_string(*platform.operatingSystem) == "unknown" ||
+        to_string(*platform.architecture) == "unknown") return "native artifact target facts are incomplete";
+    const bool universal = info.universal;
+    bool selectedSlice = false;
+    for (const auto &entry : info.machines)
+    {
+      if (universal && entry.architecture != platform.architecture) continue;
+      selectedSlice = true;
+      const bool compatible = entry.format == NativeObjectFormat::llvm_bitcode ||
+          ((platform.operatingSystem == NativeOperatingSystem::linux_ || platform.operatingSystem == NativeOperatingSystem::android) && entry.format == NativeObjectFormat::elf) ||
+          (platform.operatingSystem == NativeOperatingSystem::windows && (entry.format == NativeObjectFormat::coff || entry.format == NativeObjectFormat::pe)) ||
+          (platform.operatingSystem == NativeOperatingSystem::macos && entry.format == NativeObjectFormat::macho) ||
+          (platform.operatingSystem == NativeOperatingSystem::wasi && entry.format == NativeObjectFormat::wasm);
+      if (!compatible) return "native artifact format is incompatible with the selected target OS";
+      if (!entry.architecture && entry.format != NativeObjectFormat::llvm_bitcode && entry.format != NativeObjectFormat::wasm)
+        return "native artifact architecture cannot be established for the selected target";
+      if (entry.architecture && entry.architecture != platform.architecture)
+        return "native artifact architecture is incompatible with the selected target";
+      if (entry.pointerBytes && *entry.pointerBytes != machine_width(*platform.architecture))
+        return "native artifact machine width is incompatible with the selected target";
+    }
+    if (universal && !selectedSlice) return "native universal artifact has no slice for the selected target";
+    return {};
+  }
+}

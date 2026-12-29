@@ -154,6 +154,22 @@ require explicit emission. External CMake toolchain options are unchanged.
 Actual cross tests require installed target drivers and inspect the target
 machine format; they do not certify execution on that target.
 
+`inspect_native_artifact` reads bounded ELF, COFF/PE, Mach-O, WebAssembly and
+self-contained archive headers without executing a tool. It also recognizes
+LLVM bitcode and Mach-O universal slices. `native_artifact_target_issue` rejects
+demonstrable format, machine and width contradictions; header recognition alone
+does not establish complete binary validity, system-runtime or C++ ABI
+compatibility. Bitcode and WebAssembly retain unknown machine facts when their
+headers cannot establish them. Thin archives require a declared external member
+closure and remain unsupported. Limits are 65,536 archive members, 64 universal
+slices, nesting depth 3 and 16 MiB of inspected header bytes.
+
+The native planner validates imported static libraries before execution and
+new machine outputs before publication. An incompatible output cannot certify
+a successful receipt or replace an older valid artifact. The validation
+contract separates legacy cache keys once; unchanged qualified builds retain
+normal object and link reuse, without rescanning published archive headers.
+
 Explicit non-Linux triples can emit `preprocessed`, `assembly`, `object` and
 `dependencies` with a preconfigured GNU-compatible driver. The Linux-hosted
 Clang fixtures produce COFF for Windows, Mach-O for macOS, ARM64 ELF for

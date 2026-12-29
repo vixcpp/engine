@@ -1,5 +1,6 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/env/Env.hpp>
 #include <algorithm>
 #include <array>
@@ -65,6 +66,13 @@ namespace
     else if (kind == 1) require(bytes[0] == 0xcf && bytes[1] == 0xfa && bytes[2] == 0xed && bytes[3] == 0xfe && bytes[4] == 12 && bytes[7] == 1 && bytes[12] == 1, "Mach-O emission did not produce an ARM64 object");
     else if (kind == 2) require(bytes[0] == 0x7f && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' && bytes[4] == 2 && bytes[16] == 1 && bytes[18] == 183, "Android emission did not produce a relocatable ARM64 ELF object");
     else require(bytes[0] == 0 && bytes[1] == 'a' && bytes[2] == 's' && bytes[3] == 'm' && bytes[4] == 1, "WASI emission did not produce a WebAssembly object");
+    const n::NativeSourcePlatform platform{
+        kind == 0 ? n::NativeOperatingSystem::windows : kind == 1 ? n::NativeOperatingSystem::macos :
+        kind == 2 ? n::NativeOperatingSystem::android : n::NativeOperatingSystem::wasi,
+        kind == 0 ? n::NativeArchitecture::x86_64 : kind == 3 ? n::NativeArchitecture::wasm32 : n::NativeArchitecture::aarch64};
+    const auto observed = n::inspect_native_artifact(path);
+    require(observed.valid() && n::native_artifact_target_issue(observed, platform).empty(),
+        "the common artifact inspector rejected a real cross-compiler output");
   }
   void qualify(const std::string &triple, unsigned kind)
   {

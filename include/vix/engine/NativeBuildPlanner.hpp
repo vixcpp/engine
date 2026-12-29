@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeBuildControls.hpp>
 #include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/NativeBuildGraph.hpp>
@@ -158,6 +159,10 @@ namespace vix::engine::native
       // One successful link can publish associated files and relative aliases.
       // File bytes and alias targets join its existing success receipt.
       std::vector<AdditionalOutput> additionalOutputs{};
+      // Validate new machine outputs before any successful publication record.
+      bool machineOutput{false};
+      bool archiveOutput{false};
+      NativeSourcePlatform machinePlatform{};
     };
     std::filesystem::path projectRoot;
     std::filesystem::path buildRoot;
