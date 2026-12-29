@@ -159,7 +159,20 @@ fields unknown; it never substitutes a host SDK. Foreign final artifacts,
 `all`, link maps, disassembly, sanitizers and IPO remain unsupported. Explicit
 PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly.
 This capability uses the existing native task, dependency and artifact pipeline;
-it does not implement the MSVC `cl` backend or its dependency-report format.
+it does not implement the MSVC `cl` backend.
+
+`DependencyFile.hpp` also exposes explicitly selected MSVC
+`/sourceDependencies` Version 1.2 parsing and file-input validation. These
+operations reuse the common dependency model and object cache; they never
+interpret JSON as proof of successful compilation. The caller binds the output
+object to its own compilation transaction, since the report identifies only
+its source. Includes, imported BMI files and header-unit files are retained.
+Unknown fields/versions, duplicate keys and incomplete reports fail with a
+structured failure return and a diagnostic. Limits are 16 MiB per report,
+JSON depth 16, 524,288 parse events, 65,536 distinct files and 128 KiB per path.
+Parsing does not open reported files; the separate matching operation checks
+explicitly supplied native file inputs. This API is a backend building block,
+not an operational MSVC native planner or a C++ module resolver.
 
 The Engine reads the manifest, validates local targets, resolves their closure,
 selects a compatible build context and executes a single shared task engine.

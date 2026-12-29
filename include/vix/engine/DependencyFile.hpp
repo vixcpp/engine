@@ -117,6 +117,27 @@ namespace vix::engine
                                const fs::path &object,
                                std::vector<fs::path> &dependencies);
 
+  // Explicit MSVC /sourceDependencies Version 1.2 support. Parsing owns its
+  // results, performs no I/O and never infers a compiler result from JSON.
+  // The report identifies a source, not an output object: object is bound by
+  // the caller's compilation transaction and remains that caller's assertion.
+  // Dependencies starts with Data.Source, followed by includes and BMI inputs.
+  // Limits: 16 MiB/report, depth 16, 524288 JSON events, 65536 distinct
+  // inputs, 128 KiB/path.
+  // Unknown versions/fields and duplicate JSON keys fail closed.
+  std::optional<DependencyFile> parse_msvc_dependency_file_text(
+      const std::string &text, const fs::path &object, std::string &diagnostic,
+      const fs::path &dependencyFilePath = {});
+
+  // These explicitly selected operations never autodetect a report format.
+  // Matching verifies the reported source and existing native file inputs;
+  // dependencies is unchanged on failure. A report alone certifies neither
+  // successful compilation nor the contents/publication of an object.
+  std::optional<DependencyFile> read_msvc_dependency_file(
+      const fs::path &path, const fs::path &object, std::string &diagnostic);
+  bool msvc_dependency_file_matches(const fs::path &path, const fs::path &source,
+      const fs::path &object, std::vector<fs::path> &dependencies, std::string &diagnostic);
+
   /**
    * @brief Convert a source path to its dependency file path.
    *
