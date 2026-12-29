@@ -491,7 +491,7 @@ namespace vix::engine
           ? native::native_platform_identity() : request.targetTriple.value_or(native::native_platform_identity());
       if (request.targetTriple ? (tools.compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :
           !native::native_linux_host_toolchain_compatible(tools))
-      { fail(result, "native compiler must match the declared targetTriple; without it GCC or Clang must target the Linux host", ExecutionStatus::Unsupported, 2); return result; }
+      { fail(result, "native compiler target and observed data layout must match the declared targetTriple; without it GCC or Clang must target the Linux host", ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
         if (const auto issue = native::gnu_native_build_controls_issue(request.controls, request.diagnosticMode); !issue.empty())
         { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
@@ -499,6 +499,8 @@ namespace vix::engine
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
             native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner, &compilerInputs, probeMode);
+      if (cTools && (!cTools->dataLayout.valid() || cTools->dataLayout != tools.dataLayout))
+      { fail(result, "native C and C++ compiler data layouts must match the selected build context", ExecutionStatus::Unsupported, 2); return result; }
       if (cTools && request.targetTriple && (cTools->compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))
       { fail(result, "native C compiler does not match targetTriple", ExecutionStatus::Unsupported, 2); return result; }
       const auto compiler = tools.compilerPath;

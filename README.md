@@ -139,6 +139,11 @@ requires them to match the running Engine; an unchanged triple alone is
 insufficient. Mixed C/C++ drivers must agree. Old identity records are reprobed
 once; malformed or incomplete layout evidence cannot authorize host execution.
 These checks describe data layout, not a complete system-runtime or C++ ABI.
+Explicit cross targets must also match the backend's conventional machine widths
+(including Windows LLP64), eight-bit bytes and the byte order fixed by x86 and
+WebAssembly. A wrapper's `-m32` cannot certify an object as x86-64 merely because
+the driver's configured triple remains unchanged. x32 and AArch64 ILP32 require
+an explicit backend contract and are not admitted as ordinary 64-bit targets.
 
 The existing `AR` selection controls target archives; `HOST_AR` independently
 controls host archives. Cross SDK requirements, imported shared-library runtime

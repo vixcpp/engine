@@ -164,7 +164,29 @@ namespace vix::engine::native
       if (!platform.operatingSystem || !platform.architecture ||
           (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")) return false;
       const auto actual = native_source_platform_from_compiler_target(identity.compilerTarget);
-      return actual.operatingSystem == platform.operatingSystem && actual.architecture == platform.architecture;
+      if (actual.operatingSystem != platform.operatingSystem || actual.architecture != platform.architecture ||
+          !identity.dataLayout.valid() || identity.dataLayout.charBits != 8 ||
+          identity.compilerTarget.ends_with("-gnux32") || identity.compilerTarget.ends_with("-muslx32")) return false;
+      // A driver's configured triple can remain x86_64 when a wrapper adds
+      // -m32. Do not use that triple to certify a different machine format.
+      // Nonconventional ABIs (x32, AArch64 ILP32) need their own explicit backend
+      // contract; they cannot inherit the conventional target's admission.
+      std::uint32_t pointerBytes = 0;
+      switch (*actual.architecture)
+      {
+      case NativeArchitecture::x86_32: case NativeArchitecture::arm32: case NativeArchitecture::wasm32:
+        pointerBytes = 4; break;
+      case NativeArchitecture::x86_64: case NativeArchitecture::aarch64:
+      case NativeArchitecture::riscv64: case NativeArchitecture::wasm64:
+        pointerBytes = 8; break;
+      default: return false;
+      }
+      const auto longBytes = actual.operatingSystem == NativeOperatingSystem::windows ? std::uint32_t{4} : pointerBytes;
+      if (identity.dataLayout.pointerBytes != pointerBytes || identity.dataLayout.longBytes != longBytes) return false;
+      if ((*actual.architecture == NativeArchitecture::x86_32 || *actual.architecture == NativeArchitecture::x86_64 ||
+          *actual.architecture == NativeArchitecture::wasm32 || *actual.architecture == NativeArchitecture::wasm64) &&
+          identity.dataLayout.byteOrder != "little") return false;
+      return true;
     }
 
     bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)

@@ -123,6 +123,20 @@ int main(int argc, char **argv)
     require(actual.dataLayout.valid() && actual.dataLayout.pointerBytes == 4 && actual.dataLayout.longBytes == 4 &&
         !n::native_linux_host_toolchain_compatible(actual),
         "real 32-bit compiler evidence was replaced by host-width assumptions");
+    if (n::native_source_platform_from_compiler_target(actual.compilerTarget).architecture == n::NativeArchitecture::x86_64)
+    {
+      Root mismatched;
+      { std::ofstream manifest(mismatched.path / "vix.toml");
+        manifest << "format=2\n[project]\nname='wrong-machine-width'\n[[targets]]\nname='core'\nkind='static'\nsources=['unit.c']\n"; }
+      { std::ofstream source(mismatched.path / "unit.c"); source << "int value(void){return 41;}\n"; }
+      vix::engine::NativeBuildRequest request;
+      request.projectRoot = mismatched.path; request.cCompiler = wrapper.string(); request.targetTriple = actual.compilerTarget;
+      request.controls.emit = n::parse_native_artifact_selection("object").kinds;
+      const auto rejected = vix::engine::Engine{}.build(request);
+      require(!rejected.success() && rejected.execution.tasksRun == 0 && rejected.emittedArtifacts.empty() &&
+          rejected.diagnostic.find("observed data layout") != std::string::npos,
+          "the build API certified a 32-bit object as the declared 64-bit target");
+    }
   }
   const auto layoutCache = n::native_toolchain_identity_cache_path(state.path);
   auto corrupted = read(layoutCache);

@@ -1153,11 +1153,11 @@ namespace vix::engine::native
       if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c, environment, plan.buildRoot);
       const auto &cTools = cToolchain ? *cToolchain : *cObservation;
       cToolchain = &cTools;
-      if (!native_gnu_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
-      { plan.issues.push_back("native C compilation requires GCC or Clang matching the selected target"); return plan; }
       if ((!cross && !native_linux_host_toolchain_compatible(cTools)) ||
           (targetToolchain && (!cTools.dataLayout.valid() || !targetToolchain->dataLayout.valid() || cTools.dataLayout != targetToolchain->dataLayout)))
       { plan.issues.push_back("native C and C++ compiler data layouts must match the selected build context"); return plan; }
+      if (!native_gnu_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
+      { plan.issues.push_back("native C compilation requires GCC or Clang with a matching target and observed data layout"); return plan; }
       plan.cCompiler = cTools.compilerPath;
 
     }

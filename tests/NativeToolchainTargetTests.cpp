@@ -40,12 +40,39 @@ int main()
   require(n::native_source_platform_from_compiler_target("x86_64-linux-androidfoo").operatingSystem != O::android, "an unknown runtime suffix was classified as Android");
   require(!n::native_source_platform_from_compiler_target(std::string(257, 'a')).architecture, "triple length limit was ignored");
   n::NativeToolchainIdentity compiler; compiler.compilerFamily = "gcc"; compiler.compilerTarget = "aarch64-linux-gnu";
+  compiler.dataLayout = {8, 8, 8, "little", "unknown"};
   const n::NativeSourcePlatform arm{O::linux_, A::aarch64}, x86{O::linux_, A::x86_64};
   require(n::native_linux_toolchain_matches(compiler, arm) && !n::native_linux_toolchain_matches(compiler, x86), "cross compiler did not match its declared architecture");
   compiler.compilerTarget = "aarch64-linux-android35";
   require(!n::native_linux_toolchain_matches(compiler, arm), "Android was treated as a Linux runtime");
   compiler.compilerTarget = "aarch64-linux-gnu"; compiler.compilerFamily = "msvc";
   require(!n::native_linux_toolchain_matches(compiler, arm), "unsupported compiler family was accepted by a GNU backend");
+  for (const auto *triple : {"x86_64-unknown-linux-gnu", "i686-linux-gnu", "aarch64-linux-gnu", "armv7a-linux-gnueabihf",
+      "riscv64-linux-gnu", "x86_64-pc-windows-msvc", "i686-w64-mingw32", "arm64-apple-darwin", "wasm32-wasi", "wasm64-wasi"})
+  {
+    const auto platform = n::native_source_platform_from_compiler_target(triple);
+    const bool narrow = platform.architecture == A::x86_32 || platform.architecture == A::arm32 || platform.architecture == A::wasm32;
+    n::NativeToolchainIdentity observed;
+    observed.compilerFamily = "clang"; observed.compilerTarget = triple;
+    observed.dataLayout = {narrow ? 4u : 8u, narrow || platform.operatingSystem == O::windows ? 4u : 8u, 8, "little", "unknown"};
+    require(n::native_gnu_toolchain_matches(observed, platform), "a conventional target data layout was rejected");
+    for (unsigned field = 0; field < 5; ++field)
+    {
+      auto inconsistent = observed;
+      if (field == 0) inconsistent.dataLayout.pointerBytes = narrow ? 8 : 4;
+      if (field == 1) inconsistent.dataLayout.longBytes = observed.dataLayout.longBytes == 8 ? 4 : 8;
+      if (field == 2) inconsistent.dataLayout.charBits = 16;
+      if (field == 3) inconsistent.dataLayout = {};
+      if (field == 4) inconsistent.dataLayout.byteOrder = platform.architecture == A::x86_32 || platform.architecture == A::x86_64 ||
+          platform.architecture == A::wasm32 || platform.architecture == A::wasm64 ? "big" : "unknown";
+      require(!n::native_gnu_toolchain_matches(inconsistent, platform), "a target triple hid incompatible observed machine widths");
+    }
+  }
+  compiler.compilerFamily = "gcc"; compiler.compilerTarget = "x86_64-linux-gnux32";
+  compiler.dataLayout = {4, 4, 8, "little", "unknown"};
+  require(!n::native_gnu_toolchain_matches(compiler, x86), "x32 silently inherited the conventional x86_64 backend contract");
+  compiler.dataLayout = {8, 8, 8, "little", "unknown"};
+  require(!n::native_gnu_toolchain_matches(compiler, x86), "contradictory x32 evidence was silently normalized to LP64");
   n::NativeToolchainIdentity host;
   host.compilerFamily = "clang";
   const auto hostPlatform = n::native_host_source_platform();
