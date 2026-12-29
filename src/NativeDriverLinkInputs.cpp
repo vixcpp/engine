@@ -77,8 +77,8 @@ namespace vix::engine::native::detail
       const auto &argument = command[index];
       if (argument == "-o" && index + 1 < command.size())
       { query.argv.insert(query.argv.end(), {"-o", output.string()}); ++index; }
-      else if (argument == "-Map" && index + 2 < command.size() && command[index + 1] == "-Xlinker")
-      { query.argv.insert(query.argv.end(), {"-Map", "-Xlinker", (temporary.path / "output.map").string()}); index += 2; }
+      else if ((argument == "-Map" || argument == "-map") && index + 2 < command.size() && command[index + 1] == "-Xlinker")
+      { query.argv.insert(query.argv.end(), {argument, "-Xlinker", (temporary.path / "output.map").string()}); index += 2; }
       else query.argv.push_back(operands.contains(argument) ? object.string() : argument);
     }
     query.workingDirectory = projectRoot; query.mergeStdErr = false;
@@ -132,7 +132,7 @@ namespace vix::engine::native::detail
     fs::path sysroot;
     const auto &arguments = *selected;
     for (std::size_t index = 1; index < arguments.size(); ++index)
-      if (arguments[index] == "--sysroot" && index + 1 < arguments.size()) sysroot = absolute(arguments[++index]);
+      if ((arguments[index] == "--sysroot" || arguments[index] == "-syslibroot") && index + 1 < arguments.size()) sysroot = absolute(arguments[++index]);
       else if (arguments[index].starts_with("--sysroot=")) sysroot = absolute(fs::path{arguments[index].substr(10)});
     if (!fs::path{arguments.front()}.is_absolute())
     { result.issue = "target driver did not identify an absolute linker executable"; return result; }
@@ -154,7 +154,14 @@ namespace vix::engine::native::detail
       else
       {
         if (!staticOnly && platform.operatingSystem != NativeOperatingSystem::wasi)
-          candidates.push_back("lib" + std::string{name} + ".so");
+        {
+          if (platform.operatingSystem == NativeOperatingSystem::macos)
+          {
+            candidates.push_back("lib" + std::string{name} + ".dylib");
+            candidates.push_back("lib" + std::string{name} + ".tbd");
+          }
+          else candidates.push_back("lib" + std::string{name} + ".so");
+        }
         candidates.push_back("lib" + std::string{name} + ".a");
       }
       for (const auto &root : roots) for (const auto &candidate : candidates)
@@ -188,6 +195,8 @@ namespace vix::engine::native::detail
         if (!issue.empty()) { result.issue = "selected runtime artifact is incompatible: " + issue; return false; }
         return true;
       }
+      if (platform.operatingSystem == NativeOperatingSystem::macos)
+      { result.issue = "selected macOS runtime input requires compatible Mach-O/archive or supported SDK text-stub evidence: " + declared.string(); return false; }
       if (platform.operatingSystem == NativeOperatingSystem::wasi)
       { result.issue = "selected WASI runtime input is not a valid WebAssembly object or archive: " + declared.string(); return false; }
       if (size > 16384) return false;
@@ -268,6 +277,37 @@ namespace vix::engine::native::detail
     for (std::size_t index = 1; index < arguments.size(); ++index)
     {
       const std::string_view argument = arguments[index];
+      if (platform.operatingSystem == NativeOperatingSystem::macos)
+      {
+        if (argument == "-platform_version")
+        {
+          if (arguments.size() - index <= 3) { result.issue = "incomplete Apple linker platform evidence"; return result; }
+          index += 3; continue;
+        }
+        if (argument == "-arch" || argument == "-syslibroot" || argument == "-install_name" ||
+            argument == "-compatibility_version" || argument == "-current_version")
+        {
+          if (++index == arguments.size()) { result.issue = "incomplete Apple linker option evidence"; return result; }
+          continue;
+        }
+        if (argument == "-lto_library")
+        {
+          if (++index == arguments.size()) { result.issue = "incomplete Apple linker LTO-library evidence"; return result; }
+          const auto file = absolute(fs::path{arguments[index]});
+          if (!bindings(file) || !observe(file) || !parentObservation(file.parent_path()))
+          { result.issue = "cannot observe Apple linker LTO-library selection"; return result; }
+          std::error_code error;
+          if (!fs::exists(file, error) && (!error || error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory)) continue;
+          const auto fileBytes = fs::file_size(file, error);
+          const auto resolved = !error ? fs::canonical(file, error) : fs::path{};
+          const auto hash = !error && fileBytes <= fileLimitBytes && fileBytes <= totalLimitBytes - bytes ?
+              fingerprints.sha256_file_identity_bounded(resolved, fileLimitBytes) : std::nullopt;
+          if (!hash || result.files.size() >= fileLimit)
+          { result.issue = "cannot verify Apple linker LTO-library contents within the runtime observation budget"; return result; }
+          NativeConfigurationInput input{file, *hash}; input.resolvedPathAtLoad = resolved; input.maximumBytes = fileLimitBytes;
+          bytes += fileBytes; result.files.push_back(std::move(input)); continue;
+        }
+      }
       if (argument == "-static" || argument == "-Bstatic") { staticOnly = true; continue; }
       if (argument == "-Bdynamic") { staticOnly = false; continue; }
       if (argument == "--push-state") { states.push_back(staticOnly); continue; }
@@ -276,7 +316,7 @@ namespace vix::engine::native::detail
       { if (!library(argument.substr(2), staticOnly)) { if (result.issue.empty()) result.issue = "cannot verify selected target runtime library inputs: -l" + std::string{argument.substr(2)}; return result; } }
       else if (argument == "-o" || argument == "-L" || argument == "-m" || argument == "-dynamic-linker" || argument == "--dynamic-linker" ||
           argument == "-z" || argument == "-soname" || argument == "--soname" || argument == "-rpath" || argument == "-rpath-link" ||
-          argument == "-Map" || argument == "--Map" || argument == "-u" || argument == "-e" || argument == "--defsym") ++index;
+          argument == "-Map" || argument == "--Map" || argument == "-map" || argument == "-u" || argument == "-e" || argument == "--defsym") ++index;
       else if (!argument.empty() && argument.front() != '-')
       {
         const auto path = absolute(fs::path{argument});

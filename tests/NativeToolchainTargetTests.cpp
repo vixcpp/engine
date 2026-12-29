@@ -44,6 +44,11 @@ int main()
   target("armv7-none-linux-androideabi21", O::android, A::arm32);
   target("arm64-apple-darwin24.0.0", O::macos, A::aarch64);
   target("x86_64-apple-macosx14.0", O::macos, A::x86_64);
+  target("x86_64-apple-macos11.0", O::macos, A::x86_64);
+  target("arm64-apple-macos11.0.0", O::macos, A::aarch64);
+  for (const auto *version : {"macos.", "macos11.", "macos11..0", "macos11.0.0.1", "darwin24..0", "macosx14.bad"})
+    require(!n::native_source_platform_from_compiler_target(std::string{"arm64-apple-"} + version).operatingSystem,
+        "malformed Apple platform version was accepted");
   target("x86_64-pc-windows-msvc", O::windows, A::x86_64);
   target("x86_64-w64-mingw32", O::windows, A::x86_64);
   target("wasm32-wasip1", O::wasi, A::wasm32);
@@ -101,12 +106,17 @@ int main()
   n::NativeToolchainIdentity host;
   host.compilerFamily = "clang";
   const auto hostPlatform = n::native_host_source_platform();
-  if (hostPlatform.operatingSystem == O::linux_ && hostPlatform.architecture == A::x86_64)
+  if ((hostPlatform.operatingSystem == O::linux_ || hostPlatform.operatingSystem == O::macos) &&
+      (hostPlatform.architecture == A::x86_64 || hostPlatform.architecture == A::aarch64))
   {
-    host.compilerTarget = "x86_64-unknown-linux-gnu";
+    host.compilerTarget = hostPlatform.operatingSystem == O::macos ?
+        (hostPlatform.architecture == A::x86_64 ? "x86_64-apple-darwin24" : "arm64-apple-darwin24") :
+        (hostPlatform.architecture == A::x86_64 ? "x86_64-unknown-linux-gnu" : "aarch64-unknown-linux-gnu");
     host.dataLayout = {static_cast<std::uint32_t>(sizeof(void *)), static_cast<std::uint32_t>(sizeof(long)), CHAR_BIT,
         std::endian::native == std::endian::little ? "little" : "big", "unknown"};
-    require(n::native_linux_host_toolchain_compatible(host), "matching observed host data layout was rejected");
+    require(n::native_host_toolchain_compatible(host) &&
+        n::native_linux_host_toolchain_compatible(host) == (hostPlatform.operatingSystem == O::linux_),
+        "matching host data layout was rejected or the legacy Linux-only contract changed");
     const auto material = n::native_toolchain_identity_material(host);
     const auto context = n::make_native_build_state_context(".", "debug", "host", host, "native-engine", vix::engine::SanitizerMode::None);
     for (unsigned kind = 0; kind < 4; ++kind)
@@ -116,7 +126,8 @@ int main()
       if (kind == 1) different.dataLayout.longBytes = sizeof(long) == 8 ? 4 : 8;
       if (kind == 2) different.dataLayout.byteOrder = host.dataLayout.byteOrder == "little" ? "big" : "little";
       if (kind == 3) different.dataLayout = {};
-      require(!n::native_linux_host_toolchain_compatible(different), "incompatible compiler data layout was accepted for host execution");
+      require(!n::native_host_toolchain_compatible(different) && !n::native_linux_host_toolchain_compatible(different),
+          "incompatible compiler data layout was accepted for host execution");
       require(n::native_toolchain_identity_material(different) != material, "data layout was omitted from compiler identity");
       require(n::make_native_build_state_context(".", "debug", "host", different, "native-engine", vix::engine::SanitizerMode::None).id != context.id,
           "different data layouts reused a native build context");

@@ -136,6 +136,24 @@ namespace vix::engine::native
           (architecture.size() > 6 && architecture.starts_with("thumbv") && architecture[6] >= '1' && architecture[6] <= '9')))
         result.architecture = NativeArchitecture::arm32;
       if (!result.architecture && architecture == "amd64") result.architecture = NativeArchitecture::x86_64;
+      const auto appleOperatingSystem = [](std::string_view token) {
+        for (const auto prefix : {std::string_view{"darwin"}, std::string_view{"macosx"}, std::string_view{"macos"}})
+        {
+          if (!token.starts_with(prefix)) continue;
+          auto version = token.substr(prefix.size());
+          if (version.empty()) return true;
+          unsigned components = 0;
+          for (;;)
+          {
+            const auto dot = version.find('.'); const auto component = version.substr(0, dot);
+            if (++components > 3 || component.empty() || !std::all_of(component.begin(), component.end(), [](char value) {
+                  return value >= '0' && value <= '9'; })) break;
+            if (dot == version.npos) return true;
+            version.remove_prefix(dot + 1);
+          }
+        }
+        return false;
+      };
       bool conflict = false;
       for (auto offset = separator + 1; offset < triple.size();)
       {
@@ -148,9 +166,11 @@ namespace vix::engine::native
             (result.architecture == NativeArchitecture::arm32 && token.starts_with("androideabi") &&
              (token.size() == 11 || std::all_of(token.begin() + 11, token.end(), [](char value) { return value >= '0' && value <= '9'; })))) os = NativeOperatingSystem::android;
         else if (token == "wasi" || token == "wasip1" || token == "wasip2") os = NativeOperatingSystem::wasi;
-        else if (token == "darwin" || token == "macosx" ||
-            ((token.starts_with("darwin") || token.starts_with("macosx")) && token.size() > 6 && token[6] >= '0' && token[6] <= '9' &&
-             std::all_of(token.begin() + 6, token.end(), [](char value) { return (value >= '0' && value <= '9') || value == '.'; }))) os = NativeOperatingSystem::macos;
+        else if (token.starts_with("darwin") || token.starts_with("macos"))
+        {
+          if (appleOperatingSystem(token)) os = NativeOperatingSystem::macos;
+          else conflict = true;
+        }
         else if (token == "windows" || token == "win32" || token == "mingw32") os = NativeOperatingSystem::windows;
         if (os)
         {
@@ -235,12 +255,14 @@ namespace vix::engine::native
           ":" + std::to_string(charBits) + ":" + byteOrder + ":" + armCallingConvention;
     }
 
-    bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity)
+    bool native_host_toolchain_compatible(const NativeToolchainIdentity &identity)
     {
+      const auto host = native_source_platform_from_identity(native_platform_identity());
+      if (host.operatingSystem != NativeOperatingSystem::linux_ && host.operatingSystem != NativeOperatingSystem::macos) return false;
       const auto &layout = identity.dataLayout;
       const auto hostOrder = std::endian::native == std::endian::little ? "little" :
           std::endian::native == std::endian::big ? "big" : "unknown";
-      if (!native_linux_toolchain_matches(identity, native_source_platform_from_identity(native_platform_identity())) ||
+      if (!native_gnu_toolchain_matches(identity, host) ||
           identity.compilerTarget.find("gnux32") != std::string::npos || !layout.valid() ||
           layout.pointerBytes != sizeof(void *) || layout.longBytes != sizeof(long) || layout.charBits != CHAR_BIT || layout.byteOrder != hostOrder)
         return false;
@@ -255,6 +277,12 @@ namespace vix::engine::native
 #else
       return true;
 #endif
+    }
+
+    bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity)
+    {
+      return native_host_source_platform().operatingSystem == NativeOperatingSystem::linux_ &&
+          native_host_toolchain_compatible(identity);
     }
 
     NativeSourcePlatform native_host_source_platform()

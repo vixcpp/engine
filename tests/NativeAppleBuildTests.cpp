@@ -1,0 +1,247 @@
+#include "EnvGuard.hpp"
+#include "../src/NativeArtifactNaming.hpp"
+#include <vix/engine/Engine.hpp>
+#include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+namespace fs = std::filesystem;
+using namespace vix::engine;
+namespace n = vix::engine::native;
+namespace
+{
+  void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+  struct Root
+  {
+    fs::path path;
+    Root()
+    {
+      for (unsigned attempt = 0; attempt < 100; ++attempt)
+      {
+        const auto candidate = fs::temp_directory_path() / ("vix Apple native " +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate)) { path = fs::canonical(candidate); return; }
+      }
+      throw std::runtime_error("cannot claim an isolated Apple native fixture");
+    }
+    ~Root() { std::error_code ignored; fs::remove_all(path, ignored); }
+    Root(const Root &) = delete;
+    Root &operator=(const Root &) = delete;
+  };
+  void write(const fs::path &path, std::string_view bytes)
+  { std::ofstream out(path, std::ios::binary); out << bytes; require(out.good(), "cannot write Apple fixture"); }
+  std::string read(const fs::path &path)
+  { std::ifstream input(path, std::ios::binary); return {std::istreambuf_iterator<char>{input}, {}}; }
+  void check(const NativeBuildResult &result)
+  {
+    if (!result.success())
+    {
+      std::cerr << result.diagnostic << '\n';
+      for (const auto &task : result.execution.taskResults) std::cerr << task.taskId << ": " << task.output << '\n';
+    }
+    require(result.success(), "native Apple build failed");
+  }
+  fs::path artifact(const NativeBuildResult &result, std::string_view name)
+  {
+    for (const auto &file : result.plan.artifacts) if (file.target == name) return file.path;
+    throw std::runtime_error("native Apple artifact is missing");
+  }
+}
+int main(int argc, char **argv)
+{
+  try
+  {
+    if (argc > 1)
+    {
+      process::Command command; command.mergeStdErr = false;
+      command.argv = {VIX_ENGINE_TEST_APPLE_COMPILER, "--target=" + read(fs::absolute(argv[0]).parent_path() / "target")};
+      bool linking = true;
+      for (int index = 1; index < argc; ++index)
+      {
+        const std::string_view argument{argv[index]};
+        if (argument == "-c" || argument == "-S" || argument == "-E" || argument == "-fsyntax-only" ||
+            argument == "-dumpmachine" || argument.starts_with("-print-")) linking = false;
+      }
+      // Select the modern Darwin link-command dialect supported by this LLD;
+      // this declared driver option is not an observed Apple ld version.
+      if (linking) command.argv.push_back("-mlinker-version=820");
+      for (int index = 1; index < argc; ++index) command.argv.emplace_back(argv[index]);
+      process::ObservationOptions options; options.retainedBytes = 1024 * 1024;
+      const auto result = process::observe(command, options);
+      std::cout << result.stdoutEvidence; std::cerr << result.stderrEvidence;
+      return result.started && result.captureComplete && result.evidenceComplete && result.inputComplete &&
+          !result.interrupted && !result.timedOut && result.errorMessage.empty() ? result.exitCode : 127;
+    }
+    Root root, tools, home;
+    tests::EnvGuard selectedHome("HOME"), cpp("CPPFLAGS"), cxx("CXXFLAGS"), c("CFLAGS"), ld("LDFLAGS"),
+        cp("CPATH"), ci("C_INCLUDE_PATH"), cxxi("CPLUS_INCLUDE_PATH"), ar("AR"), sdk("SDKROOT"), deployment("MACOSX_DEPLOYMENT_TARGET");
+    selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); cp.set(""); ci.set(""); cxxi.set("");
+    sdk.unset(); deployment.unset(); ar.set(VIX_ENGINE_TEST_APPLE_ARCHIVER);
+    const auto linker = tools.path / "ld64.lld";
+    // LLVM's installed multi-driver dispatches by argv[0]. Preserve its owned
+    // Darwin role alias, even when the executable image itself is named lld.
+    fs::create_symlink(VIX_ENGINE_TEST_APPLE_LINKER, linker);
+    ld.set("-nostdlib -Wl,-fixup_chains -fuse-ld=" + std::string{"\""} + linker.string() + "\"");
+    write(root.path / "vix.toml", R"(format=2
+[project]
+name="apple-native"
+[[targets]]
+name="base"
+kind="static"
+sources=["base.c"]
+[[targets]]
+name="core"
+kind="static"
+sources=["core.cpp"]
+uses={private=["base"]}
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.cpp"]
+uses={private=["core"]}
+[[targets]]
+name="shared"
+kind="shared"
+sources=["shared é source.cpp"]
+uses={private=["leaf"]}
+shared-version={version="2.3.4",abi="2"}
+default-build=false
+[[targets]]
+name="leaf"
+kind="shared"
+sources=["leaf.cpp"]
+default-build=false
+[[targets]]
+name="dynamic"
+kind="executable"
+sources=["dynamic.cpp"]
+uses={private=["shared"]}
+default-build=false
+)");
+    write(root.path / "value.h", "#define VALUE 41\n");
+    write(root.path / "base.c", "int base(void){return 0;}\n");
+    write(root.path / "core.cpp", "#include \"value.h\"\nextern \"C\" int base(void);int value(){return VALUE+base();}\n");
+    const std::string entry{"int value();int main(){return value();}\n"}; write(root.path / "main.cpp", entry);
+    write(root.path / "leaf.cpp", "extern \"C\" int leaf_value(){return 41;}\n");
+    write(root.path / fs::path{u8"shared é source.cpp"}, "extern \"C\" int leaf_value();extern \"C\" int shared_value(){return leaf_value();}\n");
+    write(root.path / "dynamic.cpp", "extern \"C\" int shared_value();int main(){return shared_value();}\n");
+    require(n::detail::native_apple_library_version("65535.255.255") == std::optional<std::uint32_t>{0xffffffffu} &&
+        !n::detail::native_apple_library_version("1.2.3.4") && !n::detail::native_apple_library_version("65536") &&
+        !n::detail::native_apple_library_version("1.256") && !n::detail::native_apple_library_version("1.2.256"),
+        "Mach-O version admission lost the packed field limits");
+    for (const auto *declared : {"x86_64-apple-macos11.0", "arm64-apple-macos11.0"})
+    {
+      const auto directory = tools.path / declared; fs::create_directory(directory); write(directory / "target", declared);
+      const auto compiler = directory / "selected-cxx", cCompiler = directory / "selected-cc";
+      fs::copy_file(fs::absolute(argv[0]), compiler); fs::copy_file(fs::absolute(argv[0]), cCompiler);
+      process::Command query; query.argv = {compiler.string(), "-dumpmachine"}; query.mergeStdErr = false;
+      process::ObservationOptions queryOptions; queryOptions.standardInput = std::string_view{};
+      queryOptions.timeout = std::chrono::seconds{15}; queryOptions.retainedBytes = 1024 * 1024;
+      queryOptions.ownProcessGroup = true; queryOptions.retireDescendantsOnExit = true;
+      const auto target = process::observe(query, queryOptions);
+      require(target.started && target.exitCode == 0 && target.captureComplete && target.evidenceComplete &&
+          target.inputComplete && !target.timedOut && !target.interrupted && target.errorMessage.empty(), "Apple fixture cannot report its actual target");
+      auto triple = target.stdoutEvidence; while (!triple.empty() && (triple.back() == '\n' || triple.back() == '\r')) triple.pop_back();
+      NativeBuildRequest request; request.projectRoot = root.path; request.compiler = compiler.string(); request.cCompiler = cCompiler.string();
+      request.targetTriple = triple; request.target = "app"; request.profile = "release"; request.jobs = 2;
+      const auto first = Engine{}.build(request); check(first); const auto output = artifact(first, "app");
+      const auto expected = n::native_source_platform_from_compiler_target(triple);
+      for (const auto &file : first.plan.artifacts)
+      {
+        const auto machine = n::inspect_native_artifact(file.path);
+        require(machine.valid() && machine.machineEvidenceComplete && n::native_artifact_target_issue(machine, expected).empty(),
+            "published Apple executable/archive has incompatible machine facts");
+      }
+      const auto digest = sha256_file(output); require(digest.has_value(), "cannot observe the linked Mach-O bytes");
+      const auto warm = Engine{}.build(request); check(warm); require(warm.execution.tasksRun == 0, "unchanged Apple graph repeated work");
+      const auto time = fs::last_write_time(root.path / "value.h");
+      write(root.path / "value.h", "#define VALUE 42\n"); fs::last_write_time(root.path / "value.h", time);
+      const auto changed = Engine{}.build(request); check(changed); const auto changedDigest = sha256_file(output);
+      require(changedDigest != digest && std::count_if(changed.plan.tasks.begin(), changed.plan.tasks.end(), [](const auto &task) {
+        return task.kind == BuildTaskKind::Compile; }) == 1, "Apple invalidation lost new bytes or recompiled an unrelated unit");
+      write(root.path / "value.h", "#define VALUE 41\n"); fs::last_write_time(root.path / "value.h", time);
+      write(root.path / "main.cpp", "int missing_symbol();int main(){return missing_symbol();}\n");
+      const auto failed = Engine{}.build(request);
+      require(!failed.success() && sha256_file(output) == changedDigest && std::any_of(failed.execution.taskResults.begin(), failed.execution.taskResults.end(), [](const auto &task) {
+        return task.taskId == "link:app" && task.exitCode != 0 && task.output.find("missing_symbol") != std::string::npos;
+      }), "failed Apple link certified or replaced the old executable");
+      write(root.path / "main.cpp", entry);
+      const auto restored = Engine{}.build(request); check(restored);
+      require(sha256_file(output) == digest && std::none_of(restored.plan.tasks.begin(), restored.plan.tasks.end(), [](const auto &task) {
+        return task.kind == BuildTaskKind::Compile; }), "Apple A-B-A object restoration did not relink the matching executable");
+      request.controls.emit = n::parse_native_artifact_selection("all,link-map").kinds;
+      const auto emitted = Engine{}.build(request); check(emitted);
+      require(std::any_of(emitted.emittedArtifacts.begin(), emitted.emittedArtifacts.end(), [](const auto &file) {
+        return file.category == n::NativeArtifactKind::link_map && fs::is_regular_file(file.path) && fs::file_size(file.path) > 0;
+      }), "Apple linker map was not published with its producing link");
+      const auto emittedWarm = Engine{}.build(request); check(emittedWarm);
+      require(emittedWarm.execution.tasksRun == 0, "unchanged Apple intermediate emission repeated work");
+      auto libraryRequest = request; libraryRequest.target = "shared";
+      const auto library = Engine{}.build(libraryRequest); check(library); const auto dylib = artifact(library, "shared");
+      require(dylib.filename() == "libshared.2.3.4.dylib" &&
+          fs::read_symlink(dylib.parent_path() / "libshared.2.dylib") == dylib.filename() &&
+          fs::read_symlink(dylib.parent_path() / "libshared.dylib") == dylib.filename(),
+          "Apple shared version naming/aliases inherited an ELF naming policy");
+      const auto dynamic = n::inspect_native_artifact(dylib);
+      require(dynamic.valid() && n::native_artifact_target_issue(dynamic, expected).empty(), "native dylib has incompatible Mach-O facts");
+      const auto link = std::find_if(library.plan.tasks.begin(), library.plan.tasks.end(), [](const auto &task) { return task.id == "link:shared"; });
+      require(link != library.plan.tasks.end() && std::find(link->command.begin(), link->command.end(), "-dynamiclib") != link->command.end() &&
+          std::find(link->command.begin(), link->command.end(), "@rpath/libshared.2.dylib") != link->command.end() &&
+          std::none_of(link->command.begin(), link->command.end(), [](const auto &argument) {
+            return argument == "-soname" || argument == "-shared" || argument.find("$ORIGIN") != argument.npos;
+          }), "Apple shared link received GNU/ELF runtime naming controls");
+      const auto libraryWarm = Engine{}.build(libraryRequest); check(libraryWarm);
+      require(libraryWarm.execution.tasksRun == 0, "unchanged native dylib repeated compilation or linkage");
+      auto dynamicRequest = request; dynamicRequest.target = "dynamic";
+      // This explicitly selected LLD mode supports runtime-free imports without
+      // adding a dyld binder symbol from a system library absent in this fixture.
+      dynamicRequest.controls.linkerArguments = {"-Wl,-fixup_chains"};
+      const auto consumer = Engine{}.build(dynamicRequest); check(consumer);
+      const auto consumerLink = std::find_if(consumer.plan.tasks.begin(), consumer.plan.tasks.end(), [](const auto &task) { return task.id == "link:dynamic"; });
+      require(consumerLink != consumer.plan.tasks.end() &&
+          std::count(consumerLink->command.begin(), consumerLink->command.end(), "-L") == 2 &&
+          std::find(consumerLink->command.begin(), consumerLink->command.end(), "-rpath-link") == consumerLink->command.end(),
+          "private transitive dylib lookup did not use Darwin library search paths");
+      for (const auto &task : consumer.execution.taskResults)
+        require(task.output.find("not yet implemented") == std::string::npos, "Mach-O linkage relied on an unimplemented linker option");
+      const auto consumerMachine = n::inspect_native_artifact(artifact(consumer, "dynamic"));
+      require(consumerMachine.valid() && n::native_artifact_target_issue(consumerMachine, expected).empty(),
+          "the consumer of a native dylib did not produce a matching Mach-O executable");
+      const auto consumerWarm = Engine{}.build(dynamicRequest); check(consumerWarm);
+      require(consumerWarm.execution.tasksRun == 0, "unchanged dylib consumer repeated build work");
+      const auto validManifest = read(root.path / "vix.toml"); const std::string versionField{"version=\"2.3.4\",abi=\"2\""};
+      const auto versionAt = validManifest.find(versionField); require(versionAt != std::string::npos, "version fixture declaration was lost");
+      const auto previousDylib = sha256_file(dylib);
+      for (const auto &[version, compatibility] : {std::pair{"65536.0", "2"}, std::pair{"2.256", "2"},
+          std::pair{"2.3.4.5", "2"}, std::pair{"2.3.4", "3"}})
+      {
+        auto invalid = validManifest;
+        invalid.replace(versionAt, versionField.size(), "version=\"" + std::string{version} + "\",abi=\"" + compatibility + "\"");
+        write(root.path / "vix.toml", invalid);
+        const auto rejected = Engine{}.build(libraryRequest);
+        require(!rejected.success() && rejected.execution.tasksRun == 0 && rejected.diagnostic.find("shared-version") != std::string::npos &&
+            sha256_file(dylib) == previousDylib, "invalid Mach-O version reached a linker or damaged the previous valid dylib");
+      }
+      write(root.path / "vix.toml", validManifest);
+      auto debug = request; debug.profile = "debug";
+      const auto debugBuild = Engine{}.build(debug); check(debugBuild);
+      require(debugBuild.context.id != emitted.context.id && artifact(debugBuild, "app") != output,
+          "Apple Debug and Release artifacts shared a context");
+      const auto debugWarm = Engine{}.build(debug); check(debugWarm); require(debugWarm.execution.tasksRun == 0, "unchanged Apple Debug repeated work");
+      const auto releaseAgain = Engine{}.build(request); check(releaseAgain);
+      require(releaseAgain.execution.tasksRun == 0, "return to compatible Apple Release repeated work");
+    }
+    std::cout << "Real x86-64/ARM64 Mach-O graphs, C/C++ archives, A-B-A, failed-link recovery and emission passed; SDK and macOS execution NOT RUN\n";
+    return 0;
+  }
+  catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

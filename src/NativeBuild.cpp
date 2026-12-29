@@ -474,7 +474,7 @@ namespace vix::engine
           sourcePlatform.operatingSystem != native::NativeOperatingSystem::linux_;
       if (const auto issue = native::gnu_native_target_capability_issue(sourcePlatform, request.controls, request.diagnosticMode, compileTest.has_value()); !issue.empty())
       { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
-      if (foreignIntermediate && !request.targetTriple)
+      if (foreignIntermediate && sourcePlatform.operatingSystem != native::native_host_source_platform().operatingSystem && !request.targetTriple)
       { fail(result, "non-Linux native emission requires an explicit targetTriple assertion", ExecutionStatus::Unsupported, 2); return result; }
       auto languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets,
           request.controls.emit && !native::native_emission_requires_final_artifact(request.controls), &sourcePlatform);
@@ -484,10 +484,12 @@ namespace vix::engine
           [](const auto &entry) { return entry.projectFormat >= 2; }))
       { languages.c = false; languages.cxx = true; } // Preserve format 1's C++ backend contract.
       const bool targetRuntimeLink = (sourcePlatform.operatingSystem == native::NativeOperatingSystem::android ||
-          sourcePlatform.operatingSystem == native::NativeOperatingSystem::wasi) && languages.linkRequired;
-      const bool runtimeFreeWasi = sourcePlatform.operatingSystem == native::NativeOperatingSystem::wasi && native::native_disables_default_libraries(request.controls,
+          sourcePlatform.operatingSystem == native::NativeOperatingSystem::wasi ||
+          sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos) && languages.linkRequired;
+      const bool runtimeFreeTarget = (sourcePlatform.operatingSystem == native::NativeOperatingSystem::wasi ||
+          sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos) && native::native_disables_default_libraries(request.controls,
           split_compile_command(native::native_environment_value(environment, "LDFLAGS").value_or("")));
-      const auto probeMode = foreignIntermediate && (!targetRuntimeLink || runtimeFreeWasi) ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
+      const auto probeMode = foreignIntermediate && (!targetRuntimeLink || runtimeFreeTarget) ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       InputFingerprintSession compilerInputs;
       const auto tools = native::native_toolchain_identity(root,
@@ -507,15 +509,17 @@ namespace vix::engine
         result.execution.diagnostics.back().domainCode = "invalid_sysroot";
         return result;
       }
-      if (targetRuntimeLink && !runtimeFreeWasi && tools.compilerFamily == "unknown")
+      if (targetRuntimeLink && !runtimeFreeTarget && tools.compilerFamily == "unknown")
       { fail(result, sourcePlatform.operatingSystem == native::NativeOperatingSystem::android ?
           "Android target SDK headers or compiler facts could not be observed; intermediate-only emission does not establish final-link support" :
+          sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos ?
+          "macOS target SDK headers or compiler facts could not be observed; compiler-only emission does not establish final-link support" :
           "WASI target SDK headers or compiler facts could not be observed; compiler-only emission does not establish final-link support", ExecutionStatus::Unsupported, 2); return result; }
-      const auto platform = native::native_linux_host_toolchain_compatible(tools)
+      const auto platform = native::native_host_toolchain_compatible(tools)
           ? native::native_platform_identity() : tools.compilerTarget;
       if (request.targetTriple ? (!native::native_compiler_targets_equivalent(*request.targetTriple, tools.compilerTarget) || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :
-          !native::native_linux_host_toolchain_compatible(tools))
-      { fail(result, "native compiler target and observed data layout must match the declared targetTriple; without it GCC or Clang must target the Linux host", ExecutionStatus::Unsupported, 2); return result; }
+          !native::native_host_toolchain_compatible(tools))
+      { fail(result, "native compiler target and observed data layout must match the declared targetTriple; without it GCC or Clang must target the supported host", ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
         if (const auto issue = native::gnu_native_build_controls_issue(request.controls, request.diagnosticMode); !issue.empty())
         { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }

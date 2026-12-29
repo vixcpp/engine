@@ -288,14 +288,33 @@ execution or SDK/runtime qualification. Windows object filenames use `.obj`.
 The compiler-only probe has separate records and leaves standard-library/ABI
 fields unknown; it never substitutes a host SDK. macOS, Android and WASI static
 targets can also publish archives, including `-e all`, through the common archive
-and transactional publication pipeline. macOS/WASI executable/shared-library links
-and Windows final artifacts remain unsupported. Android link maps use its actual
+and transactional publication pipeline. Windows final artifacts remain
+unsupported. Android link maps use its actual
 linker operation; cross-target sanitizers and IPO still require a qualified
 backend capability. Explicit
 PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly;
 WASI exception requests require an exception runtime this backend does not provide.
 This capability uses the existing native task, dependency and artifact pipeline;
 it does not implement the MSVC `cl` backend.
+
+Mach-O executable and shared-library targets also use the common native graph.
+Darwin links use `-dynamiclib`, `@rpath` install names, `@loader_path` runtime
+search paths and the linker's own `-map` operation. Versioned libraries publish
+`libname.version.dylib` with relative runtime and unversioned aliases. Their
+current and compatibility versions must fit Mach-O's 16/8/8-bit fields, with
+compatibility no greater than the current version. Native private shared
+dependencies remain part of the observed link closure without exporting their
+compile requirements. Temporary link search paths prefer staged artifacts;
+they do not enter the persistent command identity.
+
+The Linux-hosted x86-64 and ARM64 tests build runtime-free Mach-O graphs with
+Clang and Darwin LLD, including static/shared dependencies, intermediate outputs,
+profile isolation and failed-link recovery. These tests neither execute macOS
+programs nor qualify an Apple SDK. Default-library builds still require usable
+target headers and verified runtime inputs. SDK text stubs, frameworks and
+cross shared imports need their separate admission contracts; unsupported input
+formats fail explicitly. A compatible GNU-style macOS host compiler may also
+build host generator tools; target architecture/data-model checks still apply.
 
 `object,disassembly` explicitly inspects each selected compilation object and
 does not request linkage or archiving. Reports identify the published object,

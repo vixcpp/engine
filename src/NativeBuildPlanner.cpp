@@ -998,7 +998,7 @@ namespace vix::engine::native
     }
     const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool produceFinal = !compileTest && native_emission_requires_final_artifact(controls);
-    const bool cross = targetToolchain ? !native_linux_host_toolchain_compatible(*targetToolchain) : false;
+    const bool cross = targetToolchain ? !native_host_toolchain_compatible(*targetToolchain) : false;
     if (const auto issue = gnu_native_target_capability_issue(selectedPlatform, controls, diagnostics, compileTest != nullptr); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
     if (role == NativeBuildRole::host && cross)
@@ -1015,9 +1015,9 @@ namespace vix::engine::native
     plan.compilerIdentity = std::move(compilerIdentity);
     plan.requestedTarget = requestedTarget.value_or("");
 
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(__APPLE__)
     plan.issues.emplace_back(
-        "native Engine planner is currently qualified for Linux only");
+        "native Engine planner requires a supported Linux or macOS host backend");
     return plan;
 #endif
 
@@ -1081,7 +1081,7 @@ namespace vix::engine::native
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
     if (foreignIntermediate && produceFinal && selectedPlatform.operatingSystem != NativeOperatingSystem::android &&
-        selectedPlatform.operatingSystem != NativeOperatingSystem::wasi)
+        selectedPlatform.operatingSystem != NativeOperatingSystem::wasi && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
     {
       if (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ||
           std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
@@ -1242,7 +1242,7 @@ namespace vix::engine::native
       cToolchain = &cTools;
       if (const auto finding = native_toolchain_observation_diagnostic(cTools, NativeLanguage::c))
       { plan.issues.push_back(finding->title); return plan; }
-      if ((!cross && !native_linux_host_toolchain_compatible(cTools)) ||
+      if ((!cross && !native_host_toolchain_compatible(cTools)) ||
           (targetToolchain && (!cTools.dataLayout.valid() || !targetToolchain->dataLayout.valid() || cTools.dataLayout != targetToolchain->dataLayout)))
       { plan.issues.push_back("native C and C++ compiler data layouts must match the selected build context"); return plan; }
       if (targetToolchain && cTools.sysroot != targetToolchain->sysroot)
@@ -1652,6 +1652,13 @@ namespace vix::engine::native
     const auto planTarget = [&](const std::string &name)
     {
       const NativeTarget &target = *targets.at(name);
+      if (selectedPlatform.operatingSystem == NativeOperatingSystem::macos && target.sharedVersion)
+      {
+        const auto version = detail::native_apple_library_version(target.sharedVersion->version);
+        const auto abi = detail::native_apple_library_version(target.sharedVersion->abi);
+        if (!version || !abi || *abi > *version)
+        { plan.issues.push_back(name + ".shared-version: macOS requires major[.minor[.patch]] within 16/8/8-bit version limits and compatibility <= current version"); return false; }
+      }
       const auto ipo = native_interprocedural_optimization(target, profile);
       const bool exposed = exposedTargets.contains(name);
       if (!produceFinal && !exposed)
@@ -2396,7 +2403,7 @@ namespace vix::engine::native
                         compilationPolicy.linkOptions.end());
         if (ltoLinkRequired) linkArgv.push_back("-flto");
         else if (ipo) linkArgv.push_back("-fno-lto");
-        if (nativeSharedInputs)
+        if (nativeSharedInputs && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
         {
           // Match the final $ORIGIN directory for warm native dependencies.
           // Relative argv avoids turning commas in project paths into driver
@@ -2407,12 +2414,27 @@ namespace vix::engine::native
         }
         if (target.kind == TargetKind::shared_library)
         {
-          linkArgv.push_back("-shared");
-          linkArgv.insert(linkArgv.end(), {"-Xlinker", "-soname", "-Xlinker", artifactNames.at(name).runtime});
+          if (selectedPlatform.operatingSystem == NativeOperatingSystem::macos)
+          {
+            linkArgv.push_back("-dynamiclib");
+            linkArgv.insert(linkArgv.end(), {"-Xlinker", "-install_name", "-Xlinker", "@rpath/" + artifactNames.at(name).runtime});
+            if (target.sharedVersion)
+              linkArgv.insert(linkArgv.end(), {"-Xlinker", "-current_version", "-Xlinker", target.sharedVersion->version,
+                  "-Xlinker", "-compatibility_version", "-Xlinker", target.sharedVersion->abi});
+          }
+          else
+          {
+            linkArgv.push_back("-shared");
+            linkArgv.insert(linkArgv.end(), {"-Xlinker", "-soname", "-Xlinker", artifactNames.at(name).runtime});
+          }
         }
         if (selectedPlatform.operatingSystem != NativeOperatingSystem::wasi &&
             (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library))
-          linkArgv.push_back("-Wl,-rpath,$ORIGIN");
+        {
+          if (selectedPlatform.operatingSystem == NativeOperatingSystem::macos)
+            linkArgv.insert(linkArgv.end(), {"-Xlinker", "-rpath", "-Xlinker", "@loader_path"});
+          else linkArgv.push_back("-Wl,-rpath,$ORIGIN");
+        }
         for (const auto &object : objects)
           linkArgv.push_back(object.string());
         for (const auto &library : linkLibraries)
@@ -2433,7 +2455,7 @@ namespace vix::engine::native
       if (exposed && requests_native_artifact(controls, NativeArtifactKind::link_map))
       {
         const auto path = plan.buildRoot / "emitted/link-map" / (name + ".map");
-        linkArgv.insert(linkArgv.end(), {"-Xlinker", "-Map", "-Xlinker", path.string()});
+        linkArgv.insert(linkArgv.end(), {"-Xlinker", selectedPlatform.operatingSystem == NativeOperatingSystem::macos ? "-map" : "-Map", "-Xlinker", path.string()});
         additionalOutputs.push_back({{}, path});
         emit(NativeArtifactKind::link_map, path, {}, linkArgv, "linker map produced by the same successful artifact link");
       }
@@ -2441,6 +2463,7 @@ namespace vix::engine::native
           target.kind == TargetKind::static_library ? "native archive operation" : "native linker operation");
       std::string targetRuntimeIdentity;
       if ((selectedPlatform.operatingSystem == NativeOperatingSystem::android || selectedPlatform.operatingSystem == NativeOperatingSystem::wasi ||
+          selectedPlatform.operatingSystem == NativeOperatingSystem::macos ||
           (selectedPlatform.operatingSystem == NativeOperatingSystem::linux_ && targetToolchain && !targetToolchain->sysroot.empty())) &&
           target.kind != TargetKind::static_library)
       {
@@ -2501,7 +2524,8 @@ namespace vix::engine::native
         if (const auto stable = stablePublicationPaths.find(argument); stable != stablePublicationPaths.end())
           argument = stable->second;
       }
-      if (nativeSharedInputs) signatureParts.push_back("native-shared-link-search-staging-first-v1");
+      if (nativeSharedInputs) signatureParts.push_back(selectedPlatform.operatingSystem == NativeOperatingSystem::macos
+          ? "native-shared-darwin-library-search-staging-first-v1" : "native-shared-link-search-staging-first-v1");
       signatureParts.push_back(buildFingerprint);
       if (!ltoLinkIdentity.empty()) signatureParts.push_back(ltoLinkIdentity);
       const std::string signature = command_hash(signatureParts);
@@ -2586,7 +2610,7 @@ namespace vix::engine::native
         // Naming the staged primary by its SONAME makes it available to
         // dependent links before the versioned library/alias set is published.
         const fs::path temporaryOutput = *linkTemporaryDirectory / artifactNames.at(name).runtime;
-        if (nativeSharedInputs)
+        if (nativeSharedInputs && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
         {
           // Prefer this operation's new shared outputs; the stable directory
           // above supplies dependencies which do not need rebuilding.
@@ -2594,6 +2618,15 @@ namespace vix::engine::native
           if (directory.empty()) directory = *linkTemporaryDirectory;
           linkArgv.insert(linkArgv.begin() + 1,
               {"-Xlinker", "-rpath-link", "-Xlinker", directory.string()});
+        }
+        if (nativeSharedInputs && selectedPlatform.operatingSystem == NativeOperatingSystem::macos)
+        {
+          // Darwin searches indirect install names through library paths, not
+          // ELF's rpath-link. The complete native shared closure is observed
+          // above. Prefer this operation's staged libraries over stable ones;
+          // keep temporary paths outside the persistent command identity.
+          linkArgv.insert(linkArgv.begin() + 1, {"-Xlinker", "-L", "-Xlinker", linkTemporaryDirectory->string(),
+              "-Xlinker", "-L", "-Xlinker", plan.buildRoot.string()});
         }
         for (std::size_t arg = 0; arg + 1 < linkArgv.size(); ++arg)
           if (linkArgv[arg] == "-o")

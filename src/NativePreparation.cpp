@@ -182,13 +182,13 @@ namespace vix::engine
           languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs, native::NativeToolchainProbeMode::standard_library, request.host.sysroot);
       if (cancelled()) return result;
       const auto hostIdentity = native::native_platform_identity();
-      if (!native::native_linux_host_toolchain_compatible(hostTools))
-      { fail(result, "host tool compiler must target the supported Linux host; target artifacts cannot be executed as host tools"); return result; }
+      if (!native::native_host_toolchain_compatible(hostTools))
+      { fail(result, "host tool compiler must target the supported host; target artifacts cannot be executed as host tools"); return result; }
       if (languages.c)
         hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs, native::NativeToolchainProbeMode::standard_library, request.host.sysroot) : hostTools;
       if (cancelled()) return result;
-      if (hostCTools && !native::native_linux_host_toolchain_compatible(*hostCTools))
-      { fail(result, "host C compiler must target the supported Linux host"); return result; }
+      if (hostCTools && !native::native_host_toolchain_compatible(*hostCTools))
+      { fail(result, "host C compiler must target the supported host"); return result; }
       auto contextTools = hostTools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(hostTools.compilerPath,
           &observation, request.projectRoot, hostCTools ? &*hostCTools : nullptr, &hostEnvironment, &hostProbeInputs, nullptr, hostTools.compilerTarget, hostTools.sysroot));

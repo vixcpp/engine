@@ -30,8 +30,10 @@ namespace vix::engine::native
       const NativeSourcePlatform &platform);
   // One compiler identity representation for native planners and frontends.
   [[nodiscard]] std::string native_toolchain_identity_material(const NativeToolchainIdentity &identity);
-  // Capability gate of the current Linux native backend, not a claim that a
-  // selected target runtime is installed. Android/WASI are distinct targets.
+  // GNU-compatible Linux/macOS host execution gate. Matching the observed
+  // host data model does not establish SDK or runtime availability.
+  [[nodiscard]] bool native_host_toolchain_compatible(const NativeToolchainIdentity &identity);
+  // Compatibility entry point retaining its Linux-only contract.
   [[nodiscard]] bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity);
   // An empty selection uses CXX/CC for the selected language, then the platform
   // default driver. Language-specific observations have separate cache records.
