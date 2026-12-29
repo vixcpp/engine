@@ -872,7 +872,7 @@ namespace vix::engine::native
                       NativeBuildRole role = NativeBuildRole::target,
                       const NativeBuildControls *requestedControls = nullptr,
                       const std::map<std::string, fs::path> &argumentRoots = {},
-                      const fs::path &projectedOutput = {}, InputFingerprintSession *compilerInputs = nullptr)
+                      const fs::path &projectedOutput = {}, InputFingerprintSession *compilerInputs = nullptr, const NativeToolchainIdentity *targetToolchain = nullptr)
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
@@ -884,11 +884,12 @@ namespace vix::engine::native
     { plan.issues.push_back("registered compiler checks cannot override their emission or tool arguments"); return plan; }
     if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
+    const auto selectedPlatform = targetToolchain ? native_source_platform_from_compiler_target(targetToolchain->compilerTarget) : native_host_source_platform();
     std::optional<NativeProject> selectedProject;
     if (std::any_of(declaredProject.targets.begin(), declaredProject.targets.end(), [](const auto &target) { return !target.platformRequirements.empty(); }))
     {
       selectedProject = declaredProject;
-      const auto platform = native_host_source_platform(); // Current host-only backend; cross backends supply target facts.
+      const auto &platform = selectedPlatform;
       for (auto &target : selectedProject->targets)
         if (!target.platformRequirements.empty())
         {
@@ -899,6 +900,11 @@ namespace vix::engine::native
     }
     const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool produceFinal = !compileTest && native_emission_requires_final_artifact(controls);
+    const bool cross = targetToolchain ? !native_linux_host_toolchain_compatible(*targetToolchain) : false;
+    if (selectedPlatform.operatingSystem != NativeOperatingSystem::linux_ || !selectedPlatform.architecture || (role == NativeBuildRole::host && cross))
+    { plan.issues.push_back("native Linux planning requires a known target; host tools must match the host platform"); return plan; }
+    if (cross && requests_native_artifact(controls, NativeArtifactKind::disassembly))
+    { plan.issues.push_back("cross-target disassembly requires an explicit target inspector, which is not yet supported"); return plan; }
     const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
     plan.role = role;
@@ -974,6 +980,12 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+    if (role == NativeBuildRole::target && std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return targets.at(name)->hostTool; }))
+    { plan.issues.push_back("host-tool targets are built for the host through generator references, not as target artifacts"); return plan; }
+    if (cross && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+        const auto &target = *targets.at(name); return target.artifact && target.kind == TargetKind::shared_library;
+      }))
+    { plan.issues.push_back("cross-target shared imports require target-aware runtime metadata, which is not yet supported"); return plan; }
     std::set<std::string> exposedTargets;
     if (requestedTarget) exposedTargets.insert(*requestedTarget);
     else if (!defaultTargets.empty()) exposedTargets = defaultTargets;
@@ -1015,7 +1027,7 @@ namespace vix::engine::native
       if (!target.generatedSources.empty() && (!generated || produced == generated->targets.end() ||
           produced->second.sources.size() != target.generatedSources.size()))
       { plan.issues.push_back("generated sources have not been prepared for target: " + name); return plan; }
-      if (!sourcePlatform) sourcePlatform = native_host_source_platform();
+      if (!sourcePlatform) sourcePlatform = selectedPlatform;
       auto sources = select_native_sources(target, *sourcePlatform);
       if (!sources.valid()) { plan.issues = std::move(sources.issues); return plan; }
       for (std::size_t index = 0; index < target.configuredSources.size(); ++index)
@@ -1095,11 +1107,8 @@ namespace vix::engine::native
       if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c, environment, plan.buildRoot);
       const auto &cTools = cToolchain ? *cToolchain : *cObservation;
       cToolchain = &cTools;
-      const auto platform = native_platform_identity();
-      const auto architecture = platform.substr(0, platform.find('-'));
-      if ((cTools.compilerFamily != "gcc" && cTools.compilerFamily != "clang") ||
-          cTools.compilerTarget.find("linux") == std::string::npos || !cTools.compilerTarget.starts_with(architecture))
-      { plan.issues.push_back("native C compilation requires GCC or Clang targeting the Linux host"); return plan; }
+      if (!native_linux_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
+      { plan.issues.push_back("native C compilation requires GCC or Clang matching the selected Linux target"); return plan; }
       plan.cCompiler = cTools.compilerPath;
 
     }
@@ -1109,6 +1118,8 @@ namespace vix::engine::native
     for (const auto &name : selected)
       for (const auto &requirement : targets.at(name)->sdkRequirements)
         requestedSdkComponents.push_back(requirement.component);
+    if (cross && !requestedSdkComponents.empty())
+    { plan.issues.push_back("cross-target SDK usage requires target-aware SDK metadata, which is not yet supported"); return plan; }
     if (!requestedSdkComponents.empty())
     {
       if (sdkPrefix.empty())
@@ -1265,6 +1276,9 @@ namespace vix::engine::native
         ? compilerContent : toolFingerprints.file_content_identity(plan.cCompiler);
     if (!compilerContent || !cCompilerContent || !toolFingerprints.valid())
     { plan.issues.push_back("cannot observe selected native compiler content"); return plan; }
+    if (targetToolchain && (targetToolchain->compilerPath != plan.compiler ||
+        targetToolchain->executableContentIdentity != *compilerContent || !native_linux_toolchain_matches(*targetToolchain, selectedPlatform)))
+    { plan.issues.push_back("native target toolchain must match the selected observed compiler and its content"); return plan; }
     auto compilerObservations = std::make_shared<std::map<fs::path, std::string>>();
     const auto retainCompiler = [&](const fs::path &path, const std::optional<std::string> &before) {
       const auto after = toolFingerprints.file_observation_identity(path);
@@ -2444,7 +2458,7 @@ namespace vix::engine::native
       const std::optional<NativeSdkUsage> &usage,
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const TestRegistration *compileTest, const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput, InputFingerprintSession *compilerInputs)
+      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput, InputFingerprintSession *compilerInputs, const NativeToolchainIdentity *targetToolchain)
   {
     NativeFeatureConfiguration configured;
     const auto *effective = &project;
@@ -2462,7 +2476,7 @@ namespace vix::engine::native
     return plan_native_project_impl(*effective, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, false,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role, controls, {}, projectedOutput, compilerInputs);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, {}, compileTest, {}, generated, environment, role, controls, {}, projectedOutput, compilerInputs, targetToolchain);
   }
 
   NativeBuildPlan plan_resolved_native_graph(
@@ -2476,7 +2490,7 @@ namespace vix::engine::native
       const process::ObservationOptions *observation, const NativeToolchainIdentity *cToolchain,
       const std::set<std::string> &defaultTargets, const TestRegistration *compileTest,
       const NativeGeneratedInputs *generated, const NativeToolchainEnvironment *environment,
-      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput, InputFingerprintSession *compilerInputs)
+      NativeBuildRole role, const NativeBuildControls *controls, const fs::path &projectedOutput, InputFingerprintSession *compilerInputs, const NativeToolchainIdentity *targetToolchain)
   {
     NativeBuildPlan invalid;
     std::map<std::string, fs::path> argumentRoots;
@@ -2592,7 +2606,7 @@ namespace vix::engine::native
     return plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput, compilerInputs);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput, compilerInputs, targetToolchain);
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,

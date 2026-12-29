@@ -105,11 +105,41 @@ int main()
 ```
 
 Link the application to `vix::engine`. This API requires neither a CLI binary
-nor a Registry connection. The current native backend supports C++20 and
-C++23, and format-2 C99, C11 and C17 projects, with GCC or Clang targeting the
-Linux host. Other native
-platforms are rejected explicitly; portable process and Diagnostics interfaces
+nor a Registry connection. The GNU/Linux backend supports C++20 and C++23,
+and format-2 C99, C11 and C17 projects. Its default uses GCC or Clang targeting
+the Linux host; explicit cross builds are described below. Other native OS
+backends are rejected explicitly; portable process and Diagnostics interfaces
 retain their own platform contracts.
+
+`NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
+selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can
+be supplied independently of the host compiler:
+
+```cpp
+vix::engine::NativeBuildRequest request;
+request.projectRoot = ".";
+request.target = "app";
+request.targetTriple = "aarch64-linux-gnu";
+request.compiler = "aarch64-linux-gnu-g++";
+request.cCompiler = "aarch64-linux-gnu-gcc";
+request.host.compiler = "c++";
+auto result = vix::engine::Engine{}.build(request);
+```
+
+The triple does not install a compiler, inject opaque target flags or select a
+runner. Both selected target drivers must report exactly that triple. Their
+source groups, language discovery, platform requirements and generator
+conditions use target facts. Host tools keep their own host compiler, profile
+and context; target artifacts are never run by `build`. An explicit assertion
+matching an already selected host compiler retains the compatible host context.
+The existing `AR` selection controls target archives; `HOST_AR` independently
+controls host archives. Cross SDK requirements, imported shared-library runtime
+metadata, explicit sysroot overrides and cross disassembly are not implemented
+by this API yet. Unsupported combinations fail explicitly. The CLI currently
+rejects `-p`/`--platform` for native and standalone builds rather than silently
+producing host artifacts; external CMake toolchain options are unchanged.
+Actual cross tests require installed target drivers and inspect the target
+machine format; they do not certify execution on that target.
 
 The Engine reads the manifest, validates local targets, resolves their closure,
 selects a compatible build context and executes a single shared task engine.
@@ -563,9 +593,9 @@ uses Engine's canonical platform identity, including distinct Android and WASI
 identities. Compiler triples require toolchain resolution; the identity decoder
 is not a triple parser.
 
-The currently qualified native build path applies its host platform after the
-existing native-toolchain restrictions. This adds source selection, not new
-cross-compilation or platform execution support. Explicit Windows, macOS,
+Ordinary native builds apply their verified host platform. An explicit Engine
+cross request applies the selected target compiler's platform instead. Source
+selection alone does not establish platform execution support. Explicit Windows, macOS,
 Android, and WASI contexts can be analyzed independently; executing native builds
 on those platforms still requires their toolchain qualification. These source
 groups currently support OS and architecture predicates, without profile,
@@ -1428,10 +1458,11 @@ native library closure, including shared-library contents. Imported libraries
 used by host tools must explicitly declare `artifact-role = "host"`; the
 existing default is `"target"`. Host binaries are never inferred from filenames.
 
-The current executable native backend supports the Linux host with GCC/Clang.
+Host-tool execution currently supports the Linux host with GCC/Clang. Target
+cross builds are selected independently through `NativeBuildRequest::targetTriple`.
 Host tools cannot inherit target SDK requirements; a separate verified host SDK
-context is not implemented. Cross-target backends and other native platforms
-require the portable toolchain implementation and real platform qualification.
+context is not implemented. Other native platforms still require backend
+implementation and real platform qualification.
 These declarations do not certify those platforms. External CMake projects
 retain their own authority; the native-to-CMake compatibility bridge rejects
 native generators and host tools instead of discarding their contracts.

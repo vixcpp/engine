@@ -110,20 +110,64 @@ namespace vix::engine::native
 #endif
     }
 
+    NativeSourcePlatform native_source_platform_from_compiler_target(std::string_view triple)
+    {
+      NativeSourcePlatform result;
+      if (triple.empty() || triple.size() > 256 || triple.front() == '-' || triple.back() == '-' || triple.find("--") != std::string_view::npos || !std::all_of(triple.begin(), triple.end(), [](char value) {
+          return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
+              (value >= '0' && value <= '9') || value == '_' || value == '-' || value == '.' || value == '+';
+        })) return result;
+      const auto separator = triple.find('-');
+      if (separator == std::string_view::npos) return result;
+      const auto architecture = triple.substr(0, separator);
+      result.architecture = parse_native_architecture(architecture);
+      if (!result.architecture && (architecture == "i386" || architecture == "i486" || architecture == "i586"))
+        result.architecture = NativeArchitecture::x86_32;
+      if (!result.architecture && ((architecture.size() > 4 && architecture.starts_with("armv") && architecture[4] >= '1' && architecture[4] <= '9') ||
+          (architecture.size() > 6 && architecture.starts_with("thumbv") && architecture[6] >= '1' && architecture[6] <= '9')))
+        result.architecture = NativeArchitecture::arm32;
+      if (!result.architecture && architecture == "amd64") result.architecture = NativeArchitecture::x86_64;
+      bool conflict = false;
+      for (auto offset = separator + 1; offset < triple.size();)
+      {
+        const auto end = triple.find('-', offset);
+        const auto token = triple.substr(offset, end == std::string_view::npos ? triple.size() - offset : end - offset);
+        std::optional<NativeOperatingSystem> os;
+        if (token == "linux") os = NativeOperatingSystem::linux_;
+        else if (token == "android" || (token.size() > 7 && token.starts_with("android") &&
+            std::all_of(token.begin() + 7, token.end(), [](char value) { return value >= '0' && value <= '9'; }))) os = NativeOperatingSystem::android;
+        else if (token == "wasi" || token == "wasip1" || token == "wasip2") os = NativeOperatingSystem::wasi;
+        else if (token == "darwin" || token == "macosx" ||
+            ((token.starts_with("darwin") || token.starts_with("macosx")) && token.size() > 6 && token[6] >= '0' && token[6] <= '9' &&
+             std::all_of(token.begin() + 6, token.end(), [](char value) { return (value >= '0' && value <= '9') || value == '.'; }))) os = NativeOperatingSystem::macos;
+        else if (token == "windows" || token == "win32" || token == "mingw32") os = NativeOperatingSystem::windows;
+        if (os)
+        {
+          // Android triples also contain linux, but use a distinct OS/runtime.
+          if (result.operatingSystem && *result.operatingSystem != *os &&
+              !((*result.operatingSystem == NativeOperatingSystem::linux_ && *os == NativeOperatingSystem::android) ||
+                (*result.operatingSystem == NativeOperatingSystem::android && *os == NativeOperatingSystem::linux_))) conflict = true;
+          if (!result.operatingSystem || *os != NativeOperatingSystem::linux_) result.operatingSystem = os;
+        }
+        if (end == std::string_view::npos) break;
+        offset = end + 1;
+      }
+      if (conflict) result.operatingSystem.reset();
+      return result;
+    }
+
+    bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
+    {
+      if (platform.operatingSystem != NativeOperatingSystem::linux_ || !platform.architecture ||
+          (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")) return false;
+      const auto actual = native_source_platform_from_compiler_target(identity.compilerTarget);
+      return actual.operatingSystem == platform.operatingSystem && actual.architecture == platform.architecture;
+    }
+
     bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity)
     {
-      const auto host = native_source_platform_from_identity(native_platform_identity());
-      if (host.operatingSystem != NativeOperatingSystem::linux_ || !host.architecture ||
-          (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")) return false;
-      const std::string_view target = identity.compilerTarget;
-      const auto separator = target.find('-');
-      auto architecture = parse_native_architecture(target.substr(0, separator));
-      if (!architecture && target.substr(0, separator).starts_with("armv")) architecture = NativeArchitecture::arm32;
-      const auto linuxOffset = target.find("-linux");
-      return architecture == host.architecture && linuxOffset != std::string_view::npos &&
-          (linuxOffset + 6 == target.size() || target[linuxOffset + 6] == '-') &&
-          target.find("android") == std::string_view::npos && target.find("wasi") == std::string_view::npos &&
-          target.find("gnux32") == std::string_view::npos;
+      return native_linux_toolchain_matches(identity, native_source_platform_from_identity(native_platform_identity())) &&
+          identity.compilerTarget.find("gnux32") == std::string::npos;
     }
 
     NativeSourcePlatform native_host_source_platform()

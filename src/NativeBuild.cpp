@@ -447,12 +447,16 @@ namespace vix::engine
         { fail(result, "compiler-check test registration was not found", ExecutionStatus::Unsupported, 2); return result; }
         requestedTarget = compileTest->target;
       }
+      const auto sourcePlatform = request.targetTriple
+          ? native::native_source_platform_from_compiler_target(*request.targetTriple) : native::native_host_source_platform();
+      if (!sourcePlatform.architecture || sourcePlatform.operatingSystem != native::NativeOperatingSystem::linux_)
+      { fail(result, "native targetTriple requires a supported Linux compiler triple", ExecutionStatus::Unsupported, 2); return result; }
       native::NativeSourceLanguages languages;
       languages.cxx = true; // Format 1 has only the C++ native backend contract.
       if (result.project.format >= 2 || std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
           [](const auto &entry) { return entry.projectFormat >= 2; }))
         languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets,
-            request.controls.emit && !native::native_emission_requires_final_artifact(request.controls));
+            request.controls.emit && !native::native_emission_requires_final_artifact(request.controls), &sourcePlatform);
       if (!languages.valid())
       { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
@@ -460,9 +464,11 @@ namespace vix::engine
       const auto tools = native::native_toolchain_identity(root,
           languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, nullptr, stateOwner, &compilerInputs);
       if (cancelled()) return result;
-      const auto platform = native::native_platform_identity();
-      if (!native::native_linux_host_toolchain_compatible(tools))
-      { fail(result, "native Engine currently requires GCC or Clang targeting the Linux host", ExecutionStatus::Unsupported, 2); return result; }
+      const auto platform = native::native_linux_host_toolchain_compatible(tools)
+          ? native::native_platform_identity() : request.targetTriple.value_or(native::native_platform_identity());
+      if (request.targetTriple ? (tools.compilerTarget != *request.targetTriple || !native::native_linux_toolchain_matches(tools, sourcePlatform)) :
+          !native::native_linux_host_toolchain_compatible(tools))
+      { fail(result, "native compiler must match the declared targetTriple; without it GCC or Clang must target the Linux host", ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
         if (const auto issue = native::gnu_native_build_controls_issue(request.controls, request.diagnosticMode); !issue.empty())
         { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
@@ -470,6 +476,8 @@ namespace vix::engine
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
             native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner, &compilerInputs);
+      if (cTools && request.targetTriple && (cTools->compilerTarget != *request.targetTriple || !native::native_linux_toolchain_matches(*cTools, sourcePlatform)))
+      { fail(result, "native C compiler does not match targetTriple", ExecutionStatus::Unsupported, 2); return result; }
       const auto compiler = tools.compilerPath;
       const auto identity = native::native_toolchain_identity_material(tools);
       auto contextTools = tools;
@@ -496,7 +504,7 @@ namespace vix::engine
             !compileTest && native::native_emission_requires_final_artifact(request.controls));
         preparation.projectRoot = root; preparation.stateRoot = result.context.backendDir / ".vix-generators";
         preparation.configurationIdentity = result.context.id;
-        preparation.targetPlatform = native::native_source_platform_from_identity(platform);
+        preparation.targetPlatform = sourcePlatform;
         preparation.configurationInputs = configurationInputs;
         preparation.host = request.host;
         preparation.stateDirectory = request.stateDirectory.empty() ? std::filesystem::path{} : stateOwner;
@@ -518,13 +526,13 @@ namespace vix::engine
         result.plan = native::plan_native_project(result.project, root, result.context.backendDir, compiler,
             identity, request.profile, request.diagnosticMode, requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr,
             compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
-            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs);
+            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs, &tools);
       else
         result.plan = native::plan_resolved_native_graph(result.project, *resolvedTargets, root,
             result.context.backendDir, compiler, identity, request.profile, request.diagnosticMode,
             requestedTarget, prefix, tools.libstdcxxAbi, request.usage, &observation, cTools ? &*cTools : nullptr, defaultTargets,
             compileTest ? &*compileTest : nullptr, generated, nullptr, native::NativeBuildRole::target,
-            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs);
+            request.controls.empty() ? nullptr : &request.controls, request.outputPath.value_or(std::filesystem::path{}), &compilerInputs, &tools);
       if (compilerInputs.file_content_identity(tools.compilerPath) != tools.executableContentIdentity ||
           (cTools && compilerInputs.file_content_identity(cTools->compilerPath) != cTools->executableContentIdentity))
       {

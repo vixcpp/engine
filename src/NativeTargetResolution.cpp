@@ -17,7 +17,7 @@ namespace vix::engine::native
   NativeSourceLanguages native_source_languages(const NativeProject &project,
       const std::vector<ResolvedNativeTarget> &resolved,
       const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
-      bool compileSelectedOnly)
+      bool compileSelectedOnly, const NativeSourcePlatform *targetPlatform)
   {
     NativeSourceLanguages languages;
     std::vector<NativeTarget> adapted;
@@ -84,7 +84,7 @@ namespace vix::engine::native
         const auto *sources = &target.sources;
         if (!target.sourceGroups.empty())
         {
-          if (!platform) platform = native_host_source_platform();
+          if (!platform) platform = targetPlatform ? *targetPlatform : native_host_source_platform();
           conditional = select_native_sources(target, *platform);
           if (!conditional.valid()) { languages.issues = std::move(conditional.issues); return languages; }
           if (conditional.sources.empty() && target.configuredSources.empty() && target.generatedSources.empty() && target.kind != TargetKind::interface_library && !target.artifact)

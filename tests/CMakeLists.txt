@@ -147,6 +147,22 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
   target_link_libraries(vix_engine_native_language_requirements_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_language_requirements_tests COMMAND vix_engine_native_language_requirements_tests)
   set_tests_properties(vix_engine_native_language_requirements_tests PROPERTIES TIMEOUT 120)
+  if (CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    find_program(VIX_ENGINE_TEST_CROSS_CXX NAMES aarch64-linux-gnu-g++)
+    find_program(VIX_ENGINE_TEST_CROSS_C NAMES aarch64-linux-gnu-gcc)
+    find_program(VIX_ENGINE_TEST_CROSS_AR NAMES aarch64-linux-gnu-ar)
+    if (VIX_ENGINE_TEST_CROSS_CXX AND VIX_ENGINE_TEST_CROSS_C AND VIX_ENGINE_TEST_CROSS_AR)
+      add_executable(vix_engine_native_cross_target_tests NativeCrossTargetTests.cpp)
+      target_compile_definitions(vix_engine_native_cross_target_tests PRIVATE
+        VIX_ENGINE_TEST_HOST="${CMAKE_CXX_COMPILER}"
+        VIX_ENGINE_TEST_CROSS_CXX="${VIX_ENGINE_TEST_CROSS_CXX}"
+        VIX_ENGINE_TEST_CROSS_C="${VIX_ENGINE_TEST_CROSS_C}"
+        VIX_ENGINE_TEST_CROSS_AR="${VIX_ENGINE_TEST_CROSS_AR}")
+      target_link_libraries(vix_engine_native_cross_target_tests PRIVATE vix::engine vix::env)
+      add_test(NAME vix_engine_native_cross_target_tests COMMAND vix_engine_native_cross_target_tests)
+      set_tests_properties(vix_engine_native_cross_target_tests PROPERTIES TIMEOUT 120)
+    endif()
+  endif()
   add_executable(vix_engine_native_compiler_content_tests NativeCompilerContentTests.cpp)
   target_compile_definitions(vix_engine_native_compiler_content_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_link_libraries(vix_engine_native_compiler_content_tests PRIVATE vix::engine)
@@ -222,6 +238,10 @@ add_test(NAME vix_engine_native_validation_tests COMMAND vix_engine_native_valid
 add_executable(vix_engine_native_build_state_tests NativeBuildStateTests.cpp)
 target_link_libraries(vix_engine_native_build_state_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_native_build_state_tests COMMAND vix_engine_native_build_state_tests)
+
+add_executable(vix_engine_native_toolchain_target_tests NativeToolchainTargetTests.cpp)
+target_link_libraries(vix_engine_native_toolchain_target_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_toolchain_target_tests COMMAND vix_engine_native_toolchain_target_tests)
 
 add_executable(vix_engine_native_target_resolution_tests NativeTargetResolutionTests.cpp)
 target_link_libraries(vix_engine_native_target_resolution_tests PRIVATE vix::engine)

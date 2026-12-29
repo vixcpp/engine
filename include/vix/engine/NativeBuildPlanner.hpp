@@ -254,7 +254,8 @@ namespace vix::engine::native
       NativeBuildRole role = NativeBuildRole::target,
       const NativeBuildControls *controls = nullptr,
       const std::filesystem::path &projectedOutput = {},
-      InputFingerprintSession *compilerInputs = nullptr);
+      InputFingerprintSession *compilerInputs = nullptr,
+      const NativeToolchainIdentity *targetToolchain = nullptr);
 
   [[nodiscard]] NativeBuildPlan plan_resolved_native_graph(
       const NativeProject &rootProject, const std::vector<ResolvedNativeTarget> &graph,
@@ -275,7 +276,8 @@ namespace vix::engine::native
       NativeBuildRole role = NativeBuildRole::target,
       const NativeBuildControls *controls = nullptr,
       const std::filesystem::path &projectedOutput = {},
-      InputFingerprintSession *compilerInputs = nullptr);
+      InputFingerprintSession *compilerInputs = nullptr,
+      const NativeToolchainIdentity *targetToolchain = nullptr);
 
   [[nodiscard]] bool
   publish_native_plan_outputs(const NativeBuildPlan &plan,

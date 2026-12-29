@@ -4,10 +4,15 @@
 #include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/engine/NativeProject.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 namespace vix::engine { class InputFingerprintSession; }
 namespace vix::engine::native
 {
   [[nodiscard]] std::string native_platform_identity();
+  // Compiler triples are distinct from Engine's architecture-OS platform IDs.
+  [[nodiscard]] NativeSourcePlatform native_source_platform_from_compiler_target(std::string_view triple);
+  [[nodiscard]] bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity,
+      const NativeSourcePlatform &platform);
   // One compiler identity representation for native planners and frontends.
   [[nodiscard]] std::string native_toolchain_identity_material(const NativeToolchainIdentity &identity);
   // Capability gate of the current Linux native backend, not a claim that a

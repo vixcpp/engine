@@ -48,6 +48,9 @@ namespace vix::engine
     // An explicit absolute destination for exactly one emitted result, using
     // Engine's existing receipt-based standalone artifact publication contract.
     std::optional<std::filesystem::path> outputPath;
+    // Explicit cross target; selected drivers must already report this exact
+    // triple. Absence retains the host-only policy and never selects a runner.
+    std::optional<std::string> targetTriple{};
   };
   struct NativePlanExecution
   {

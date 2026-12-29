@@ -10,6 +10,7 @@
 
 namespace vix::engine::native
 {
+  struct NativeSourcePlatform;
   struct TargetSelection
   {
     std::set<std::string> selected;
@@ -32,7 +33,7 @@ namespace vix::engine::native
       const std::vector<ResolvedNativeTarget> &resolved,
       const std::optional<std::string> &requested = std::nullopt,
       const std::set<std::string> &defaultTargets = {},
-      bool compileSelectedOnly = false);
+      bool compileSelectedOnly = false, const NativeSourcePlatform *targetPlatform = nullptr);
 
   // Structural closure accepts interface-only graphs and explicit roots.
   // An empty root list is a valid empty closure, not a build selection.
