@@ -467,8 +467,14 @@ namespace vix::engine
       }
       const auto sourcePlatform = request.targetTriple
           ? native::native_source_platform_from_compiler_target(*request.targetTriple) : native::native_host_source_platform();
-      if (!sourcePlatform.architecture || sourcePlatform.operatingSystem != native::NativeOperatingSystem::linux_)
-      { fail(result, "native targetTriple requires a supported Linux compiler triple", ExecutionStatus::Unsupported, 2); return result; }
+      const bool foreignIntermediate = sourcePlatform.operatingSystem &&
+          sourcePlatform.operatingSystem != native::NativeOperatingSystem::linux_;
+      const bool intermediateOnly = request.controls.emit && !native::native_emission_requires_final_artifact(request.controls);
+      if (!sourcePlatform.architecture || !sourcePlatform.operatingSystem)
+      { fail(result, "targetTriple must identify a known operating system and architecture", ExecutionStatus::Unsupported, 2); return result; }
+      if (foreignIntermediate && (!request.targetTriple || !intermediateOnly || request.diagnosticMode != SanitizerMode::None || compileTest))
+      { fail(result, "non-Linux targetTriple requires explicit intermediate-only emission without sanitizers; final-artifact backends remain unsupported", ExecutionStatus::Unsupported, 2); return result; }
+      const auto probeMode = foreignIntermediate ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
       native::NativeSourceLanguages languages;
       languages.cxx = true; // Format 1 has only the C++ native backend contract.
       if (result.project.format >= 2 || std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
@@ -480,11 +486,11 @@ namespace vix::engine
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       InputFingerprintSession compilerInputs;
       const auto tools = native::native_toolchain_identity(root,
-          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, nullptr, stateOwner, &compilerInputs);
+          languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, nullptr, stateOwner, &compilerInputs, probeMode);
       if (cancelled()) return result;
       const auto platform = native::native_linux_host_toolchain_compatible(tools)
           ? native::native_platform_identity() : request.targetTriple.value_or(native::native_platform_identity());
-      if (request.targetTriple ? (tools.compilerTarget != *request.targetTriple || !native::native_linux_toolchain_matches(tools, sourcePlatform)) :
+      if (request.targetTriple ? (tools.compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :
           !native::native_linux_host_toolchain_compatible(tools))
       { fail(result, "native compiler must match the declared targetTriple; without it GCC or Clang must target the Linux host", ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
@@ -493,8 +499,8 @@ namespace vix::engine
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :
-            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner, &compilerInputs);
-      if (cTools && request.targetTriple && (cTools->compilerTarget != *request.targetTriple || !native::native_linux_toolchain_matches(*cTools, sourcePlatform)))
+            native::native_toolchain_identity(root, request.cCompiler, &observation, native::NativeLanguage::c, nullptr, stateOwner, &compilerInputs, probeMode);
+      if (cTools && request.targetTriple && (cTools->compilerTarget != *request.targetTriple || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))
       { fail(result, "native C compiler does not match targetTriple", ExecutionStatus::Unsupported, 2); return result; }
       const auto compiler = tools.compilerPath;
       const auto identity = native::native_toolchain_identity_material(tools);

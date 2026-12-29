@@ -1,0 +1,163 @@
+#include <vix/engine/Engine.hpp>
+#include <vix/engine/NativeToolchain.hpp>
+#include <vix/env/Env.hpp>
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+namespace fs = std::filesystem;
+using namespace vix::engine;
+namespace n = vix::engine::native;
+namespace
+{
+  void require(bool value, const char *message)
+  { if (!value) { std::cerr << message << '\n'; std::exit(1); } }
+  struct Root
+  {
+    fs::path path;
+    Root()
+    {
+      for (unsigned index = 0; index < 100; ++index)
+      {
+        const auto next = fs::temp_directory_path() / ("vix foreign emission " +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(index));
+        if (fs::create_directory(next)) { path = fs::canonical(next); return; }
+      }
+      throw std::runtime_error("cannot create isolated foreign emission fixture");
+    }
+    ~Root() { std::error_code error; fs::remove_all(path, error); }
+    Root(const Root &) = delete;
+    Root &operator=(const Root &) = delete;
+  };
+  struct Environment
+  {
+    std::string name; std::optional<std::string> old;
+    Environment(std::string key, std::string value) : name(std::move(key))
+    { if (const auto previous = vix::env::get(name)) old = previous.value(); require(vix::env::set(name, value).ok(), "cannot set foreign emission environment"); }
+    ~Environment() { if (old) (void)vix::env::set(name, *old); else (void)vix::env::unset(name); }
+  };
+  void write(const fs::path &path, const std::string &bytes)
+  { std::ofstream stream(path, std::ios::binary); stream << bytes; require(stream.good(), "foreign emission fixture write failed"); }
+  void check(const NativeBuildResult &result)
+  {
+    if (!result.success())
+    {
+      std::cerr << result.diagnostic << '\n';
+      for (const auto &task : result.execution.taskResults) std::cerr << task.output << '\n';
+    }
+    require(result.success(), "foreign intermediate emission failed");
+  }
+  const n::NativeEmittedArtifact &object(const NativeBuildResult &result)
+  {
+    const auto found = std::find_if(result.emittedArtifacts.begin(), result.emittedArtifacts.end(), [](const auto &artifact) { return artifact.category == n::NativeArtifactKind::object; });
+    require(found != result.emittedArtifacts.end(), "foreign object was not returned"); return *found;
+  }
+  void format(const fs::path &path, unsigned kind)
+  {
+    std::array<unsigned char, 32> bytes{};
+    std::ifstream input(path, std::ios::binary); input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    require(input.gcount() == static_cast<std::streamsize>(bytes.size()), "foreign object is incomplete");
+    if (kind == 0) require(bytes[0] == 0x64 && bytes[1] == 0x86 && bytes[2] != 0 && path.extension() == ".obj", "COFF emission produced a different object format");
+    else if (kind == 1) require(bytes[0] == 0xcf && bytes[1] == 0xfa && bytes[2] == 0xed && bytes[3] == 0xfe && bytes[4] == 12 && bytes[7] == 1 && bytes[12] == 1, "Mach-O emission did not produce an ARM64 object");
+    else if (kind == 2) require(bytes[0] == 0x7f && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' && bytes[4] == 2 && bytes[16] == 1 && bytes[18] == 183, "Android emission did not produce a relocatable ARM64 ELF object");
+    else require(bytes[0] == 0 && bytes[1] == 'a' && bytes[2] == 's' && bytes[3] == 'm' && bytes[4] == 1, "WASI emission did not produce a WebAssembly object");
+  }
+  void qualify(const std::string &triple, unsigned kind)
+  {
+    Root project, tools;
+    const auto cxx = tools.path / (triple + "-clang++");
+    const auto c = tools.path / (triple + "-clang");
+    fs::create_symlink(VIX_ENGINE_TEST_FOREIGN_CLANG, cxx); fs::create_symlink(VIX_ENGINE_TEST_FOREIGN_CLANG, c);
+    write(project.path / "value.h", "#define VALUE 41\n");
+    write(project.path / "unit.cpp", "#include \"value.h\"\n#ifndef FOREIGN_GROUP\n#error target requirements were not selected\n#endif\nint answer(){return VALUE;}\n");
+    write(project.path / "unit.c", "#include \"value.h\"\nint answer(void){return VALUE;}\n");
+    const std::string os = kind == 0 ? "windows" : kind == 1 ? "macos" : kind == 2 ? "android" : "wasi";
+    write(project.path / "host-only.cpp", "#error host sources were selected for a foreign target\n");
+    write(project.path / "vix.toml", "format=2\n[project]\nname='foreign-emission'\n[[targets]]\nname='core'\nkind='static'\n"
+        "[[targets.source-groups]]\nsources=['unit.cpp']\nwhen={os=['" + os + "']}\n"
+        "[[targets.source-groups]]\nsources=['host-only.cpp']\nwhen={os=['linux']}\n"
+        "[[targets.platform-requirements]]\nwhen={os=['" + os + "']}\ndefinitions={private=['FOREIGN_GROUP=1']}\n"
+        "[[targets]]\nname='c-core'\nkind='static'\nsources=['unit.c']\ndefault-build=false\n");
+    NativeBuildRequest request; request.projectRoot = project.path; request.target = "core";
+    request.compiler = cxx.string(); request.cCompiler = c.string(); request.targetTriple = triple;
+    request.controls.emit = n::parse_native_artifact_selection("preprocessed,assembly,object,dependencies").kinds;
+    Engine engine;
+    auto build = [&] {
+      auto result = engine.build(request); check(result);
+      require(result.context.toolchain.compilerTarget == triple && result.context.toolchain.cxxStandardLibrary == "unknown",
+          "compiler-only probing invented a standard-library or target identity");
+      require(result.emittedArtifacts.size() == 4 && std::all_of(result.plan.tasks.begin(), result.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }),
+          "intermediate emission linked or omitted a requested category");
+      for (const auto &artifact : result.emittedArtifacts)
+        require(fs::is_regular_file(artifact.path) && !artifact.contentIdentity.empty() && artifact.toolchainIdentity.find(triple) != std::string::npos,
+            "foreign artifact lacks content or toolchain provenance");
+      format(object(result).path, kind); return result;
+    };
+    const auto first = build(); require(build().execution.tasksRun == 0, "unchanged foreign emission repeated compiler work");
+    const auto time = fs::last_write_time(project.path / "value.h");
+    write(project.path / "value.h", "#define VALUE 42\n"); fs::last_write_time(project.path / "value.h", time);
+    const auto changed = build(); require(object(changed).contentIdentity != object(first).contentIdentity, "restored-time header mutation retained an old foreign object");
+    write(project.path / "value.h", "#define VALUE 41\n"); fs::last_write_time(project.path / "value.h", time);
+    const auto restored = build(); require(restored.execution.tasksRun == 0 && object(restored).contentIdentity == object(first).contentIdentity,
+        "return to old foreign inputs did not restore the verified object cache entry");
+    request.profile = "release";
+    const auto release = build(); require(release.context.id != first.context.id, "foreign Debug and Release contexts collided");
+    require(build().execution.tasksRun == 0, "unchanged foreign Release emission repeated work");
+    request.profile = "debug"; require(build().execution.tasksRun == 0, "foreign profile rollback failed to reuse its context");
+    request.target = "c-core"; request.compiler = "unused unavailable C++ compiler";
+    (void)build(); require(build().execution.tasksRun == 0, "C-only foreign emission required C++ or repeated work");
+    request.target = "core"; request.compiler = cxx.string();
+    if (kind == 0 || kind == 3)
+    {
+      request.controls.compilerArguments = {"-fPIC"};
+      const auto pic = engine.build(request);
+      require(!pic.success() && pic.diagnostic.find("PIC") != std::string::npos, "opaque PIC flags bypassed the target capability check");
+      request.controls.compilerArguments = {"-pthread"};
+      const auto threads = engine.build(request);
+      require(!threads.success() && threads.diagnostic.find("thread") != std::string::npos, "unqualified thread flags were silently accepted");
+    }
+    request.controls.compilerArguments = {"-flto"};
+    const auto lto = engine.build(request);
+    require(!lto.success() && lto.diagnostic.find("untracked native compiler argument") != std::string::npos, "raw LTO bypassed the existing opaque-input policy");
+    request.controls.compilerArguments.clear();
+    std::ifstream manifestInput(project.path / "vix.toml");
+    const std::string originalManifest{std::istreambuf_iterator<char>{manifestInput}, {}};
+    auto withIpo = originalManifest;
+    withIpo.insert(withIpo.find("name='core'\n") + std::string{"name='core'\n"}.size(), "interprocedural-optimization=true\n");
+    write(project.path / "vix.toml", withIpo);
+    const auto typedIpo = engine.build(request);
+    require(!typedIpo.success() && typedIpo.diagnostic.find("interprocedural") != std::string::npos,
+        "unqualified foreign IPO inputs were accepted");
+    write(project.path / "vix.toml", originalManifest);
+    request.controls.emit = n::parse_native_artifact_selection("artifact").kinds;
+    const auto unsupported = engine.build(request);
+    require(unsupported.execution.status == ExecutionStatus::Unsupported && unsupported.diagnostic.find("intermediate-only") != std::string::npos,
+        "an unavailable foreign final-artifact backend was accepted");
+    request.controls.emit = n::parse_native_artifact_selection("object").kinds;
+    {
+      Root sdk; fs::create_directory(sdk.path / "include");
+      request.usage.emplace();
+      request.usage->prefix = sdk.path;
+      const auto rejectedSdk = engine.build(request);
+      require(!rejectedSdk.success() && rejectedSdk.diagnostic.find("SDK") != std::string::npos,
+          "a host SDK prefix was silently substituted into a foreign compilation");
+      request.usage.reset();
+    }
+    request.diagnosticMode = SanitizerMode::Address;
+    require(engine.build(request).execution.status == ExecutionStatus::Unsupported, "foreign sanitizer flags were accepted without a qualified target runtime");
+  }
+}
+int main()
+{
+  Root home;
+  Environment selectedHome("HOME", home.path.string()), flags("CXXFLAGS", ""), cFlags("CFLAGS", ""), cppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""),
+      cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cxx("CPLUS_INCLUDE_PATH", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
+  qualify("x86_64-pc-windows-msvc", 0);
+  qualify("arm64-apple-darwin", 1);
+  qualify("aarch64-unknown-linux-android24", 2);
+  qualify("wasm32-unknown-wasi", 3);
+}

@@ -156,13 +156,16 @@ namespace vix::engine::native
       return result;
     }
 
-    bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
+    bool native_gnu_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
     {
-      if (platform.operatingSystem != NativeOperatingSystem::linux_ || !platform.architecture ||
+      if (!platform.operatingSystem || !platform.architecture ||
           (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")) return false;
       const auto actual = native_source_platform_from_compiler_target(identity.compilerTarget);
       return actual.operatingSystem == platform.operatingSystem && actual.architecture == platform.architecture;
     }
+
+    bool native_linux_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
+    { return platform.operatingSystem == NativeOperatingSystem::linux_ && native_gnu_toolchain_matches(identity, platform); }
 
     bool native_linux_host_toolchain_compatible(const NativeToolchainIdentity &identity)
     {
@@ -191,7 +194,7 @@ namespace vix::engine::native
     NativeToolchainIdentity native_toolchain_identity(const fs::path &projectRoot,
         std::string_view selectedCompiler, const process::ObservationOptions *observation,
         NativeLanguage language, const NativeToolchainEnvironment *environment,
-        const fs::path &stateDirectory, InputFingerprintSession *fingerprints)
+        const fs::path &stateDirectory, InputFingerprintSession *fingerprints, NativeToolchainProbeMode mode)
     {
 #ifdef _WIN32
       (void)observation;
@@ -244,7 +247,10 @@ namespace vix::engine::native
         identity.executableContentIdentity = *content;
       }
 
+      if (mode != NativeToolchainProbeMode::standard_library && mode != NativeToolchainProbeMode::compiler_only)
+      { identity.compilerFamily = "unknown"; return identity; }
       auto identityCache = native_toolchain_identity_cache_path(stateDirectory.empty() ? projectRoot : stateDirectory);
+      if (mode == NativeToolchainProbeMode::compiler_only) identityCache += ".compiler-only";
       if (language == NativeLanguage::c) identityCache += ".c";
       if (environment)
       {
@@ -292,9 +298,10 @@ namespace vix::engine::native
         // One verbose preprocessing probe supplies compiler and standard-library
         // identity, including flags inserted by a fixed compiler wrapper.
         vix::engine::process::Command probe;
-        probe.argv = {identity.compilerPath, "-v", "-dM", "-include",
-                      language == NativeLanguage::c ? "stddef.h" : "string",
-                      "-E", "-x", language == NativeLanguage::c ? "c" : "c++", "-"};
+        probe.argv = {identity.compilerPath, "-v", "-dM"};
+        if (mode == NativeToolchainProbeMode::standard_library)
+          probe.argv.insert(probe.argv.end(), {"-include", language == NativeLanguage::c ? "stddef.h" : "string"});
+        probe.argv.insert(probe.argv.end(), {"-E", "-x", language == NativeLanguage::c ? "c" : "c++", "-"});
         probe.workingDirectory = projectRoot;
         probe.environment.emplace_back("LC_ALL", "C");
         if (environment) environment->apply(probe);
@@ -361,6 +368,8 @@ namespace vix::engine::native
       if (identity.compilerFamily.empty()) identity.compilerFamily = "unknown";
       if (identity.compilerVersion.empty()) identity.compilerVersion = "unknown";
       if (identity.compilerTarget.empty()) identity.compilerTarget = "unknown";
+      if (mode == NativeToolchainProbeMode::compiler_only)
+      { identity.cxxStandardLibrary = "unknown"; identity.libstdcxxAbi = "unknown"; }
       if (identity.cxxStandardLibrary.empty()) identity.cxxStandardLibrary = "unknown";
       if (identity.libstdcxxAbi != "0" && identity.libstdcxxAbi != "1")
         identity.libstdcxxAbi = "unknown";

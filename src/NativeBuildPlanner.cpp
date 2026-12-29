@@ -942,8 +942,12 @@ namespace vix::engine::native
     const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool produceFinal = !compileTest && native_emission_requires_final_artifact(controls);
     const bool cross = targetToolchain ? !native_linux_host_toolchain_compatible(*targetToolchain) : false;
-    if (selectedPlatform.operatingSystem != NativeOperatingSystem::linux_ || !selectedPlatform.architecture || (role == NativeBuildRole::host && cross))
-    { plan.issues.push_back("native Linux planning requires a known target; host tools must match the host platform"); return plan; }
+    if (!selectedPlatform.operatingSystem || !selectedPlatform.architecture ||
+        (role == NativeBuildRole::host && cross))
+    { plan.issues.push_back("native planning requires a known target; host tools must match the supported host platform"); return plan; }
+    const bool foreignIntermediate = selectedPlatform.operatingSystem != NativeOperatingSystem::linux_;
+    if (foreignIntermediate && (produceFinal || diagnostics != SanitizerMode::None || compileTest))
+    { plan.issues.push_back("non-Linux native backends currently support intermediate emission without sanitizers only"); return plan; }
     if (cross && requests_native_artifact(controls, NativeArtifactKind::disassembly))
     { plan.issues.push_back("cross-target disassembly requires an explicit target inspector, which is not yet supported"); return plan; }
     const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
@@ -1148,8 +1152,8 @@ namespace vix::engine::native
       if (!cToolchain) cObservation = native_toolchain_identity(plan.projectRoot, {}, observation, NativeLanguage::c, environment, plan.buildRoot);
       const auto &cTools = cToolchain ? *cToolchain : *cObservation;
       cToolchain = &cTools;
-      if (!native_linux_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
-      { plan.issues.push_back("native C compilation requires GCC or Clang matching the selected Linux target"); return plan; }
+      if (!native_gnu_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
+      { plan.issues.push_back("native C compilation requires GCC or Clang matching the selected target"); return plan; }
       plan.cCompiler = cTools.compilerPath;
 
     }
@@ -1159,6 +1163,8 @@ namespace vix::engine::native
     for (const auto &name : selected)
       for (const auto &requirement : targets.at(name)->sdkRequirements)
         requestedSdkComponents.push_back(requirement.component);
+    if (cross && !sdkPrefix.empty())
+    { plan.issues.push_back("cross-target SDK include prefixes require target-aware SDK metadata, which is not yet supported"); return plan; }
     if (cross && !requestedSdkComponents.empty())
     { plan.issues.push_back("cross-target SDK usage requires target-aware SDK metadata, which is not yet supported"); return plan; }
     if (!requestedSdkComponents.empty())
@@ -1318,7 +1324,7 @@ namespace vix::engine::native
     if (!compilerContent || !cCompilerContent || !toolFingerprints.valid())
     { plan.issues.push_back("cannot observe selected native compiler content"); return plan; }
     if (targetToolchain && (targetToolchain->compilerPath != plan.compiler ||
-        targetToolchain->executableContentIdentity != *compilerContent || !native_linux_toolchain_matches(*targetToolchain, selectedPlatform)))
+        targetToolchain->executableContentIdentity != *compilerContent || !native_gnu_toolchain_matches(*targetToolchain, selectedPlatform)))
     { plan.issues.push_back("native target toolchain must match the selected observed compiler and its content"); return plan; }
     auto compilerObservations = std::make_shared<std::map<fs::path, std::string>>();
     const auto retainCompiler = [&](const fs::path &path, const std::optional<std::string> &before) {
@@ -1505,6 +1511,8 @@ namespace vix::engine::native
       const auto extra = detail::resolve_gnu_native_compiler_arguments(
           exposed ? controls.compilerArguments : std::vector<std::string>{}, owner == argumentRoots.end() ? plan.projectRoot : owner->second);
       if (!extra.issue.empty()) { plan.issues.push_back(extra.issue); return false; }
+      if (foreignIntermediate && ipo.value_or(false))
+      { plan.issues.push_back("non-Linux cross emission does not yet support interprocedural optimization"); return false; }
       const auto emit = [&](NativeArtifactKind category, const fs::path &path, const fs::path &source,
           const std::vector<std::string> &command, std::string producer) {
         if (!exposed || !requests_native_artifact(controls, category)) return;
@@ -1663,7 +1671,14 @@ namespace vix::engine::native
       auto requestedRequirements = compile;
       if (const auto field = detail::merge_compile_options(extra.requirements, requestedRequirements, hasCxx))
       { plan.issues.push_back("compiler arguments contradict native requirement '" + std::string{*field} + "' for target " + name); return false; }
-      compile.pic = compile.pic.value_or(target.kind == TargetKind::static_library || target.kind == TargetKind::shared_library);
+      const bool portablePic = selectedPlatform.operatingSystem != NativeOperatingSystem::windows &&
+          selectedPlatform.operatingSystem != NativeOperatingSystem::wasi;
+      if (!portablePic && requestedRequirements.pic.value_or(false))
+      { plan.issues.push_back("explicit PIC is not supported by the selected COFF or WASI intermediate backend"); return false; }
+      if (!portablePic && (threads || std::find(extra.arguments.begin(), extra.arguments.end(), "-pthread") != extra.arguments.end()))
+      { plan.issues.push_back("thread requirements need a qualified target runtime for this intermediate backend"); return false; }
+      compile.pic = compile.pic.value_or(portablePic &&
+          (target.kind == TargetKind::static_library || target.kind == TargetKind::shared_library));
       // Explicit owner policy wins over inherited policy; private overrides
       // public locally without changing what the target exports to consumers.
       detail::override_compile_policy(publicPolicy, compile);
@@ -1733,7 +1748,7 @@ namespace vix::engine::native
         else if (!cxxObjects[name]) plan.minimumCxxStandards.emplace(name, cxxStandard);
         cxxObjects[name] = cxxObjects[name] || !isC;
         const bool machineObject = stage == NativeArtifactKind::object;
-        const auto extension = machineObject ? ".o" : stage == NativeArtifactKind::assembly ? ".s" : isC ? ".i" : ".ii";
+        const auto extension = machineObject ? (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ? ".obj" : ".o") : stage == NativeArtifactKind::assembly ? ".s" : isC ? ".i" : ".ii";
         const fs::path object =
             (machineObject ? plan.buildRoot / "objects" : plan.buildRoot / "emitted" / std::string{to_string(stage)}) / name /
             (source.filename().string() + "." + std::to_string(index) + extension);

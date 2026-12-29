@@ -8,6 +8,11 @@
 namespace vix::engine { class InputFingerprintSession; }
 namespace vix::engine::native
 {
+  // Compiler-only probing establishes no standard-library or SDK ABI facts.
+  enum class NativeToolchainProbeMode { standard_library, compiler_only };
+  // Compare reported GNU-compatible driver facts, not runtime availability.
+  [[nodiscard]] bool native_gnu_toolchain_matches(const NativeToolchainIdentity &identity,
+      const NativeSourcePlatform &platform);
   [[nodiscard]] std::string native_platform_identity();
   // Compiler triples are distinct from Engine's architecture-OS platform IDs.
   [[nodiscard]] NativeSourcePlatform native_source_platform_from_compiler_target(std::string_view triple);
@@ -28,6 +33,7 @@ namespace vix::engine::native
       NativeLanguage language = NativeLanguage::cxx,
       const NativeToolchainEnvironment *environment = nullptr,
       const std::filesystem::path &stateDirectory = {},
-      InputFingerprintSession *fingerprints = nullptr);
+      InputFingerprintSession *fingerprints = nullptr,
+      NativeToolchainProbeMode mode = NativeToolchainProbeMode::standard_library);
 }
 #endif

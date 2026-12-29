@@ -135,11 +135,23 @@ matching an already selected host compiler retains the compatible host context.
 The existing `AR` selection controls target archives; `HOST_AR` independently
 controls host archives. Cross SDK requirements, imported shared-library runtime
 metadata, explicit sysroot overrides and cross disassembly are not implemented
-by this API yet. Unsupported combinations fail explicitly. The CLI currently
-rejects `-p`/`--platform` for native and standalone builds rather than silently
-producing host artifacts; external CMake toolchain options are unchanged.
+by this API yet. Unsupported combinations fail explicitly. The CLI forwards
+`-p`/`--platform` assertions to this same native model; standalone cross builds
+require explicit emission. External CMake toolchain options are unchanged.
 Actual cross tests require installed target drivers and inspect the target
 machine format; they do not certify execution on that target.
+
+Explicit non-Linux triples can emit `preprocessed`, `assembly`, `object` and
+`dependencies` with a preconfigured GNU-compatible driver. The Linux-hosted
+Clang fixtures produce COFF for Windows, Mach-O for macOS, ARM64 ELF for
+Android and WebAssembly for WASI. These are cross compilation tests, without
+execution or SDK/runtime qualification. Windows object filenames use `.obj`.
+The compiler-only probe has separate records and leaves standard-library/ABI
+fields unknown; it never substitutes a host SDK. Foreign final artifacts,
+`all`, link maps, disassembly, sanitizers and IPO remain unsupported. Explicit
+PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly.
+This capability uses the existing native task, dependency and artifact pipeline;
+it does not implement the MSVC `cl` backend or its dependency-report format.
 
 The Engine reads the manifest, validates local targets, resolves their closure,
 selects a compatible build context and executes a single shared task engine.
