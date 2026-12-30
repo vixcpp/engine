@@ -1,6 +1,7 @@
 #include "ProcessSignals.hpp"
 #include "GeneratedFilesOperation.hpp"
 #include "NativeLinkInputOperation.hpp"
+#include "MsvcArgumentFile.hpp"
 #ifdef _WIN32
 #include "WindowsEnvironment.hpp"
 #endif
@@ -170,6 +171,9 @@ namespace vix::engine
         if (options.taskExecutor) return invalid_plan("native linker input evidence requires Engine-owned process execution");
         if (const auto issue = detail::native_link_input_task_issue(task); !issue.empty()) return invalid_plan(issue);
       }
+      if (task.msvcArgumentFile && (options.taskExecutor || task.generation ||
+          (task.kind != BuildTaskKind::Compile && task.kind != BuildTaskKind::Link && task.kind != BuildTaskKind::Archive)))
+        return invalid_plan("MSVC argument-file transport requires an Engine-owned compilation, linkage or archive task");
       if (!byId.emplace(task.id, IndexedTask{&task}).second)
         return invalid_plan("duplicate task id: " + task.id);
     }
@@ -436,12 +440,21 @@ namespace vix::engine
               processTask->workingDirectory.empty() ? options.projectDir : processTask->workingDirectory;
           command.environment = processTask->environment;
           command.inheritEnvironment = processTask->inheritEnvironment;
+          std::unique_ptr<detail::MsvcArgumentFile> arguments;
+          try { if (processTask->msvcArgumentFile) arguments = std::make_unique<detail::MsvcArgumentFile>(command, true); }
+          catch (const std::exception &error) { out.errorMessage = std::string{"cannot prepare MSVC argument transport: "} + error.what(); }
+          if (arguments && !arguments->issue().empty()) out.errorMessage = arguments->issue();
+          if (!out.errorMessage.empty())
+          {
+            out.state = BuildTaskState::Failed; out.exitCode = 1; out.output = out.errorMessage;
+            emit({EventKind::TaskFinished, {}, requested.id}); return out;
+          }
           process::ObservationOptions observationOptions;
           observationOptions.stopContext = &stop;
           observationOptions.pollStop = poll_stop;
           observationOptions.ownProcessGroup = true;
           observationOptions.timeout = requested.timeout;
-          if (generation || linkInputs)
+          if (generation || linkInputs || processTask->msvcArgumentFile)
           {
             observationOptions.standardInput = std::string_view{};
             observationOptions.retireDescendantsOnExit = true;
@@ -492,6 +505,8 @@ namespace vix::engine
             out.errorMessage = std::string{generation->capture_issue()};
             out.output += out.errorMessage;
           }
+          if (arguments && out.state == BuildTaskState::Done && !arguments->validate())
+          { out.state = BuildTaskState::Failed; out.errorMessage = arguments->issue(); out.output += out.errorMessage; }
           if (linkInputs && out.state == BuildTaskState::Done)
           {
             bool verified = false;

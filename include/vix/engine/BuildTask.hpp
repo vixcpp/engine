@@ -156,6 +156,10 @@ namespace vix::engine
     // Owned-process discovery of implicit linker inputs after dependencies
     // produce their objects. Mutually exclusive with generated-file tasks.
     std::shared_ptr<const native::NativeLinkInputRequest> nativeLinkInputs{};
+    // Engine-owned UTF-8 BOM response transport for MSVC-compatible tools when
+    // logical argv exceeds the conservative Windows command-line byte budget.
+    // Arguments remain the cache/diagnostic identity; user @files stay forbidden.
+    bool msvcArgumentFile{false};
 
     [[nodiscard]] bool accepts_exit_code(int value) const noexcept
     { return expectNonzeroExit ? value > 0 && value <= 255 : value == expectedExitCode; }

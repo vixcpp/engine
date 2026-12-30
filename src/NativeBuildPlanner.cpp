@@ -2265,6 +2265,7 @@ namespace vix::engine::native
         task.command = std::move(materialized.arguments);
         task.commandHash = cmdHash;
         task.dependencyFormat = dependencyFormat;
+        task.msvcArgumentFile = msvc;
         task.workingDirectory = plan.projectRoot;
         task.inputs = {detail::native_command_path(source)};
         task.outputs = {detail::native_command_path(temporaryObject)};
@@ -2892,6 +2893,7 @@ namespace vix::engine::native
                         ? vix::engine::BuildTaskKind::Archive
                         : vix::engine::BuildTaskKind::Link;
         task.command = std::move(linkArgv);
+        task.msvcArgumentFile = msvc;
         task.commandHash = signature;
         task.workingDirectory = plan.projectRoot;
         task.deps = std::move(targetDeps);

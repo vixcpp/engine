@@ -101,6 +101,7 @@ int engine_test_main(int argc, char **argv)
       for (const auto &task : first.tasks)
       {
         if (task.kind == BuildTaskKind::Link) require(static_cast<bool>(task.nativeLinkInputs), "LINK lacks owned late input evidence");
+        require(task.msvcArgumentFile, "native MSVC task did not declare its owned long-argument transport");
         require(std::none_of(task.command.begin(), task.command.end(), [](const auto &arg) { return arg == "-pthread" || arg == "-shared" || arg.starts_with("-Wl,"); }), "GNU-only option leaked into MSVC graph");
       }
       if (std::string_view{profile} == "release")

@@ -15,11 +15,11 @@ namespace vix::engine::detail
   // UTF-16 limit. Keeping this formatter shared makes its syntax testable on
   // other hosts without pretending to execute a Windows process.
   template<class Character>
-  inline std::optional<std::basic_string<Character>> quote_windows_argument(std::basic_string_view<Character> argument)
+  inline std::optional<std::basic_string<Character>> quote_windows_argument(std::basic_string_view<Character> argument, bool alwaysQuote = false)
   {
     if (argument.size() > 32766) return std::nullopt;
     const auto quote = static_cast<Character>('"'), slash = static_cast<Character>('\\');
-    bool quoted = argument.empty();
+    bool quoted = alwaysQuote || argument.empty();
     for (const auto byte : argument)
       quoted = quoted || byte == static_cast<Character>(' ') || byte == static_cast<Character>('\t') ||
           byte == quote || byte == static_cast<Character>('\n') || byte == static_cast<Character>('\r');

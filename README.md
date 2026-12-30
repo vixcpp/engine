@@ -322,6 +322,18 @@ import libraries and requested maps participate in the successful publication
 receipt. Native Windows source/command paths use UTF-8 at string boundaries.
 MSVC assembly listings use `.asm`; GNU-compatible compiler listings retain `.s`.
 These implementation contracts do not establish real Windows SDK qualification.
+Native MSVC compile, LINK and LIB tasks retain their logical argument order and
+use Engine-owned response transport when the escaped UTF-8 command exceeds a
+conservative 32,766-byte boundary. The physical file uses an explicit UTF-8 BOM
+and the shared Windows quoting rules; it is private to one process operation,
+content-verified before and after execution and removed through RAII. The
+logical arguments remain the cache and diagnostic identity. At most 16,384
+arguments and 16 MiB of response contents are admitted. External or nested
+`@files`, invalid UTF-8 and control-character injection are rejected. Short
+commands and non-MSVC tasks do not create response files. An injected executor
+cannot certify this Engine-owned input lifetime. These files are transport,
+not another persistent cache. See [Microsoft's Unicode tool input contract](https://learn.microsoft.com/en-us/cpp/build/reference/unicode-support-in-the-compiler-and-linker).
+
 Android link maps use its actual
 linker operation; other cross-target sanitizers and IPO still require their
 separate backend capability contracts. Explicit
