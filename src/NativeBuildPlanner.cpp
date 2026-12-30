@@ -305,12 +305,12 @@ namespace vix::engine::native
         if (!visited.insert(target->name).second) continue;
         // Export the declared minimum and public/interface edges. A standard
         // needed only by a private implementation must not leak to consumers.
-        if (!target->artifact && target->cxxStandard.value_or(projectStandard) == CxxStandard::cxx23)
+        if (!native_target_is_imported(*target) && target->cxxStandard.value_or(projectStandard) == CxxStandard::cxx23)
           standard = CxxStandard::cxx23;
         const auto owner = ownerCMinima.find(target->name);
         const auto requiredC = owner != ownerCMinima.end() ? owner->second :
             target->cStandard ? target->cStandard : projectCStandard;
-        if (!target->artifact && requiredC && *requiredC > cStandard) cStandard = *requiredC;
+        if (!native_target_is_imported(*target) && requiredC && *requiredC > cStandard) cStandard = *requiredC;
         for (const auto &requirement : target->compileRequirements)
           if (requirement.visibility != UsageVisibility::private_)
           {
@@ -1116,7 +1116,8 @@ namespace vix::engine::native
     const auto dependencyFormat = targetToolchain && targetToolchain->compilerFamily == "msvc"
         ? CompilerDependencyFormat::msvc_source_dependencies : CompilerDependencyFormat::make;
     std::optional<NativeProject> selectedProject;
-    if (std::any_of(declaredProject.targets.begin(), declaredProject.targets.end(), [](const auto &target) { return !target.platformRequirements.empty(); }))
+    if (std::any_of(declaredProject.targets.begin(), declaredProject.targets.end(), [](const auto &target) {
+          return !target.platformRequirements.empty() || !target.platformArtifacts.empty(); }))
     {
       selectedProject = declaredProject;
       const auto &platform = selectedPlatform;
@@ -1237,14 +1238,14 @@ namespace vix::engine::native
     { plan.issues.push_back("host-tool targets are built for the host through generator references, not as target artifacts"); return plan; }
     if (cross && selectedPlatform.operatingSystem != NativeOperatingSystem::android && selectedPlatform.operatingSystem != NativeOperatingSystem::windows &&
         selectedPlatform.operatingSystem != NativeOperatingSystem::macos && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
-        const auto &target = *targets.at(name); return target.artifact && target.kind == TargetKind::shared_library;
+        const auto &target = *targets.at(name); return native_target_is_imported(target) && target.kind == TargetKind::shared_library;
       }))
     { plan.issues.push_back("cross-target shared imports require target-aware runtime metadata, which is not yet supported"); return plan; }
     std::set<std::string> exposedTargets;
     if (requestedTarget) exposedTargets.insert(*requestedTarget);
     else if (!defaultTargets.empty()) exposedTargets = defaultTargets;
     else for (const auto &target : project.targets)
-      if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library)
+      if (target.defaultBuild && !target.hostTool && !native_target_is_imported(target) && target.kind != TargetKind::interface_library)
         exposedTargets.insert(target.name);
     if ((!controls.compilerArguments.empty() || !controls.linkerArguments.empty()) && exposedTargets.size() != 1)
     { plan.issues.push_back("temporary compiler/linker arguments require exactly one selected native target"); return plan; }
@@ -1252,21 +1253,39 @@ namespace vix::engine::native
       for (const auto &name : exposedTargets)
       {
         const auto &target = *targets.at(name);
-        if (!controls.compilerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library))
+        if (!controls.compilerArguments.empty() && (native_target_is_imported(target) || target.kind == TargetKind::interface_library))
         { plan.issues.push_back("compiler arguments require a locally compiled selected target: " + name); return plan; }
         if (requests_native_artifact(controls, NativeArtifactKind::disassembly) &&
             target.kind == TargetKind::interface_library)
         { plan.issues.push_back("disassembly requires a machine artifact; interface targets have no machine code: " + name); return plan; }
         if (requests_native_artifact(controls, NativeArtifactKind::link_map) &&
-            (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
+            (native_target_is_imported(target) || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
         { plan.issues.push_back("link-map requires a selected executable or shared-library link, not an archive or import: " + name); return plan; }
-        if (!controls.linkerArguments.empty() && (target.artifact || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
+        if (!controls.linkerArguments.empty() && (native_target_is_imported(target) || target.kind == TargetKind::interface_library || target.kind == TargetKind::static_library))
         { plan.issues.push_back("linker arguments require a selected executable or shared-library link, not an archive or import: " + name); return plan; }
-        if (controls.emit && (target.artifact || target.kind == TargetKind::interface_library))
+        if (controls.emit && (native_target_is_imported(target) || target.kind == TargetKind::interface_library))
           for (const auto category : *controls.emit)
             if ((category != NativeArtifactKind::artifact && category != NativeArtifactKind::disassembly) || target.kind == TargetKind::interface_library)
             { plan.issues.push_back("selected target does not produce the requested artifact category: " + name + ": " + std::string{to_string(category)}); return plan; }
       }
+    // Unused imports and header-only consumption do not require an archive.
+    // Resolve physical locations after roles and tool identities are known,
+    // before observing artifact paths or linkage inputs.
+    if (selectedProject)
+    {
+      std::set<std::string> referencedArtifacts;
+      for (const auto &name : selected)
+        for (const auto &reference : targets.at(name)->pathDefinitions)
+          if (!reference.target.empty()) referencedArtifacts.insert(reference.target);
+      for (auto &target : selectedProject->targets)
+        if (!target.platformArtifacts.empty() && (referencedArtifacts.contains(target.name) ||
+            (selected.contains(target.name) && (produceFinal || exposedTargets.contains(target.name)))))
+        {
+          auto projected = select_native_artifact(target, selectedPlatform);
+          if (!projected.valid()) { plan.issues = std::move(projected.issues); return plan; }
+          target = std::move(*projected.target);
+        }
+    }
     for (const auto &name : selected)
       for (const auto &requirement : targets.at(name)->systemRequirements)
         if (requirement.kind == SystemRequirementKind::apple_framework && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
@@ -1299,7 +1318,7 @@ namespace vix::engine::native
           sources.sources.push_back(detail::native_command_path(source));
           plan.generatedSources.push_back({name, detail::native_command_path(source.filename()), source, false, UsageVisibility::private_});
         }
-      if (sources.sources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
+      if (sources.sources.empty() && target.kind != TargetKind::interface_library && !native_target_is_imported(target))
       { plan.issues.push_back("native target has no sources for the selected platform: " + name); return plan; }
       conditionalSources.emplace(name, std::move(sources.sources));
     }
@@ -1311,7 +1330,7 @@ namespace vix::engine::native
         (selectedPlatform.operatingSystem == NativeOperatingSystem::wasi && !native_disables_default_libraries(controls, environmentLinkOptions))) && produceFinal &&
         std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
           const auto &target = *targets.at(name);
-          return !target.artifact && (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library);
+          return !native_target_is_imported(target) && (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library);
         }) && (!targetToolchain || targetToolchain->compilerFamily != "clang" || targetToolchain->probeInputHashes.empty() ||
           (std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
             const auto &target = *targets.at(name);
@@ -1350,7 +1369,7 @@ namespace vix::engine::native
     for (const auto &name : selected)
     {
       const auto &target = *targets.at(name);
-      if (target.kind == TargetKind::interface_library || target.artifact) continue;
+      if (target.kind == TargetKind::interface_library || native_target_is_imported(target)) continue;
       const auto names = detail::native_artifact_names(target, *selectedPlatform.operatingSystem);
       if (names.primary.size() > 255 || names.runtime.size() > 255)
       { plan.issues.push_back("native artifact filename exceeds 255 bytes: " + name + ".output-name"); return plan; }
@@ -1895,7 +1914,7 @@ namespace vix::engine::native
       }
       sharedClosures[name] = sharedClosure;
 
-      const fs::path targetOutput = target.kind == TargetKind::interface_library || target.artifact ? fs::path{} :
+      const fs::path targetOutput = target.kind == TargetKind::interface_library || native_target_is_imported(target) ? fs::path{} :
           plan.buildRoot / detail::native_environment_path(artifactNames.at(name).primary);
       if (target.kind == TargetKind::interface_library)
       {
@@ -3228,15 +3247,15 @@ namespace vix::engine::native
       argumentRoots.emplace(entry.buildName, entry.sourceRoot);
       // Preserve usage declarations independently of the frozen compilation
       // default; a root default must not become another member's requirement.
-      ownerCMinima.emplace(entry.buildName, target.artifact ? std::nullopt :
+      ownerCMinima.emplace(entry.buildName, native_target_is_imported(target) ? std::nullopt :
           target.cStandard ? target.cStandard : entry.projectCStandard);
       target.name = entry.buildName;
-      if (!target.cxxStandard && !target.artifact) target.cxxStandard = entry.projectStandard.value_or(CxxStandard::cxx20);
-      if (!target.cStandard && !target.artifact && entry.projectFormat >= 2 && target.kind != TargetKind::interface_library)
+      if (!target.cxxStandard && !native_target_is_imported(target)) target.cxxStandard = entry.projectStandard.value_or(CxxStandard::cxx20);
+      if (!target.cStandard && !native_target_is_imported(target) && entry.projectFormat >= 2 && target.kind != TargetKind::interface_library)
         target.cStandard = entry.projectCStandard.value_or(CStandard::c17);
       // Interface targets export an explicitly declared owner C minimum. They
       // do not acquire C17 merely because the current root defaults to it.
-      if (!target.cStandard && !target.artifact && entry.projectFormat >= 2 && target.kind == TargetKind::interface_library)
+      if (!target.cStandard && !native_target_is_imported(target) && entry.projectFormat >= 2 && target.kind == TargetKind::interface_library)
         target.cStandard = entry.projectCStandard;
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
@@ -3256,6 +3275,8 @@ namespace vix::engine::native
       for (auto &source : target.configuredSources)
         source.input = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(source.input)).lexically_normal());
       if (target.artifact) *target.artifact = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(*target.artifact)).lexically_normal());
+      for (auto &candidate : target.platformArtifacts)
+        candidate.file = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(candidate.file)).lexically_normal());
       if (target.runtime && target.runtime->file)
         *target.runtime->file = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(*target.runtime->file)).lexically_normal());
       target.uses = entry.resolvedUses;
@@ -3269,7 +3290,7 @@ namespace vix::engine::native
     std::set<std::string> roots;
     if (!defaultTargets.empty()) roots = defaultTargets;
     else for (const auto &target : rootProject.targets)
-      if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library) roots.insert(target.name);
+      if (target.defaultBuild && !target.hostTool && !native_target_is_imported(target) && target.kind != TargetKind::interface_library) roots.insert(target.name);
     if (!requestedTarget && roots.empty())
     { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
     if (merged.format >= 2 && !legacyCTargets.empty())

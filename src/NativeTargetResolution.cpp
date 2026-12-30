@@ -25,7 +25,7 @@ namespace vix::engine::native
     const auto *targets = &project.targets;
     if (!resolved.empty())
     {
-      for (const auto &target : project.targets) if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library) roots.insert(target.name);
+      for (const auto &target : project.targets) if (target.defaultBuild && !target.hostTool && !native_target_is_imported(target) && target.kind != TargetKind::interface_library) roots.insert(target.name);
       adapted.reserve(resolved.size());
       detail::NativePathDefinitionBindings artifactBindings(resolved);
       for (const auto &entry : resolved)
@@ -47,7 +47,7 @@ namespace vix::engine::native
     const bool artifactReferences = std::any_of(targets->begin(), targets->end(), [&](const auto &target) {
       return selection.selected.contains(target.name) && std::any_of(target.pathDefinitions.begin(), target.pathDefinitions.end(), [](const auto &reference) { return !reference.target.empty(); }); });
     const bool artifactRoots = std::any_of(targets->begin(), targets->end(), [&](const auto &target) {
-      return target.artifact && selection.selected.contains(target.name) &&
+      return native_target_is_imported(target) && selection.selected.contains(target.name) &&
           ((requested && *requested == target.name) || defaultTargets.contains(target.name));
     });
     std::optional<TargetSelection> linkInputs;
@@ -55,7 +55,7 @@ namespace vix::engine::native
     {
       std::vector<std::string> compiledRoots;
       for (const auto &target : *targets)
-        if (selection.selected.contains(target.name) && !target.artifact && target.kind != TargetKind::interface_library)
+        if (selection.selected.contains(target.name) && !native_target_is_imported(target) && target.kind != TargetKind::interface_library)
           compiledRoots.push_back(target.name);
       linkInputs = resolve_target_closure(*targets, compiledRoots, false);
       if (!linkInputs->valid()) { languages.issues = linkInputs->issues; return languages; }
@@ -67,7 +67,7 @@ namespace vix::engine::native
       else if (!defaultTargets.empty()) roots = defaultTargets;
       else if (resolved.empty())
         for (const auto &target : project.targets)
-          if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library)
+          if (target.defaultBuild && !target.hostTool && !native_target_is_imported(target) && target.kind != TargetKind::interface_library)
             roots.insert(target.name);
     }
     std::optional<NativeSourcePlatform> platform;
@@ -80,7 +80,7 @@ namespace vix::engine::native
           if (reference.tool == "c++") languages.cxx = true;
         }
         if (compileSelectedOnly && !roots.contains(target.name)) continue;
-        if (!compileSelectedOnly && !target.artifact &&
+        if (!compileSelectedOnly && !native_target_is_imported(target) &&
             (target.kind == TargetKind::executable || target.kind == TargetKind::shared_library)) languages.linkRequired = true;
         NativeSourceSelection conditional;
         const auto *sources = &target.sources;
@@ -89,7 +89,7 @@ namespace vix::engine::native
           if (!platform) platform = targetPlatform ? *targetPlatform : native_host_source_platform();
           conditional = select_native_sources(target, *platform);
           if (!conditional.valid()) { languages.issues = std::move(conditional.issues); return languages; }
-          if (conditional.sources.empty() && target.configuredSources.empty() && target.generatedSources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
+          if (conditional.sources.empty() && target.configuredSources.empty() && target.generatedSources.empty() && target.kind != TargetKind::interface_library && !native_target_is_imported(target))
           { languages.issues.push_back("native target has no sources for the selected platform: " + target.name); return languages; }
           sources = &conditional.sources;
         }
@@ -102,7 +102,7 @@ namespace vix::engine::native
         for (const auto &source : target.generatedSources)
           if (source_language(target, source.output) == NativeLanguage::c) languages.c = true;
           else languages.cxx = true;
-        if (target.artifact && (!linkInputs || linkInputs->selected.contains(target.name)) &&
+        if (native_target_is_imported(target) && (!linkInputs || linkInputs->selected.contains(target.name)) &&
             target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx)
           languages.cxx = true;
         // The existing SDK usage metadata describes C++ components.
@@ -189,7 +189,7 @@ namespace vix::engine::native
     else if (!defaultTargets.empty()) roots.assign(defaultTargets.begin(), defaultTargets.end());
     else
       for (const auto &target : targets)
-        if (target.kind != TargetKind::interface_library && !target.artifact && target.defaultBuild && !target.hostTool)
+        if (target.kind != TargetKind::interface_library && !native_target_is_imported(target) && target.defaultBuild && !target.hostTool)
           roots.push_back(target.name);
     auto result = resolve_target_closure(targets, roots, includeArtifactReferences);
     if (result.valid() && result.selected.empty())

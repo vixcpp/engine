@@ -285,7 +285,7 @@ namespace vix::engine::native::detail
       for (const auto &other : selected)
       {
         const auto &local = *targets.at(other);
-        if (!local.artifact && local.kind == TargetKind::shared_library &&
+        if (!native_target_is_imported(local) && local.kind == TargetKind::shared_library &&
             runtime_key(native_artifact_names(local, *platform.operatingSystem).runtime, platform) == runtime_key(declaration.name, platform))
         { fail(name, "runtime loader name conflicts with compiled target " + other); return {}; }
       }
@@ -342,7 +342,7 @@ namespace vix::engine::native::detail
         if (dependency != name)
         {
           const auto &target = *targets.at(dependency);
-          if (target.kind == TargetKind::shared_library && !target.artifact)
+          if (target.kind == TargetKind::shared_library && !native_target_is_imported(target))
           { fail(name, "shared import dependencies must be imported providers, not pending compiled targets"); return {}; }
           if (const auto imported = libraries.find(dependency); imported != libraries.end())
             provided.insert(runtime_key(imported->second.declaration.name, platform));

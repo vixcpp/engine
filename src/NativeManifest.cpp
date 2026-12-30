@@ -334,7 +334,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "system-includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "system-includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "platform-artifacts", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       if (const auto *runtime = table.get("runtime"))
@@ -472,6 +472,18 @@ namespace vix::engine::native
             return requirements;
           });
       target.artifact = optional_string(table, "artifact", path);
+      if (const auto *variants = table.get("platform-artifacts"))
+        if (as_array(*variants, path + ".platform-artifacts").empty() || as_array(*variants, path + ".platform-artifacts").size() > 64)
+          fail(ParseErrorCode::invalid_value, path + ".platform-artifacts", "a target requires 1 to 64 imported platform artifacts", variants);
+      target.platformArtifacts = table_array<NativePlatformArtifact>(table, "platform-artifacts", path, false,
+          [&](const Table &variant, const std::string &field) {
+            strict_keys(variant, {"file", "when"}, field);
+            NativePlatformArtifact result;
+            result.file = required_string(variant, "file", field);
+            parse_platform_condition(required(variant, "when", field), field, result.operatingSystems,
+                result.architectures, &result.compilerTargets, &result.minimumAndroidApi);
+            return result;
+          });
       if (const auto standard = optional_string(table, "c-standard", path))
         target.cStandard = c_standard_value(*standard, path + ".c-standard", table.get("c-standard"));
       if (const auto language = optional_string(table, "language", path))
@@ -539,7 +551,7 @@ namespace vix::engine::native
           for (auto &component : visibility_array(sdk, key, path + ".sdk"))
             target.sdkRequirements.push_back({visibility, std::move(component)});
       }
-      if (table.contains("artifact-role") && !target.artifact)
+      if (table.contains("artifact-role") && !native_target_is_imported(target))
         fail(ParseErrorCode::invalid_value, path + ".artifact-role", "artifact-role requires an imported library", table.get("artifact-role"));
       return target;
     }

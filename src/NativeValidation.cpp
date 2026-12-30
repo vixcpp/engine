@@ -236,6 +236,11 @@ namespace vix::engine::native
         if (target.artifact && normalize_project_relative_path(*target.artifact).empty())
           add(result, ProjectValidationCode::invalid_path, target.name + ".artifact",
               "imported artifact must be a project-relative path that remains inside the project root");
+        if (target.platformArtifacts.size() <= 64)
+          for (const auto &candidate : target.platformArtifacts)
+            if (normalize_project_relative_path(candidate.file).empty())
+              add(result, ProjectValidationCode::invalid_path, target.name + ".platform-artifacts.file",
+                  "imported artifact must be project-relative and remain inside the project root");
         for (const auto &includes : target.includes)
           for (const auto &path : includes.paths)
             if (path != "." && normalize_project_relative_path(path).empty())
@@ -354,7 +359,7 @@ namespace vix::engine::native
   ProjectValidationResult validate_native_usage_requirements(const NativeTarget &target, std::int64_t format)
   {
     ProjectValidationResult result;
-    validate_usage(result, format, target.kind, target.artifact.has_value(), target.name, target);
+    validate_usage(result, format, target.kind, native_target_is_imported(target), target.name, target);
     if ((!target.platformRequirements.empty() && format != 2) || target.platformRequirements.size() > 256)
       add(result, ProjectValidationCode::invalid_source_condition, target.name + ".platform-requirements",
           "platform requirements need format 2 and at most 256 groups per target");
@@ -368,7 +373,7 @@ namespace vix::engine::native
               "platform requirements need bounded, unique OS/architecture/triple values and valid Android API constraints");
         if (requirements.includes.empty() && requirements.definitions.empty() && requirements.systemRequirements.empty() && requirements.compileRequirements.empty())
           add(result, ProjectValidationCode::invalid_compile_requirement, field, "a platform requirement group must declare usage requirements");
-        validate_usage(result, format, target.kind, target.artifact.has_value(), field, requirements);
+        validate_usage(result, format, target.kind, native_target_is_imported(target), field, requirements);
       }
     return result;
   }
@@ -396,7 +401,7 @@ namespace vix::engine::native
         return !name.empty() && name.size() <= 128 && name.find('/') == name.npos && !detail::portable_output_path_issue(name);
       };
       if ((target.outputName || target.libraryPrefix || target.sharedVersion) &&
-          (project.format != 2 || target.artifact || target.kind == TargetKind::interface_library))
+          (project.format != 2 || native_target_is_imported(target) || target.kind == TargetKind::interface_library))
         add(result, ProjectValidationCode::invalid_target_kind_semantics, artifactField,
             "native artifact naming requires format 2 and a locally compiled target");
       if (target.outputName && !validStem(*target.outputName))
@@ -445,12 +450,33 @@ namespace vix::engine::native
       if (target.name.empty()) add(result, ProjectValidationCode::invalid_target_name, "target", "target name must be nonempty");
       if (!targets.emplace(target.name, &target).second)
         add(result, ProjectValidationCode::duplicate_target, target.name, "target names must be unique");
-      if (is_compiled(target.kind) && target.sources.empty() && target.sourceGroups.empty() && target.configuredSources.empty() && target.generatedSources.empty() && !target.artifact)
+      if (is_compiled(target.kind) && target.sources.empty() && target.sourceGroups.empty() && target.configuredSources.empty() && target.generatedSources.empty() && !native_target_is_imported(target))
         add(result, ProjectValidationCode::invalid_target_sources, target.name, "compiled targets require at least one source");
       if ((target.artifactRole != NativeBuildRole::target && target.artifactRole != NativeBuildRole::host) ||
-          (target.artifactRole == NativeBuildRole::host && (!target.artifact || project.format != 2)))
+          (target.artifactRole == NativeBuildRole::host && (!native_target_is_imported(target) || project.format != 2)))
         add(result, ProjectValidationCode::invalid_imported_target, target.name + ".artifact-role", "host artifact role requires a format-2 imported library");
-      if (target.artifact)
+      if (target.platformArtifacts.size() > 64 || (target.artifact && !target.platformArtifacts.empty()))
+        add(result, ProjectValidationCode::invalid_imported_target, target.name + ".platform-artifacts",
+            "platform-artifacts supports at most 64 alternatives and cannot accompany artifact");
+      if (target.platformArtifacts.size() <= 64)
+      {
+        std::vector<NativeTarget::SourceGroup> conditions;
+        for (const auto &candidate : target.platformArtifacts)
+        {
+          NativeTarget::SourceGroup condition{{}, candidate.operatingSystems, candidate.architectures,
+              candidate.compilerTargets, candidate.minimumAndroidApi};
+          if (!detail::valid_source_group_condition(condition))
+            add(result, ProjectValidationCode::invalid_source_condition, target.name + ".platform-artifacts.when",
+                "imported platform artifacts require valid bounded platform predicates");
+          if (std::any_of(conditions.begin(), conditions.end(), [&](const auto &previous) {
+                return detail::source_group_conditions_overlap(previous, condition);
+              }))
+            add(result, ProjectValidationCode::invalid_imported_target, target.name + ".platform-artifacts",
+                "imported platform artifact predicates overlap");
+          conditions.push_back(std::move(condition));
+        }
+      }
+      if (native_target_is_imported(target))
       {
         if (project.format != 2 || (target.kind != TargetKind::static_library && target.kind != TargetKind::shared_library) ||
             !target.sources.empty() || !target.sourceGroups.empty() || !target.configuredSources.empty() || !target.generatedSources.empty() || target.cStandard || target.cxxStandard)
@@ -462,7 +488,7 @@ namespace vix::engine::native
       }
       if (target.runtime)
       {
-        if (project.format != 2 || !target.artifact || target.kind != TargetKind::shared_library ||
+        if (project.format != 2 || !native_target_is_imported(target) || target.kind != TargetKind::shared_library ||
             !validStem(target.runtime->name) || target.runtime->system.size() > 32)
           add(result, ProjectValidationCode::invalid_imported_target, target.name + ".runtime",
               "runtime requires a format-2 imported shared library, a portable loader name and at most 32 system names");
@@ -492,7 +518,7 @@ namespace vix::engine::native
       auto requirements = validate_native_usage_requirements(target, project.format);
       result.issues.insert(result.issues.end(), std::make_move_iterator(requirements.issues.begin()), std::make_move_iterator(requirements.issues.end()));
       if ((target.interproceduralOptimization || !target.interproceduralOptimizationProfiles.empty()) &&
-          (project.format != 2 || target.kind == TargetKind::interface_library || target.artifact))
+          (project.format != 2 || target.kind == TargetKind::interface_library || native_target_is_imported(target)))
         add(result, ProjectValidationCode::invalid_compile_requirement, target.name + ".interprocedural-optimization",
             "interprocedural optimization requires format 2 and a locally compiled target");
       if (target.interproceduralOptimization && !target.interproceduralOptimizationProfiles.empty())
@@ -510,7 +536,7 @@ namespace vix::engine::native
           add(result, ProjectValidationCode::invalid_configured_header, field, "configured output names must be unique ignoring ASCII case within a target");
         if (project.format != 2 || !valid_visibility(header.visibility) || !visibility_allowed(target.kind, header.visibility))
           add(result, ProjectValidationCode::invalid_configured_header, field, "configured headers require format 2 and a visibility permitted by the target kind");
-        if (target.artifact && header.visibility == UsageVisibility::private_)
+        if (native_target_is_imported(target) && header.visibility == UsageVisibility::private_)
           add(result, ProjectValidationCode::invalid_configured_header, field, "imported targets have no private compilation");
         if (const auto issue = detail::configured_header_issue(header))
           add(result, ProjectValidationCode::invalid_configured_header, field, *issue);
@@ -525,7 +551,7 @@ namespace vix::engine::native
         for (auto &ch : name) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
         if (!configuredSourceNames.insert(name).second)
           add(result, ProjectValidationCode::invalid_configured_source, field, "configured source output names must be unique ignoring ASCII case within a target");
-        if (project.format != 2 || target.kind == TargetKind::interface_library || target.artifact)
+        if (project.format != 2 || target.kind == TargetKind::interface_library || native_target_is_imported(target))
           add(result, ProjectValidationCode::invalid_configured_source, field, "configured sources require format 2 and a locally compiled target");
         if (const auto issue = detail::configured_source_issue(source))
           add(result, ProjectValidationCode::invalid_configured_source, field, *issue);
@@ -588,7 +614,7 @@ namespace vix::engine::native
         if (!name || *name != reference.name || !names.insert(reference.name).second)
           add(result, ProjectValidationCode::invalid_compile_definition, field + ".name", "path macro names must be unique standard identifiers distinct from literal definitions");
         if (!valid_visibility(reference.visibility) || !visibility_allowed(target.kind, reference.visibility) ||
-            (target.artifact && reference.visibility == UsageVisibility::private_))
+            (native_target_is_imported(target) && reference.visibility == UsageVisibility::private_))
           add(result, ProjectValidationCode::invalid_visibility, field + ".visibility", "path definition visibility is invalid for this target kind");
         const auto origins = static_cast<unsigned>(!reference.target.empty()) +
             static_cast<unsigned>(!reference.source.empty()) + static_cast<unsigned>(!reference.tool.empty());
@@ -719,7 +745,7 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration target must be executable");
       else if (test.kind != NativeTestKind::run &&
           (found->second->defaultBuild || !detail::compile_test_has_single_platform_source(*found->second) ||
-              found->second->artifact || found->second->kind == TargetKind::interface_library))
+              native_target_is_imported(*found->second) || found->second->kind == TargetKind::interface_library))
         add(result, ProjectValidationCode::invalid_test, test.name, "compiler checks require one source on a compiled target with default-build=false");
     }
     validate_project_paths(project, result);
@@ -836,6 +862,22 @@ namespace vix::engine::native
           check(source, true, target.name + ".source-groups", "source", required);
       }
       if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact", requireImports);
+      if (target.platformArtifacts.size() > 64)
+        add(result, ProjectValidationCode::invalid_imported_target, target.name + ".platform-artifacts", "too many imported platform artifacts");
+      else if (!target.platformArtifacts.empty())
+      {
+        for (const auto &candidate : target.platformArtifacts)
+          check(candidate.file, true, target.name + ".platform-artifacts.file", "imported artifact", false);
+        if (requireImports)
+        {
+          if (!platform && !host) host = native_host_source_platform();
+          const auto selected = select_native_artifact(target, platform ? *platform : *host);
+          if (!selected.valid())
+            add(result, ProjectValidationCode::invalid_imported_target, target.name + ".platform-artifacts", selected.issues.front());
+          else if (selected.target->artifact)
+            check(*selected.target->artifact, true, target.name + ".platform-artifacts.file", "imported artifact");
+        }
+      }
       if (target.runtime && target.runtime->file) check(*target.runtime->file, true, target.name + ".runtime.file", "imported runtime", requireImports);
       for (const auto &group : target.includes)
         for (const auto &include : group.paths) check(include, false, target.name);

@@ -124,11 +124,11 @@ namespace vix::engine::native
     }
     for (const auto &target : project.targets)
     {
-      if (target.hostTool && (target.kind != TargetKind::executable || target.artifact))
+      if (target.hostTool && (target.kind != TargetKind::executable || native_target_is_imported(target)))
         issue(target.name + ".host-tool", "a host tool must be a locally compiled executable");
       if (target.generatedSources.size() > 256 || target.generatedIncludes.size() > 256 || target.generatorUses.size() > 256)
       { issue(target.name + ".generators", "a target supports at most 256 entries per generated-reference list"); continue; }
-      if (!target.generatedSources.empty() && (target.kind == TargetKind::interface_library || target.artifact))
+      if (!target.generatedSources.empty() && (target.kind == TargetKind::interface_library || native_target_is_imported(target)))
         issue(target.name + ".generated-sources", "generated sources require a locally compiled target");
       std::set<std::string> dependencies, sources;
       for (const auto &name : target.generatorUses)
@@ -154,7 +154,7 @@ namespace vix::engine::native
       {
         const auto *found = producer(include.generator, target.name + ".generated-includes.generator");
         if (!visibility_allowed(target.kind, include.visibility) ||
-            (target.artifact && include.visibility == UsageVisibility::private_))
+            (native_target_is_imported(target) && include.visibility == UsageVisibility::private_))
           issue(target.name + ".generated-includes.visibility", "generated include visibility is invalid for this target");
         if (include.path != "." && !vix::engine::detail::valid_generated_file_name(include.path))
           issue(target.name + ".generated-includes.path", "generated include path must stay inside its producer output set");
@@ -271,7 +271,7 @@ namespace vix::engine::native
     auto selectionRoots = defaultTargets;
     if (!resolved.empty() && selectionRoots.empty())
       for (const auto &target : project.targets)
-        if (target.defaultBuild && !target.hostTool && !target.artifact && target.kind != TargetKind::interface_library)
+        if (target.defaultBuild && !target.hostTool && !native_target_is_imported(target) && target.kind != TargetKind::interface_library)
           selectionRoots.insert(target.name);
     if (!resolved.empty() && !requested && selectionRoots.empty())
     { fail("native project has no default buildable targets"); return result; }
@@ -319,7 +319,7 @@ namespace vix::engine::native
             const auto binding = catalog->hostTargets.find(generator.name);
             if (binding == catalog->hostTargets.end() || !targets.contains(binding->second) ||
                 !targets.at(binding->second)->target.hostTool ||
-                targets.at(binding->second)->target.kind != TargetKind::executable || targets.at(binding->second)->target.artifact)
+                targets.at(binding->second)->target.kind != TargetKind::executable || native_target_is_imported(targets.at(binding->second)->target))
             { fail("generator host-target is not bound to a declared host-tool executable: " + generator.name); return result; }
             resolvedGenerator.hostTarget = binding->second;
             node.uses.push_back({UsageVisibility::private_, targetId(NativeBuildRole::host, binding->second)});

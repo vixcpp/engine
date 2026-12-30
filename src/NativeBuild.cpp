@@ -354,7 +354,7 @@ namespace vix::engine
       if (request.outputPath && (!request.outputPath->is_absolute() || !request.controls.emit))
       { fail(result, "native output publication requires an absolute path and an explicit emission selection", ExecutionStatus::Unsupported, 2); return result; }
       if (request.outputPath && (!request.sourceProject || request.sourceProject->targets.size() != 1 ||
-          request.sourceProject->targets.front().kind != native::TargetKind::executable || request.sourceProject->targets.front().artifact))
+          request.sourceProject->targets.front().kind != native::TargetKind::executable || native::native_target_is_imported(request.sourceProject->targets.front())))
       { fail(result, "native scalar output publication requires one standalone source target; native project artifacts remain in their build context", ExecutionStatus::Unsupported, 2); return result; }
       if (compileTestName && request.target)
       { fail(result, "compiler checks select their registered target; do not also select a build target", ExecutionStatus::Unsupported, 2); return result; }

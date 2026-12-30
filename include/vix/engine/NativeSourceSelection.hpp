@@ -36,5 +36,9 @@ namespace vix::engine::native
   [[nodiscard]] NativeRequirementSelection select_native_requirements(
       const NativeTarget &target, const NativeSourcePlatform &platform,
       std::int64_t format = 2);
+  // Select one imported location from known host/target facts. No filesystem
+  // access, architecture inspection or provider authentication is performed.
+  [[nodiscard]] NativeRequirementSelection select_native_artifact(
+      const NativeTarget &target, const NativeSourcePlatform &platform);
 }
 #endif

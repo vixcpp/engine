@@ -336,6 +336,15 @@ namespace vix::engine::native
     std::string tool{}; // Selected c, c++, or archiver executable.
   };
 
+  struct NativePlatformArtifact
+  {
+    std::string file;
+    std::vector<NativeOperatingSystem> operatingSystems;
+    std::vector<NativeArchitecture> architectures;
+    std::vector<std::string> compilerTargets{};
+    std::optional<unsigned> minimumAndroidApi{};
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -390,7 +399,13 @@ namespace vix::engine::native
     std::optional<NativeSharedVersion> sharedVersion{};
     std::optional<NativeImportedRuntime> runtime{};
     std::vector<NativePathDefinition> pathDefinitions{};
+    // Alternative imported files, with disjoint explicit platform predicates.
+    // Exactly one location is selected when its artifact is actually required.
+    std::vector<NativePlatformArtifact> platformArtifacts{};
   };
+
+  [[nodiscard]] inline bool native_target_is_imported(const NativeTarget &target) noexcept
+  { return target.artifact.has_value() || !target.platformArtifacts.empty(); }
 
   [[nodiscard]] inline std::optional<bool> native_interprocedural_optimization(
       const NativeTarget &target, std::string_view profile) noexcept

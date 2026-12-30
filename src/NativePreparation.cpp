@@ -173,9 +173,9 @@ namespace vix::engine
           const auto &target = targets.at(identity)->target;
           if (!target.sdkRequirements.empty())
           { fail(result, "host tools cannot inherit target SDK requirements; a verified host SDK context is not yet supported"); return result; }
-          if (target.artifact && target.artifactRole != native::NativeBuildRole::host)
+          if (native::native_target_is_imported(target) && target.artifactRole != native::NativeBuildRole::host)
           { fail(result, "host tools cannot consume a target-role imported library: " + identity); return result; }
-          if (!target.artifact && target.kind != native::TargetKind::interface_library) hostRoots.insert(identity);
+          if (!native::native_target_is_imported(target) && target.kind != native::TargetKind::interface_library) hostRoots.insert(identity);
         }
       hostEnvironment = request.host.environment ? *request.host.environment : host_environment();
       if (const auto issue = hostEnvironment.issue(); !issue.empty()) { fail(result, issue); return result; }
@@ -225,7 +225,7 @@ namespace vix::engine
         if (request.plan.selection.selected.contains(node))
         {
           const auto &target = targets.at(name)->target;
-          if (target.artifact || target.kind == native::TargetKind::interface_library) continue;
+          if (native::native_target_is_imported(target) || target.kind == native::TargetKind::interface_library) continue;
           if (!hostPlatform.operatingSystem) { fail(result, "host artifact naming requires an observed operating system"); return result; }
           const auto names = native::detail::native_artifact_names(target, *hostPlatform.operatingSystem, name);
           if (!native::detail::reserve_native_artifact_names(names, root, destinations))
@@ -303,7 +303,7 @@ namespace vix::engine
                 return completed.contains(dependency) || hostBatch.contains(dependency);
               })) continue;
           const auto &target = targets.at(host->second)->target;
-          if (target.artifact || target.kind == native::TargetKind::interface_library)
+          if (native::native_target_is_imported(target) || target.kind == native::TargetKind::interface_library)
           { completed.insert(node); available.insert(node); continue; }
           hostBatch.insert(node); available.insert(node);
         }

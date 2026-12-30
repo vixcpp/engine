@@ -70,6 +70,34 @@ namespace vix::engine::native
       { result.issues.push_back("native source selected more than once: " + source); break; }
     return result;
   }
+  NativeRequirementSelection select_native_artifact(const NativeTarget &target, const NativeSourcePlatform &platform)
+  {
+    NativeRequirementSelection result;
+    if (target.platformArtifacts.size() > 64 || (target.artifact && !target.platformArtifacts.empty()))
+    { result.issues.push_back("platform-artifacts requires at most 64 alternatives and cannot accompany artifact: " + target.name); return result; }
+    const NativePlatformArtifact *chosen = nullptr;
+    for (const auto &candidate : target.platformArtifacts)
+    {
+      const auto enabled = native_source_group_matches({{}, candidate.operatingSystems, candidate.architectures,
+          candidate.compilerTargets, candidate.minimumAndroidApi}, platform);
+      if (!enabled)
+      { result.issues.push_back("platform-artifacts requires valid known target platform facts: " + target.name); return result; }
+      if (!*enabled) continue;
+      if (chosen)
+      { result.issues.push_back("platform-artifacts selects more than one imported file: " + target.name); return result; }
+      chosen = &candidate;
+    }
+    if (!target.platformArtifacts.empty() && !chosen)
+    { result.issues.push_back("no imported artifact is declared for the selected platform: " + target.name); return result; }
+    result.target = target;
+    if (chosen)
+    {
+      result.target->artifact = chosen->file;
+      result.target->platformArtifacts.clear();
+    }
+    return result;
+  }
+
   NativeRequirementSelection select_native_requirements(const NativeTarget &target,
       const NativeSourcePlatform &platform, std::int64_t format)
   {

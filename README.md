@@ -2016,6 +2016,34 @@ four-argument graph-resolution API remains strict. No content trust is attached
 to a deferred import, and its bytes/type/identity are checked before actual use.
 
 The imported archive is an input: Engine never rebuilds or publishes over it.
+Format 2 can select an imported location using the existing platform predicates:
+
+```toml
+[[targets]]
+name = "crypto"
+kind = "static"
+
+[[targets.platform-artifacts]]
+file = "lib/libcrypto.a"
+when = { os = ["linux", "macos", "android"] }
+
+[[targets.platform-artifacts]]
+file = "lib/libcrypto.lib"
+when = { os = ["windows"] }
+```
+
+`platform-artifacts` contains between 1 and 64 alternatives and cannot accompany
+`artifact`. Conditions also accept `architecture`, literal `triple` and `android-api-min`,
+with the same rules as source groups. Overlapping alternatives are rejected;
+exactly one location must match when the imported artifact is required. Parsing
+does not inspect the filesystem. All paths must remain inside the owning
+project, including inactive alternatives. Only the selected file must exist.
+Selection uses the resolved build role: a host tool uses the host's platform,
+not the final target's. Host imports still require `artifact-role = "host"`;
+this declaration never makes a target binary runnable on the host. Existing
+shared-import runtime declarations remain mandatory and are not inferred from
+the selected filename. Object-only consumers do not require unused archives.
+
 `NativePlannedArtifact::imported` distinguishes available imports from produced
 outputs. Public/interface includes and definitions propagate through the common
 target graph; private compilation requirements and compilation standards are

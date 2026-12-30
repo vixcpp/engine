@@ -157,6 +157,11 @@ target_link_libraries(vix_engine_native_include_classification_tests PRIVATE vix
 add_test(NAME vix_engine_native_include_classification_tests COMMAND vix_engine_native_include_classification_tests)
 set_tests_properties(vix_engine_native_include_classification_tests PROPERTIES TIMEOUT 120)
 
+add_executable(vix_engine_native_platform_artifact_tests NativePlatformArtifactTests.cpp)
+target_link_libraries(vix_engine_native_platform_artifact_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_platform_artifact_tests COMMAND vix_engine_native_platform_artifact_tests)
+set_tests_properties(vix_engine_native_platform_artifact_tests PROPERTIES TIMEOUT 180)
+
 add_executable(vix_engine_native_configured_header_tests NativeConfiguredHeaderTests.cpp)
 target_link_libraries(vix_engine_native_configured_header_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_native_configured_header_tests COMMAND vix_engine_native_configured_header_tests)
@@ -170,6 +175,7 @@ set_tests_properties(vix_engine_native_compile_fail_tests PROPERTIES TIMEOUT 120
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_definitions(vix_engine_native_compiler_target_condition_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_compile_definitions(vix_engine_native_include_classification_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_compile_definitions(vix_engine_native_platform_artifact_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   find_program(VIX_ENGINE_CONDITION_CROSS_COMPILER NAMES clang++ clang++-20 clang++-19 clang++-18 clang++-17)
   if (VIX_ENGINE_CONDITION_CROSS_COMPILER)
     target_compile_definitions(vix_engine_native_compiler_target_condition_tests PRIVATE
