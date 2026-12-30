@@ -1,5 +1,6 @@
 #include "../src/NativeCompileCommand.hpp"
 #include "../src/MsvcNativeArguments.hpp"
+#include "../src/MsvcNativeEnvironment.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <future>
@@ -60,6 +61,21 @@ int main()
       "MSVC arguments gained shell semantics or duplicate includes");
   require(!contains(command.arguments, "-pthread") && !contains(command.arguments, "-fPIC") && !contains(command.arguments, "-Wall"),
       "GNU policies leaked into the MSVC command");
+  {
+    d::MsvcCompilerEnvironment environment;
+    environment.prependIncludes = {root / "CL include"};
+    environment.appendIncludes = {root / "_CL_ include"};
+    environment.systemIncludes = {root / "SDK include"};
+    input.msvcEnvironment = &environment;
+    const auto configured = d::make_native_compile_command(input, "msvc");
+    require(configured.valid() && configured.arguments == command.arguments && configured.includeDirectories ==
+        std::vector<fs::path>{source.parent_path(), root / "CL include", root / "include", root / "_CL_ include", root / "SDK include"},
+        "MSVC environment roots changed native argument priority or disappeared from namespace observation");
+    environment.issue = "invalid configured SDK search";
+    require(d::make_native_compile_command(input, "msvc").issue == environment.issue,
+        "unresolved MSVC environment was accepted for compiler execution");
+    input.msvcEnvironment = nullptr;
+  }
   input.language = n::NativeLanguage::c; input.cStandard = n::CStandard::c11;
   policy = *staticC;
   command = d::make_native_compile_command(input, "msvc");

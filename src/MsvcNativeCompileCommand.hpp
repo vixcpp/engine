@@ -1,7 +1,7 @@
 #ifndef VIX_ENGINE_MSVC_NATIVE_COMPILE_COMMAND_HPP
 #define VIX_ENGINE_MSVC_NATIVE_COMPILE_COMMAND_HPP
 #include "NativeCompileCommand.hpp"
-#include "MsvcNativeArguments.hpp"
+#include "MsvcNativeEnvironment.hpp"
 #include <set>
 
 namespace vix::engine::native::detail
@@ -13,6 +13,8 @@ namespace vix::engine::native::detail
     { result.issue = "MSVC SDK selection requires its native environment, not a GNU sysroot option"; return result; }
     if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
     { result.issue = issue; return result; }
+    if (input.msvcEnvironment && !input.msvcEnvironment->valid())
+    { result.issue = input.msvcEnvironment->issue; return result; }
     const auto &output = input.destinations ? input.destinations->output : input.object;
     const auto &dependencyFile = input.destinations ? input.destinations->dependencyFile : input.depfile;
     result.dependencyFormat = CompilerDependencyFormat::msvc_source_dependencies;
@@ -31,6 +33,9 @@ namespace vix::engine::native::detail
     arguments.insert(arguments.end(), input.policy.compileOptions.begin(), input.policy.compileOptions.end());
     if (input.interproceduralOptimization) arguments.push_back(*input.interproceduralOptimization ? "/GL" : "/GL-");
     result.includeDirectories.push_back(input.source.parent_path());
+    if (input.msvcEnvironment)
+      result.includeDirectories.insert(result.includeDirectories.end(), input.msvcEnvironment->prependIncludes.begin(),
+          input.msvcEnvironment->prependIncludes.end());
     std::set<std::filesystem::path> seen;
     const auto include = [&](const std::filesystem::path &directory) {
       if (seen.insert(directory).second)
@@ -60,6 +65,9 @@ namespace vix::engine::native::detail
     }
     if (input.extraIncludeDirectories)
       result.includeDirectories.insert(result.includeDirectories.end(), input.extraIncludeDirectories->begin(), input.extraIncludeDirectories->end());
+    if (input.msvcEnvironment)
+      for (const auto *group : {&input.msvcEnvironment->appendIncludes, &input.msvcEnvironment->systemIncludes})
+        result.includeDirectories.insert(result.includeDirectories.end(), group->begin(), group->end());
     if (input.syntaxOnly) arguments.push_back("/Zs");
     else
     {

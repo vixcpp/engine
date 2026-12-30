@@ -1,4 +1,5 @@
 #include "../src/MsvcCompilerProbe.hpp"
+#include "../src/MsvcNativeEnvironment.hpp"
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include "Utf8TestMain.hpp"
 #include <nlohmann/json.hpp>
@@ -86,6 +87,42 @@ int engine_test_main(int argc, char **argv)
       if (const auto value = n::native_environment_value(nullptr, name)) environment.variables.emplace_back(name, *value);
     environment.variables.insert(environment.variables.end(), {{"INCLUDE", text(sdk)}, {"CL", ""}, {"_CL_", ""}});
     require(environment.issue().empty(), "invalid controlled compiler environment");
+    {
+      n::NativeToolchainEnvironment configured;
+      configured.variables = {{"CL", "/I\"prepend include\""}, {"_CL_", "/I\"append include\""},
+          {"INCLUDE", "\"system include\";."}};
+      const auto selected = d::resolve_msvc_compiler_environment(project, &configured, true);
+      require(selected.valid() && selected.prependIncludes == std::vector<fs::path>{project / "prepend include"} &&
+          selected.appendIncludes == std::vector<fs::path>{project / "append include"} &&
+          selected.systemIncludes == std::vector<fs::path>{project / "system include", project},
+          "MSVC compiler environment lost source ownership or CL/explicit/_CL_/INCLUDE lookup groups");
+      require(!fs::exists(project / "system include"), "pure MSVC environment resolution unexpectedly prepared source directories");
+      for (const auto &entry : std::vector<std::pair<std::string, std::string>>{
+          {"CL", "@response.rsp"}, {"_CL_", "/Fooutside.obj"}, {"INCLUDE", "unbalanced\"include"},
+          {"INCLUDE", std::string(65537, 'x')}, {"INCLUDE", std::string{"bad\0include", 11}}})
+      {
+        auto invalid = configured;
+        for (auto &[name, value] : invalid.variables) if (name == entry.first) value = entry.second;
+        require(!d::resolve_msvc_compiler_environment(project, &invalid).valid(), "invalid or untracked MSVC environment was accepted");
+      }
+      n::NativeToolchainEnvironment closed;
+      require(d::resolve_msvc_compiler_environment(project, &closed).valid() &&
+          !d::resolve_msvc_compiler_environment(project, &closed, true).valid(), "SDK-free environment invented standard-library include roots");
+      require(!d::resolve_msvc_compiler_environment("relative-owner", &closed).valid(), "relative source owner made MSVC lookup depend on process cwd");
+      std::string many;
+      for (unsigned index = 0; index < 63; ++index) { if (index) many += ';'; many += "root" + std::to_string(index); }
+      closed.variables = {{"INCLUDE", many}};
+      require(d::resolve_msvc_compiler_environment(project, &closed).valid(), "bounded conventional SDK search roots were rejected");
+      closed.variables.front().second += ";root63";
+      require(!d::resolve_msvc_compiler_environment(project, &closed).valid(), "MSVC include-root limit was not enforced");
+      closed.variables.front().second = "same/;same;./same";
+      require(d::resolve_msvc_compiler_environment(project, &closed).systemIncludes == std::vector<fs::path>{project / "same"},
+          "equivalent declared include roots were scanned repeatedly");
+#ifdef _WIN32
+      closed.variables.front().second = "D:ambiguous";
+      require(!d::resolve_msvc_compiler_environment(project, &closed).valid(), "MSVC SDK search accepted an ambient drive-relative root");
+#endif
+    }
     d::CompilerProbeInputs inputs; std::string issue;
     const auto observe = [&](const vix::engine::process::ObservationOptions *options = nullptr) {
       return d::observe_msvc_compiler_facts(text(compiler), project, n::NativeLanguage::cxx,

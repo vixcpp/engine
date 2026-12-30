@@ -13,6 +13,7 @@
 
 namespace vix::engine::native::detail
 {
+  struct MsvcCompilerEnvironment;
   struct NativeCompileDestinations
   {
     std::filesystem::path output;
@@ -48,6 +49,8 @@ namespace vix::engine::native::detail
     // remains the dependency target and stable command/cache identity.
     std::optional<NativeCompileDestinations> destinations{};
     std::filesystem::path sysroot{};
+    // Already resolved environment lookup roots; never injected as /I options.
+    const MsvcCompilerEnvironment *msvcEnvironment{nullptr};
   };
 
   inline std::string_view native_compile_destinations_issue(const NativeCompileCommandInput &input)

@@ -1,6 +1,6 @@
 #include "MsvcCompilerProbe.hpp"
 #include "CompilerToolQueryDirectory.hpp"
-#include "MsvcNativeArguments.hpp"
+#include "MsvcNativeEnvironment.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <algorithm>
@@ -71,14 +71,9 @@ namespace vix::engine::native::detail
         !projectRoot.is_absolute() || projectRoot.native().find(fs::path::value_type{}) != fs::path::string_type::npos ||
         (observation && observation->timeout < std::chrono::milliseconds::zero())) return fail("invalid MSVC compiler observation request");
     if (environment && !environment->issue().empty()) return fail(environment->issue());
-    std::vector<fs::path> environmentIncludes;
-    for (const auto *name : {"CL", "_CL_"})
-      if (const auto value = native_environment_value(environment, name); value && !value->empty())
-      {
-        const auto arguments = resolve_msvc_environment_arguments(*value, projectRoot);
-        if (!arguments.issue.empty()) return fail(std::string{name} + ": " + arguments.issue);
-        environmentIncludes.insert(environmentIncludes.end(), arguments.includeDirectories.begin(), arguments.includeDirectories.end());
-      }
+    const auto compilerEnvironment = resolve_msvc_compiler_environment(projectRoot, environment,
+        mode == NativeToolchainProbeMode::standard_library);
+    if (!compilerEnvironment.valid()) return fail(compilerEnvironment.issue);
     CompilerToolQueryDirectory temporary;
     if (temporary.path.empty()) return fail("cannot claim isolated MSVC observation directory");
     std::error_code error;
@@ -90,34 +85,9 @@ namespace vix::engine::native::detail
     { std::ofstream file(sourcePath, std::ios::binary); file.write(source.data(), static_cast<std::streamsize>(source.size())); file.close();
       if (!file) return fail("cannot write isolated MSVC observation source"); }
     std::vector<fs::path> roots{sourceRoot};
-    const auto appendRoot = [&](fs::path path) {
-      path = normalize_dependency_path(path);
-      if (!path.has_filename() && path != path.root_path()) path = path.parent_path();
-      if (std::find(roots.begin(), roots.end(), path) != roots.end()) return true;
-      if (!path.is_absolute() || path.native().size() > CompilerProbeInputs::pathLimit || roots.size() >= 64) return false;
-      roots.push_back(std::move(path)); return true;
-    };
-    for (const auto &path : environmentIncludes)
-      if (!appendRoot(path)) return fail("MSVC environment arguments exceed the include-root observation limit");
-    const auto include = native_environment_value(environment, "INCLUDE");
-    if (mode == NativeToolchainProbeMode::standard_library && roots.size() == 1 && (!include || include->empty()))
-      return fail("MSVC standard-library observation requires configured INCLUDE roots from a compatible developer environment");
-    if (include)
-    {
-      if (include->size() > 65536 || include->find('\0') != include->npos) return fail("MSVC INCLUDE exceeds its observation limit or contains NUL");
-      for (std::size_t offset = 0; offset <= include->size();)
-      {
-        const auto end = include->find(';', offset);
-        auto part = std::string_view{*include}.substr(offset, end == include->npos ? include->size() - offset : end - offset);
-        if (part.starts_with('"') && part.ends_with('"') && part.size() >= 2) { part.remove_prefix(1); part.remove_suffix(1); }
-        if (part.find('"') != part.npos || part.size() > CompilerProbeInputs::pathLimit)
-          return fail("MSVC INCLUDE contains an unsupported or excessive search root");
-        fs::path path{std::u8string{part.begin(), part.end()}};
-        if (!appendRoot(path.is_absolute() ? path : projectRoot / path)) return fail("MSVC INCLUDE exceeds the search-root observation limit");
-        if (end == include->npos) break;
-        offset = end + 1;
-      }
-    }
+    for (const auto *group : {&compilerEnvironment.prependIncludes, &compilerEnvironment.appendIncludes, &compilerEnvironment.systemIncludes})
+      for (const auto &path : *group)
+        if (std::find(roots.begin(), roots.end(), path) == roots.end()) roots.push_back(path);
     auto options = observation ? *observation : process::ObservationOptions{};
     options.standardInput = std::string_view{}; options.inheritOutput = false; options.sink = {};
     options.ownProcessGroup = true; options.retireDescendantsOnExit = true;

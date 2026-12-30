@@ -554,6 +554,11 @@ use bounded Windows argument parsing (1,024 UTF-16 units per value), including
 quoted Unicode paths and their first-`#` substitution. Supported compiler
 options retain native prepend/append order and include-root observations;
 opaque inputs, source additions and Engine-owned output controls are rejected.
+The probe and native compile command use the same bounded environment-root
+resolver. Namespace observations retain source-folder, `CL`, explicit `/I`,
+`_CL_` and `INCLUDE` lookup priority without injecting environment roots as
+additional compiler options or walking an entire SDK. At most 63 distinct
+environment roots are admitted, leaving one slot for the translation unit.
 Declared compiler environment options bind the existing build-environment
 identity separately from compiler-reported macro facts, including when a
 macro is unused by the metadata source but changes a consumer's translation unit.

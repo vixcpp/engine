@@ -6,6 +6,7 @@
 #include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
 #include "NativeArchiveCommand.hpp"
+#include "MsvcNativeEnvironment.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include "NativePathDefinitions.hpp"
 #include "IncludeNamespace.hpp"
@@ -982,6 +983,12 @@ namespace vix::engine::native
     if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
     const auto selectedPlatform = targetToolchain ? native_source_platform_from_compiler_target(targetToolchain->compilerTarget) : native_host_source_platform();
+    std::optional<detail::MsvcCompilerEnvironment> msvcEnvironment;
+    if (targetToolchain && targetToolchain->compilerFamily == "msvc")
+    {
+      msvcEnvironment = detail::resolve_msvc_compiler_environment(fs::absolute(projectRoot), environment);
+      if (!msvcEnvironment->valid()) { plan.issues.push_back(msvcEnvironment->issue); return plan; }
+    }
     const auto dependencyFormat = targetToolchain && targetToolchain->compilerFamily == "msvc"
         ? CompilerDependencyFormat::msvc_source_dependencies : CompilerDependencyFormat::make;
     std::optional<NativeProject> selectedProject;
@@ -1956,7 +1963,8 @@ namespace vix::engine::native
             .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
             .interproceduralOptimization = ipo,
             .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories,
-            .sysroot = targetToolchain ? targetToolchain->sysroot : fs::path{}};
+            .sysroot = targetToolchain ? targetToolchain->sysroot : fs::path{},
+            .msvcEnvironment = msvcEnvironment ? &*msvcEnvironment : nullptr};
         const auto family = targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"};
         auto command = detail::make_native_compile_command(commandInput, family);
         if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
