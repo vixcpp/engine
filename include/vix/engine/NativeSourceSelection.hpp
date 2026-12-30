@@ -40,5 +40,9 @@ namespace vix::engine::native
   // access, architecture inspection or provider authentication is performed.
   [[nodiscard]] NativeRequirementSelection select_native_artifact(
       const NativeTarget &target, const NativeSourcePlatform &platform);
+  // Resolve optional OS/architecture predicates for one build role. The
+  // returned uses are unconditional; source declarations remain unchanged.
+  [[nodiscard]] NativeRequirementSelection select_native_artifact_uses(
+      const NativeTarget &target, const NativeSourcePlatform &platform);
 }
 #endif

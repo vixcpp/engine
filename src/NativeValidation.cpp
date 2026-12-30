@@ -598,6 +598,40 @@ namespace vix::engine::native
     }
 
     bool hasArtifactDefinitions = false;
+    bool hasArtifactUses = false;
+    bool boundedArtifactUses = true;
+    for (const auto &target : project.targets)
+    {
+      if (target.artifactUses.empty()) continue;
+      hasArtifactUses = true;
+      const auto field = target.name + ".artifact-uses";
+      if (target.artifactUses.size() > 256)
+      { boundedArtifactUses = false; add(result, ProjectValidationCode::invalid_requirement, field, "a target supports at most 256 artifact uses"); continue; }
+      if (project.format != 2)
+        add(result, ProjectValidationCode::invalid_requirement, field, "artifact uses require format 2");
+      for (std::size_t index = 0; index < target.artifactUses.size(); ++index)
+      {
+        const auto &use = target.artifactUses[index];
+        if (use.operatingSystems.size() > native_operating_systems.size() || use.architectures.size() > native_architectures.size())
+        { boundedArtifactUses = false; add(result, ProjectValidationCode::invalid_source_condition, field + ".when", "artifact predicate exceeds platform axis bounds"); continue; }
+        const NativeTarget::SourceGroup condition{{}, use.operatingSystems, use.architectures};
+        const bool unconditional = use.operatingSystems.empty() && use.architectures.empty();
+        if (!unconditional && !detail::valid_source_group_condition(condition))
+          add(result, ProjectValidationCode::invalid_source_condition, field + ".when", "artifact uses require valid bounded OS/architecture predicates");
+        const auto producer = targets.find(use.target);
+        if (producer == targets.end())
+          add(result, ProjectValidationCode::unknown_target, field + ".target", "artifact use references an unknown owning-project target");
+        else if (producer->second->kind == TargetKind::interface_library || use.target == target.name)
+          add(result, ProjectValidationCode::invalid_target_kind_semantics, field + ".target", "artifact use needs another target with a physical artifact");
+        for (std::size_t previous = 0; previous < index; ++previous)
+        {
+          const auto &other = target.artifactUses[previous];
+          if (other.target == use.target && (unconditional || (other.operatingSystems.empty() && other.architectures.empty()) ||
+              detail::source_group_conditions_overlap(condition, {{}, other.operatingSystems, other.architectures})))
+          { add(result, ProjectValidationCode::invalid_requirement, field, "artifact producer predicates overlap"); break; }
+        }
+      }
+    }
     for (const auto &target : project.targets)
     {
       if (target.pathDefinitions.empty()) continue;
@@ -641,13 +675,18 @@ namespace vix::engine::native
         }
       }
     }
-    if (hasArtifactDefinitions)
+    if ((hasArtifactDefinitions || hasArtifactUses) && boundedArtifactUses)
     {
       std::vector<std::string> roots; for (const auto &target : project.targets) roots.push_back(target.name);
-      const auto availability = resolve_target_closure(project.targets, roots);
+      auto graph = project.targets;
+      // Conditional cycles are resolved for each actual build role later.
+      // Keep validating existing unconditional path/availability cycles here.
+      for (auto &target : graph)
+        std::erase_if(target.artifactUses, [](const auto &use) { return !use.operatingSystems.empty() || !use.architectures.empty(); });
+      const auto availability = resolve_target_closure(graph, roots);
       for (const auto &issue : availability.issues)
         if (issue.find("cyclic") != issue.npos)
-          add(result, ProjectValidationCode::target_cycle, "targets.path-definitions", issue);
+          add(result, ProjectValidationCode::target_cycle, hasArtifactDefinitions ? "targets.path-definitions" : "targets.artifact-uses", issue);
     }
     for (const auto &target : project.targets)
       for (const auto &use : target.uses)

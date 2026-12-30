@@ -37,6 +37,11 @@ namespace vix::engine::native
       const NativeProject &project, const std::vector<ResolvedNativeTarget> &graph,
       const std::filesystem::path &projectRoot, const std::optional<std::string> &requested,
       const std::set<std::string> &defaultTargets, bool materializeTargetArtifacts);
+  [[nodiscard]] NativeGenerationPlan plan_native_generation(
+      const NativeProject &project, const std::vector<ResolvedNativeTarget> &graph,
+      const std::filesystem::path &projectRoot, const std::optional<std::string> &requested,
+      const std::set<std::string> &defaultTargets, bool materializeTargetArtifacts,
+      const NativeSourcePlatform *targetPlatform);
 
   [[nodiscard]] bool has_native_generation(const NativeProject &project) noexcept;
   // Pure declaration validation: no source reads, process execution or package

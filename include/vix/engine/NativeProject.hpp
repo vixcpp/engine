@@ -350,6 +350,13 @@ namespace vix::engine::native
     std::optional<unsigned> minimumAndroidApi{};
   };
 
+  struct NativeArtifactUse
+  {
+    std::string target;
+    std::vector<NativeOperatingSystem> operatingSystems{};
+    std::vector<NativeArchitecture> architectures{};
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -407,6 +414,8 @@ namespace vix::engine::native
     // Alternative imported files, with disjoint explicit platform predicates.
     // Exactly one location is selected when its artifact is actually required.
     std::vector<NativePlatformArtifact> platformArtifacts{};
+    // Artifact availability only: no linkage or compile usage propagation.
+    std::vector<NativeArtifactUse> artifactUses{};
   };
 
   [[nodiscard]] inline bool native_target_is_imported(const NativeTarget &target) noexcept

@@ -11,6 +11,17 @@
 namespace vix::engine::native
 {
   struct NativeSourcePlatform;
+  struct NativeTargetBindings
+  {
+    std::vector<NativeTarget> targets;
+    std::vector<std::string> issues;
+    [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
+  };
+  // Bind provider-owned target identities and availability references. Returned
+  // paths remain owner-relative. This neither plans tasks nor authenticates a
+  // provider; mandatory acquisition/trust checks precede this projection.
+  [[nodiscard]] NativeTargetBindings resolve_native_target_bindings(
+      const std::vector<ResolvedNativeTarget> &graph);
   struct TargetSelection
   {
     std::set<std::string> selected;
@@ -44,7 +55,7 @@ namespace vix::engine::native
       const std::vector<NativeTarget> &targets,
       const std::vector<std::string> &roots);
 
-  // Explicit stage selection: omit path-only artifact availability edges for
+  // Explicit stage selection: omit artifact availability edges for
   // intermediate compiler outputs while retaining ordinary usage dependencies.
   [[nodiscard]] TargetSelection resolve_target_closure(const std::vector<NativeTarget> &targets,
       const std::vector<std::string> &roots, bool includeArtifactReferences);

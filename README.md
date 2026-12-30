@@ -1772,6 +1772,30 @@ Transitive links can consume staged SONAMEs before final publication; runtime
 closures can be relocated together without their original build directory.
 `NativePlannedArtifact::aliases` exposes the declared alias paths to consumers.
 Former version files are not deleted implicitly.
+
+Format 2 targets can require companion artifacts without linking them or
+inheriting their compilation requirements:
+
+```toml
+artifact-uses = [
+  { target = "report-hook", when = { os = ["linux"] } }
+]
+```
+
+The producer must belong to the same source project and produce a physical
+artifact; interface targets cannot be producers. Up to 256 entries are accepted,
+with optional `when.os` and `when.architecture` conditions. Active duplicate
+producers, unknown targets and dependency cycles are rejected. Conditions use
+the executing host platform for host tools and the target platform otherwise.
+Final-artifact builds order required producers before consumer publication.
+Object-only emission does not build companions. A companion content change
+invalidates its own outputs without forcing an unrelated consumer relink.
+Published companion identities are checked by the existing input snapshot;
+failed or incomplete producers cannot certify a new consumer publication.
+Host generator snapshots also include their selected companion closure.
+`resolve_native_target_bindings` validates provider-owned artifact references
+in resolved graphs; it does not authenticate packages or acquire their sources.
+
 The entire selected host closure reserves its filenames before any preparation
 stage executes. Equal local names in different workspace members remain
 qualified, and host/target contexts retain independent output namespaces.

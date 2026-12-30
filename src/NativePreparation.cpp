@@ -1,6 +1,7 @@
 #include <vix/engine/Engine.hpp>
 #include "NativeArtifactNaming.hpp"
 #include "NativePathDefinitions.hpp"
+#include <vix/engine/NativeSourceSelection.hpp>
 #include "NativePlatformEnvironment.hpp"
 #include <vix/engine/InterruptionScope.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
@@ -120,13 +121,19 @@ namespace vix::engine
     };
     std::map<std::string, const native::ResolvedNativeTarget *> targets;
     std::vector<native::NativeTarget> targetGraph;
-    native::detail::NativePathDefinitionBindings artifactBindings(request.plan.targets);
+    native::detail::NativeArtifactTargetBindings artifactBindings(request.plan.targets);
     for (const auto &entry : request.plan.targets)
     {
       targets.emplace(entry.buildName, &entry);
       auto target = entry.target; target.name = entry.buildName; target.uses = entry.resolvedUses;
       std::vector<std::string> issues;
       if (!artifactBindings.apply(entry, target, issues)) { fail(result, issues.front()); return result; }
+      if (!target.artifactUses.empty())
+      {
+        auto projected = native::select_native_artifact_uses(target, native::native_host_source_platform());
+        if (!projected.valid()) { fail(result, projected.issues.front()); return result; }
+        target = std::move(*projected.target);
+      }
       targetGraph.push_back(std::move(target));
     }
     std::set<std::string> ordered;

@@ -6,19 +6,19 @@
 #include <string_view>
 namespace vix::engine::native::detail
 {
-  class NativePathDefinitionBindings
+  class NativeArtifactTargetBindings
   {
     const std::vector<ResolvedNativeTarget> &graph_;
     std::map<std::string, const ResolvedNativeTarget *> targets_;
     bool indexed_{false};
   public:
-    explicit NativePathDefinitionBindings(const std::vector<ResolvedNativeTarget> &graph) : graph_(graph) {}
+    explicit NativeArtifactTargetBindings(const std::vector<ResolvedNativeTarget> &graph) : graph_(graph) {}
     bool apply(const ResolvedNativeTarget &owner, NativeTarget &adapted, std::vector<std::string> &issues)
     {
       const auto referenceCount = static_cast<std::size_t>(std::count_if(owner.target.pathDefinitions.begin(), owner.target.pathDefinitions.end(),
-          [](const auto &reference) { return !reference.target.empty(); }));
+          [](const auto &reference) { return !reference.target.empty(); })) + owner.target.artifactUses.size();
       if (owner.resolvedArtifactTargets.size() != referenceCount)
-      { issues.push_back("artifact definitions require complete source-provider target bindings: " + owner.buildName); return false; }
+      { issues.push_back("artifact requirements need complete source-provider target bindings: " + owner.buildName); return false; }
       if (!referenceCount) return true;
       if (!indexed_)
       {
@@ -38,6 +38,16 @@ namespace vix::engine::native::detail
             found->second->target.kind == TargetKind::interface_library)
         { issues.push_back("artifact definition binding does not match its declared source owner and target: " + owner.buildName + "." + reference.name); return false; }
         adapted.pathDefinitions[index].target = found->first;
+      }
+      for (std::size_t index = 0; index < owner.target.artifactUses.size(); ++index)
+      {
+        const auto &reference = owner.target.artifactUses[index];
+        const auto found = targets_.find(owner.resolvedArtifactTargets[binding++]);
+        if (found == targets_.end() || found->second->sourceRoot != owner.sourceRoot ||
+            found->second->packageNodeId != owner.packageNodeId || found->second->localName != reference.target ||
+            found->second->target.kind == TargetKind::interface_library)
+        { issues.push_back("artifact use binding does not match its source owner and producer: " + owner.buildName); return false; }
+        adapted.artifactUses[index].target = found->first;
       }
       return true;
     }

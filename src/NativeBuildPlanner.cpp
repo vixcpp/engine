@@ -1103,17 +1103,25 @@ namespace vix::engine::native
         ? CompilerDependencyFormat::msvc_source_dependencies : CompilerDependencyFormat::make;
     std::optional<NativeProject> selectedProject;
     if (std::any_of(declaredProject.targets.begin(), declaredProject.targets.end(), [](const auto &target) {
-          return !target.platformRequirements.empty() || !target.platformArtifacts.empty(); }))
+          return !target.platformRequirements.empty() || !target.platformArtifacts.empty() || !target.artifactUses.empty(); }))
     {
       selectedProject = declaredProject;
       const auto &platform = selectedPlatform;
       for (auto &target : selectedProject->targets)
+      {
         if (!target.platformRequirements.empty())
         {
           auto selected = select_native_requirements(target, platform, selectedProject->format);
           if (!selected.valid()) { plan.issues = std::move(selected.issues); return plan; }
           target = std::move(*selected.target);
         }
+        if (!target.artifactUses.empty())
+        {
+          auto selected = select_native_artifact_uses(target, platform);
+          if (!selected.valid()) { plan.issues = std::move(selected.issues); return plan; }
+          target = std::move(*selected.target);
+        }
+      }
     }
     const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool produceFinal = !compileTest && native_emission_requires_final_artifact(controls);
@@ -1202,6 +1210,10 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
+    std::set<std::string> availabilityTargets;
+    for (const auto &name : selected)
+      for (const auto &use : targets.at(name)->artifactUses)
+        availabilityTargets.insert(use.target);
     if (foreignIntermediate && produceFinal && !msvc && selectedPlatform.operatingSystem != NativeOperatingSystem::android &&
         selectedPlatform.operatingSystem != NativeOperatingSystem::wasi && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
     {
@@ -1942,6 +1954,8 @@ namespace vix::engine::native
           if (!snapshot) { plan.issues.push_back("cannot snapshot host imported library"); return false; }
           plan.inputSnapshot.files.emplace(input, *snapshot);
         }
+        if (availabilityTargets.contains(name))
+          plan.inputSnapshot.artifactContents.emplace(input, *after);
         artifacts[name] = input;
         executionArtifacts[name] = input;
         dirtyTargets[name] = false;
@@ -2407,6 +2421,11 @@ namespace vix::engine::native
       bool ltoLinkRequired = ipo.value_or(false);
       std::set<std::string> dependencyTasks(targetDeps.begin(),
                                             targetDeps.end());
+      // Availability dependencies gate publication without changing the link
+      // command, input-content receipt or inherited compilation requirements.
+      for (const auto &use : target.artifactUses)
+        if (dirtyTargets.at(use.target) && dependencyTasks.insert(taskPrefix + "link:" + use.target).second)
+          targetDeps.push_back(taskPrefix + "link:" + use.target);
       // Preserve ordered archive repetitions while bounding expansion of
       // large diamond graphs. These traversals never use the process stack.
       constexpr std::size_t linkTraversalBudget = 65536;
@@ -2878,7 +2897,7 @@ namespace vix::engine::native
           for (auto &emitted : plan.emittedArtifacts)
             if (const auto found = additional->files.find(emitted.path); found != additional->files.end())
               emitted.contentIdentity = found->second;
-          if (retainInputSnapshot)
+          if (retainInputSnapshot || availabilityTargets.contains(name))
           {
             plan.inputSnapshot.artifactContents.emplace(targetOutput, *outputIdentity);
             plan.inputSnapshot.publicationRecords.emplace(signaturePath, previousSignature);
@@ -3220,7 +3239,7 @@ namespace vix::engine::native
     std::set<std::string> identities;
     for (const auto &entry : graph)
       identities.insert(entry.buildName);
-    detail::NativePathDefinitionBindings artifactBindings(graph);
+    detail::NativeArtifactTargetBindings artifactBindings(graph);
     for (const auto &entry : graph)
     {
       NativeTarget target = entry.target;
@@ -3276,7 +3295,17 @@ namespace vix::engine::native
     { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
     if (merged.format >= 2 && !legacyCTargets.empty())
     {
-      const auto selected = resolve_targets(merged.targets, requestedTarget, roots);
+      auto targets = merged.targets;
+      for (auto &target : targets)
+        if (!target.artifactUses.empty())
+        {
+          auto projected = select_native_artifact_uses(target, targetToolchain ?
+              native_source_platform_from_compiler_target(targetToolchain->compilerTarget) : native_host_source_platform());
+          if (!projected.valid()) { invalid.issues = std::move(projected.issues); return invalid; }
+          target = std::move(*projected.target);
+        }
+      const auto selected = resolve_targets(targets, requestedTarget, roots);
+      if (!selected.valid()) { invalid.issues = selected.issues; return invalid; }
       for (const auto &name : legacyCTargets)
         if (selected.selected.contains(name))
           invalid.issues.push_back("C sources require native manifest format 2: " + name);

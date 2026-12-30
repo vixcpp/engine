@@ -335,7 +335,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "system-includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "platform-artifacts", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "system-includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "platform-artifacts", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions", "artifact-uses"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       if (const auto *runtime = table.get("runtime"))
@@ -368,6 +368,17 @@ namespace vix::engine::native
                 required_string(item, "name", field), artifactTarget.value_or(""), source.value_or(""), tool.value_or("")};
           });
       target.requiresFeatures = feature_names(table, "requires-features", path);
+      if (const auto *uses = table.get("artifact-uses"))
+        if (as_array(*uses, path + ".artifact-uses").size() > 256)
+          fail(ParseErrorCode::invalid_value, path + ".artifact-uses", "a target supports at most 256 artifact uses", uses);
+      target.artifactUses = table_array<NativeArtifactUse>(table, "artifact-uses", path, false,
+          [&](const Table &use, const std::string &field) {
+            strict_keys(use, {"target", "when"}, field);
+            NativeArtifactUse result; result.target = required_string(use, "target", field);
+            if (const auto *when = use.get("when"))
+              parse_platform_condition(*when, field, result.operatingSystems, result.architectures);
+            return result;
+          });
       if (const auto *host = table.get("host-tool"))
       {
         if (!host->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".host-tool", "expected a boolean", host);

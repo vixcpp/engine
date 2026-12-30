@@ -235,7 +235,7 @@ namespace vix::engine::native
       {
         if (!target.packageUses.empty())
         { fail(result, "targets.package-uses", "package target uses require a resolved dependency provider", project.root / "vix.toml"); return result; }
-        const auto count = target.uses.size() + target.localUses.size() + target.pathDefinitions.size();
+        const auto count = target.uses.size() + target.localUses.size() + target.pathDefinitions.size() + target.artifactUses.size();
         if (count > edgeLimit - edges)
         { fail(result, "targets", "workspace exceeds the dependency-edge loading budget", project.root / "vix.toml"); return result; }
         edges += count;
@@ -306,12 +306,21 @@ namespace vix::engine::native
           { fail(result, "targets.path-definitions.target", "unknown owning-project artifact target: " + reference.target, project.root / "vix.toml"); return result; }
           resolved.resolvedArtifactTargets.push_back(producer->second);
         }
+        for (const auto &use : target.artifactUses)
+        {
+          const auto producer = workspace.targetIdentities.find(workspace_qualified_name(project.member, use.target));
+          if (producer == workspace.targetIdentities.end())
+          { fail(result, "targets.artifact-uses.target", "unknown owning-project artifact producer", project.root / "vix.toml"); return result; }
+          resolved.resolvedArtifactTargets.push_back(producer->second);
+        }
         resolved.target.localUses.clear();
         auto node = resolved.target;
         node.name = resolved.buildName; node.uses = resolved.resolvedUses;
         std::size_t binding = 0;
         for (auto &reference : node.pathDefinitions)
           if (!reference.target.empty()) reference.target = resolved.resolvedArtifactTargets[binding++];
+        for (auto &use : node.artifactUses) use.target = resolved.resolvedArtifactTargets[binding++];
+        std::erase_if(node.artifactUses, [](const auto &use) { return !use.operatingSystems.empty() || !use.architectures.empty(); });
         graph.push_back(std::move(node));
         workspace.targets.push_back(std::move(resolved));
       }

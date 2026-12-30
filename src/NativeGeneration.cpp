@@ -190,6 +190,13 @@ namespace vix::engine::native
       const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
       bool materializeTargetArtifacts)
   {
+    return plan_native_generation(project, resolved, root, requested, defaultTargets, materializeTargetArtifacts, nullptr);
+  }
+  NativeGenerationPlan plan_native_generation(const NativeProject &project,
+      const std::vector<ResolvedNativeTarget> &resolved, const std::filesystem::path &root,
+      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
+      bool materializeTargetArtifacts, const NativeSourcePlatform *targetPlatform)
+  {
     NativeGenerationPlan result;
     const auto fail = [&](std::string reason) { result.selection.issues.push_back(std::move(reason)); };
     result.targets = resolved;
@@ -213,6 +220,7 @@ namespace vix::engine::native
         entry.localName = entry.buildName = target.name; entry.sourceRoot = root;
         entry.target = target; entry.resolvedUses = target.uses;
         for (const auto &reference : target.pathDefinitions) if (!reference.target.empty()) entry.resolvedArtifactTargets.push_back(reference.target);
+        for (const auto &use : target.artifactUses) entry.resolvedArtifactTargets.push_back(use.target);
         entry.projectStandard = project.cxxStandard; entry.projectCStandard = project.cStandard; entry.projectFormat = project.format;
         if (!catalog->generators.empty()) entry.generation = catalog;
         result.targets.push_back(std::move(entry));
@@ -223,7 +231,7 @@ namespace vix::engine::native
     std::map<std::string, const ResolvedNativeTarget *> targets;
     using Owner = std::pair<std::string, std::filesystem::path>;
     std::map<Owner, std::shared_ptr<const NativeGenerationCatalog>> catalogs;
-    detail::NativePathDefinitionBindings artifactBindings(result.targets);
+    detail::NativeArtifactTargetBindings artifactBindings(result.targets);
     for (const auto &entry : result.targets)
     {
       if (entry.buildName.empty() || !targets.emplace(entry.buildName, &entry).second)
@@ -239,6 +247,12 @@ namespace vix::engine::native
         fail("native target has generated references without its source owner's catalog: " + entry.buildName);
       auto target = entry.target; target.name = entry.buildName; target.uses = entry.resolvedUses;
       if (!artifactBindings.apply(entry, target, result.selection.issues)) return result;
+      if (!target.artifactUses.empty())
+      {
+        auto projected = select_native_artifact_uses(target, targetPlatform ? *targetPlatform : native_host_source_platform());
+        if (!projected.valid()) { result.selection.issues = std::move(projected.issues); return result; }
+        target = std::move(*projected.target);
+      }
       selectionTargets.push_back(std::move(target));
     }
     if (!result.valid()) return result;
@@ -341,8 +355,22 @@ namespace vix::engine::native
           node.uses.push_back({use.visibility, targetId(role, use.target)});
         }
         if (role == NativeBuildRole::host || materializeTargetArtifacts)
-          for (const auto &producer : entry.resolvedArtifactTargets)
-            node.uses.push_back({UsageVisibility::private_, targetId(role, producer)});
+        {
+          const auto pathCount = static_cast<std::size_t>(std::count_if(entry.target.pathDefinitions.begin(), entry.target.pathDefinitions.end(),
+              [](const auto &reference) { return !reference.target.empty(); }));
+          for (std::size_t index = 0; index < pathCount; ++index)
+            node.uses.push_back({UsageVisibility::private_, targetId(role, entry.resolvedArtifactTargets[index])});
+          if (!entry.target.artifactUses.empty())
+          {
+            auto target = entry.target;
+            if (!artifactBindings.apply(entry, target, result.selection.issues)) return result;
+            const auto platform = role == NativeBuildRole::host || !targetPlatform ? native_host_source_platform() : *targetPlatform;
+            auto projected = select_native_artifact_uses(target, platform);
+            if (!projected.valid()) { result.selection.issues = std::move(projected.issues); return result; }
+            for (const auto &use : projected.target->artifactUses)
+              node.uses.push_back({UsageVisibility::private_, targetId(role, use.target)});
+          }
+        }
         const Owner owner{entry.packageNodeId, entry.sourceRoot};
         const auto useGenerator = [&](const std::string &name) {
           const auto identity = generatorId(role, owner, name);

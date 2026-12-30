@@ -126,6 +126,31 @@ namespace vix::engine::native
     if (!result.issues.empty()) result.target.reset();
     return result;
   }
+  NativeRequirementSelection select_native_artifact_uses(const NativeTarget &target,
+      const NativeSourcePlatform &platform)
+  {
+    NativeRequirementSelection result;
+    if (target.artifactUses.size() > 256)
+    { result.issues.push_back("a target supports at most 256 artifact uses: " + target.name); return result; }
+    for (const auto &use : target.artifactUses)
+      if (use.operatingSystems.size() > native_operating_systems.size() || use.architectures.size() > native_architectures.size())
+      { result.issues.push_back("artifact-uses.when exceeds the platform axis budget: " + target.name); return result; }
+    result.target = target;
+    result.target->artifactUses.clear();
+    std::set<std::string> selected;
+    for (const auto &use : target.artifactUses)
+    {
+      const auto enabled = use.operatingSystems.empty() && use.architectures.empty() ? std::optional<bool>{true} :
+          native_source_group_matches({{}, use.operatingSystems, use.architectures}, platform);
+      if (!enabled)
+      { result.issues.push_back("artifact-uses.when requires valid known platform facts: " + target.name); result.target.reset(); return result; }
+      if (!*enabled) continue;
+      if (use.target.empty() || !selected.insert(use.target).second)
+      { result.issues.push_back("artifact-uses selects an empty or duplicate producer: " + target.name); result.target.reset(); return result; }
+      result.target->artifactUses.push_back({use.target});
+    }
+    return result;
+  }
   namespace detail
   {
     bool valid_source_group_condition(const NativeTarget::SourceGroup &group) noexcept
