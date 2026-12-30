@@ -185,6 +185,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
   if (VIX_ENGINE_CONDITION_CROSS_COMPILER)
     target_compile_definitions(vix_engine_native_compiler_target_condition_tests PRIVATE
       VIX_ENGINE_TEST_CROSS_COMPILER="${VIX_ENGINE_CONDITION_CROSS_COMPILER}")
+    target_compile_definitions(vix_engine_native_artifact_uses_tests PRIVATE
+      VIX_ENGINE_TEST_CROSS_COMPILER="${VIX_ENGINE_CONDITION_CROSS_COMPILER}")
   endif()
   add_executable(vix_engine_native_bootstrap_plan_tests NativeBootstrapPlanTests.cpp)
   target_compile_definitions(vix_engine_native_bootstrap_plan_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
