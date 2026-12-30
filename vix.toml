@@ -254,3 +254,2215 @@ compile = { private = { assertions = true } }
 name = "artifact-uses-model-test"
 target = "artifact-uses-model-test"
 timeout-ms = 30000
+
+[[targets]]
+name = "test-policies-model-test"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeTestPoliciesTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "test-policies-model-test"
+target = "test-policies-model-test"
+timeout-ms = 30000
+
+[[targets]]
+name = "executable-environment-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ExecutableEnvironmentTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "executable-environment-tests"
+target = "executable-environment-tests"
+
+[[targets]]
+name = "native-environment-contract-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeEnvironmentContractTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-environment-contract-tests"
+target = "native-environment-contract-tests"
+
+[[targets]]
+name = "model-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/EngineModelTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "model-tests"
+target = "model-tests"
+
+[[targets]]
+name = "windows-arguments-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/WindowsArgumentsTests.cpp"]
+includes = { private = ["include"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "windows-arguments-tests"
+target = "windows-arguments-tests"
+
+[[targets]]
+name = "msvc-native-build-controls-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcNativeBuildControlsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "msvc-native-build-controls-tests"
+target = "msvc-native-build-controls-tests"
+
+[[targets]]
+name = "msvc-link-environment-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcNativeLinkEnvironmentTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "msvc-link-environment-tests"
+target = "msvc-link-environment-tests"
+
+[[targets]]
+name = "msvc-compiler-facts-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcCompilerFactsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "msvc-compiler-facts-tests"
+target = "msvc-compiler-facts-tests"
+
+[[targets]]
+name = "msvc-compiler-probe-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcCompilerProbeTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "msvc-compiler-probe-tests"
+target = "msvc-compiler-probe-tests"
+timeout-ms = 60000
+
+[[targets]]
+name = "coff-directive-evidence-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/CoffDirectiveEvidenceTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "coff-directive-evidence-tests"
+target = "coff-directive-evidence-tests"
+
+[[targets]]
+name = "msvc-coff-link-evidence-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcCoffLinkEvidenceTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "msvc-coff-link-evidence-tests"
+target = "msvc-coff-link-evidence-tests"
+
+[[targets]]
+name = "msvc-link-inputs-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcNativeLinkInputsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "msvc-link-inputs-tests"
+target = "msvc-link-inputs-tests"
+timeout-ms = 60000
+
+[[targets]]
+name = "native-link-input-execution-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeLinkInputExecutionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-link-input-execution-tests"
+target = "native-link-input-execution-tests"
+timeout-ms = 60000
+
+[[targets]]
+name = "native-linker-identity-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeLinkerIdentityTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-linker-identity-tests"
+target = "native-linker-identity-tests"
+
+[[targets]]
+name = "windows-usn-record-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/WindowsUsnRecordTests.cpp"]
+includes = { private = ["include"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "windows-usn-record-tests"
+target = "windows-usn-record-tests"
+
+[[targets]]
+name = "windows-reparse-record-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/WindowsReparseRecordTests.cpp"]
+includes = { private = ["include"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "windows-reparse-record-tests"
+target = "windows-reparse-record-tests"
+
+[[targets]]
+name = "content-hash-stream-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ContentHashStreamTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "content-hash-stream-tests"
+target = "content-hash-stream-tests"
+
+[[targets]]
+name = "windows-input-file-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/WindowsInputFileTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "windows-input-file-tests"
+target = "windows-input-file-tests"
+timeout-ms = 30000
+when = { os = ["windows"] }
+
+[[targets]]
+name = "windows-process-arguments-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/WindowsProcessArgumentsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "windows-process-arguments-tests"
+target = "windows-process-arguments-tests"
+timeout-ms = 30000
+when = { os = ["windows"] }
+
+[[targets]]
+name = "native-test-registration-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeTestRegistrationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-test-registration-tests"
+target = "native-test-registration-tests"
+
+[[targets]]
+name = "native-workspace-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeWorkspaceTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-workspace-tests"
+target = "native-workspace-tests"
+
+[[targets]]
+name = "native-manifest-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeManifestTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-manifest-tests"
+target = "native-manifest-tests"
+
+[[targets]]
+name = "native-validation-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeValidationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-validation-tests"
+target = "native-validation-tests"
+
+[[targets]]
+name = "native-build-state-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeBuildStateTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-build-state-tests"
+target = "native-build-state-tests"
+
+[[targets]]
+name = "native-toolchain-target-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeToolchainTargetTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-toolchain-target-tests"
+target = "native-toolchain-target-tests"
+
+[[targets]]
+name = "native-target-resolution-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeTargetResolutionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-target-resolution-tests"
+target = "native-target-resolution-tests"
+
+[[targets]]
+name = "compilation-policy-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/CompilationPolicyTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "compilation-policy-tests"
+target = "compilation-policy-tests"
+
+[[targets]]
+name = "msvc-dependency-file-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcDependencyFileTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "msvc-dependency-file-tests"
+target = "msvc-dependency-file-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "apple-text-stub-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/AppleTextStubTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "apple-text-stub-tests"
+target = "apple-text-stub-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "dependency-file-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/DependencyFileTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "dependency-file-tests"
+target = "dependency-file-tests"
+
+[[targets]]
+name = "execution-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/EngineExecutionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "execution-tests"
+target = "execution-tests"
+
+[[targets]]
+name = "parser-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ParserTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "parser-tests"
+target = "parser-tests"
+
+[[targets]]
+name = "ninja-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NinjaTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "ninja-tests"
+target = "ninja-tests"
+
+[[targets]]
+name = "graph-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/GraphTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "graph-tests"
+target = "graph-tests"
+
+[[targets]]
+name = "scheduler-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/SchedulerTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "scheduler-tests"
+target = "scheduler-tests"
+
+[[targets]]
+name = "process-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ProcessTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "process-tests"
+target = "process-tests"
+
+[[targets]]
+name = "process-observation-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ProcessObservationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "process-observation-tests"
+target = "process-observation-tests"
+
+[[targets]]
+name = "process-deadline-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ProcessDeadlineTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "process-deadline-tests"
+target = "process-deadline-tests"
+timeout-ms = 20000
+
+[[targets]]
+name = "task-outcome-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/EngineTaskOutcomeTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "task-outcome-tests"
+target = "task-outcome-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "task-graph-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/EngineTaskGraphTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "task-graph-tests"
+target = "task-graph-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "object-cache-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ObjectCacheTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "object-cache-tests"
+target = "object-cache-tests"
+
+[[targets]]
+name = "graph-executor-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/GraphExecutorTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "graph-executor-tests"
+target = "graph-executor-tests"
+
+[[targets]]
+name = "artifact-cache-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ArtifactCacheTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "artifact-cache-tests"
+target = "artifact-cache-tests"
+
+[[targets]]
+name = "execution-plan-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ExecutionPlanTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "execution-plan-tests"
+target = "execution-plan-tests"
+
+[[targets]]
+name = "build-tools-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/BuildToolsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "build-tools-tests"
+target = "build-tools-tests"
+
+[[targets]]
+name = "toolchain-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ToolchainTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "toolchain-tests"
+target = "toolchain-tests"
+
+[[targets]]
+name = "cmake-configuration-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/CMakeConfigurationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "cmake-configuration-tests"
+target = "cmake-configuration-tests"
+
+[[targets]]
+name = "cache-environment-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/CacheEnvironmentTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "cache-environment-tests"
+target = "cache-environment-tests"
+
+[[targets]]
+name = "execution-planning-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ExecutionPlanningTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "execution-planning-tests"
+target = "execution-planning-tests"
+
+[[targets]]
+name = "configuration-signature-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ConfigurationSignatureTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "configuration-signature-tests"
+target = "configuration-signature-tests"
+
+[[targets]]
+name = "configuration-persistence-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ConfigurationPersistenceTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "configuration-persistence-tests"
+target = "configuration-persistence-tests"
+
+[[targets]]
+name = "configure-decision-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ConfigureDecisionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "configure-decision-tests"
+target = "configure-decision-tests"
+
+[[targets]]
+name = "watch-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/WatchTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "watch-tests"
+target = "watch-tests"
+
+[[targets]]
+name = "graph-invalidation-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/GraphInvalidationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "graph-invalidation-tests"
+target = "graph-invalidation-tests"
+
+[[targets]]
+name = "native-generation-contract-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeGenerationContractTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-generation-contract-tests"
+target = "native-generation-contract-tests"
+
+[[targets]]
+name = "portable-elf-dynamic-info-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/PortableElfDynamicInfoTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "portable-elf-dynamic-info-tests"
+target = "portable-elf-dynamic-info-tests"
+
+[[targets]]
+name = "elf-dynamic-info-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ElfDynamicInfoTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "elf-dynamic-info-tests"
+target = "elf-dynamic-info-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-pe-runtime-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativePeRuntimeTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-pe-runtime-tests"
+target = "native-pe-runtime-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "native-runtime-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeRuntimeTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-runtime-tests"
+target = "native-runtime-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "native-sdk-target-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSdkTargetTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-sdk-target-tests"
+target = "native-sdk-target-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "compiler-evidence-test"
+kind = "executable"
+default-build = false
+sources = ["tests/CompilerEvidenceTests.cpp"]
+uses = { private = ["diagnostics"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "compiler-evidence-test"
+target = "compiler-evidence-test"
+timeout-ms = 15000
+
+[[targets]]
+name = "generation-fixture"
+kind = "executable"
+default-build = false
+sources = ["tests/GeneratedFilesFixture.cpp"]
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets]]
+name = "native-compile-requirements-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCompileRequirementsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-compile-requirements-tests"
+target = "native-compile-requirements-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-source-selection-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSourceSelectionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-source-selection-tests"
+target = "native-source-selection-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-configured-header-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeConfiguredHeaderTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-configured-header-tests"
+target = "native-configured-header-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-compile-fail-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCompileFailTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-compile-fail-tests"
+target = "native-compile-fail-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-bootstrap-plan-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeBootstrapPlanTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-bootstrap-plan-tests"
+target = "native-bootstrap-plan-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+run-serial = true
+
+[[targets]]
+name = "native-build-api-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeBuildApiTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-build-api-tests"
+target = "native-build-api-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-shared-link-inputs-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSharedLinkInputsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-shared-link-inputs-tests"
+target = "native-shared-link-inputs-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-artifact-destination-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeArtifactDestinationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-artifact-destination-tests"
+target = "native-artifact-destination-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-archive-publication-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeArchivePublicationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-archive-publication-tests"
+target = "native-archive-publication-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-sysroot-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSysrootTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-sysroot-tests"
+target = "native-sysroot-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-driver-link-inputs-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeDriverLinkInputsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_ARCHIVER"
+tool = "archiver"
+visibility = "private"
+
+[[tests]]
+name = "native-driver-link-inputs-tests"
+target = "native-driver-link-inputs-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-compile-scratch-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCompileScratchTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-compile-scratch-tests"
+target = "native-compile-scratch-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-usage-propagation-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeUsagePropagationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-usage-propagation-tests"
+target = "native-usage-propagation-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-target-environment-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeTargetEnvironmentTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-target-environment-tests"
+target = "native-target-environment-tests"
+when = { os = ["linux"] }
+timeout-ms = 90000
+
+[[targets]]
+name = "native-logical-dependency-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeLogicalDependencyPathTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-logical-dependency-tests"
+target = "native-logical-dependency-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-include-namespace-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeIncludeNamespaceTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-include-namespace-tests"
+target = "native-include-namespace-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-test-artifact-arguments-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeTestArtifactArgumentsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-test-artifact-arguments-tests"
+target = "native-test-artifact-arguments-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-path-definition-host-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativePathDefinitionHostTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-path-definition-host-tests"
+target = "native-path-definition-host-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-path-definitions-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativePathDefinitionsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-path-definitions-tests"
+target = "native-path-definitions-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-assertions-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeAssertionsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-assertions-tests"
+target = "native-assertions-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-language-requirements-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeLanguageRequirementsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-language-requirements-tests"
+target = "native-language-requirements-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-compiler-content-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCompilerContentTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-compiler-content-tests"
+target = "native-compiler-content-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-toolchain-probe-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeToolchainProbeTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-toolchain-probe-tests"
+target = "native-toolchain-probe-tests"
+when = { os = ["linux"] }
+timeout-ms = 30000
+
+[[targets]]
+name = "native-wrapper-macro-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeWrapperMacroTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-wrapper-macro-tests"
+target = "native-wrapper-macro-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-ipo-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeInterproceduralOptimizationTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_ARCHIVER"
+tool = "archiver"
+visibility = "private"
+
+[[tests]]
+name = "native-ipo-tests"
+target = "native-ipo-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-c-build-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCBuildTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-c-build-tests"
+target = "native-c-build-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-imported-artifact-ownership-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeImportedArtifactOwnershipTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-imported-artifact-ownership-tests"
+target = "native-imported-artifact-ownership-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-imported-archive-policy-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeImportedArchivePolicyTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-imported-archive-policy-tests"
+target = "native-imported-archive-policy-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-imported-shared-library-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeImportedSharedLibraryTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-imported-shared-library-tests"
+target = "native-imported-shared-library-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-imported-library-build-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeImportedLibraryBuildTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-imported-library-build-tests"
+target = "native-imported-library-build-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-workspace-build-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeWorkspaceBuildTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-workspace-build-tests"
+target = "native-workspace-build-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-platform-environment-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativePlatformEnvironmentTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-platform-environment-tests"
+target = "native-platform-environment-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "generated-files-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/GeneratedFilesTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_GENERATOR"
+target = "generation-fixture"
+visibility = "private"
+
+[[tests]]
+name = "generated-files-tests"
+target = "generated-files-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-generation-build-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeGenerationBuildTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_GENERATOR"
+target = "generation-fixture"
+visibility = "private"
+
+[[tests]]
+name = "native-generation-build-tests"
+target = "native-generation-build-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-host-tool-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeHostToolTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_GENERATOR"
+target = "generation-fixture"
+visibility = "private"
+
+[[tests]]
+name = "native-host-tool-tests"
+target = "native-host-tool-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-artifact-emission-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeArtifactEmissionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-artifact-emission-tests"
+target = "native-artifact-emission-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-link-map-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeLinkMapTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-link-map-tests"
+target = "native-link-map-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-disassembly-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeDisassemblyTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-disassembly-tests"
+target = "native-disassembly-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-object-disassembly-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeObjectDisassemblyTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-object-disassembly-tests"
+target = "native-object-disassembly-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-platform-requirements-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativePlatformRequirementsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-platform-requirements-tests"
+target = "native-platform-requirements-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-artifact-naming-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeArtifactNamingTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-artifact-naming-tests"
+target = "native-artifact-naming-tests"
+when = { os = ["linux"] }
+timeout-ms = 120000
+
+[[targets]]
+name = "native-sdk-runtime-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSdkRuntimeTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-sdk-runtime-tests"
+target = "native-sdk-runtime-tests"
+when = { os = ["linux"] }
+timeout-ms = 90000
+
+[[targets]]
+name = "native-sdk-archive-admission-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSdkArchiveAdmissionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_ARCHIVER"
+tool = "archiver"
+visibility = "private"
+
+[[tests]]
+name = "native-sdk-archive-admission-tests"
+target = "native-sdk-archive-admission-tests"
+when = { os = ["linux"] }
+timeout-ms = 60000
+
+[[targets]]
+name = "native-apple-build-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeAppleBuildTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-apple-build-tests"
+target = "native-apple-build-tests"
+when = { os = ["linux"] }
+skip-exit-code = 77
+
+[[targets]]
+name = "native-wasi-build-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeWasiBuildTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-wasi-build-tests"
+target = "native-wasi-build-tests"
+when = { os = ["linux"] }
+skip-exit-code = 77
+
+[[targets]]
+name = "native-msvc-planning-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeMsvcPlanningTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-msvc-planning-tests"
+target = "native-msvc-planning-tests"
+when = { os = ["linux"] }
+skip-exit-code = 77
+
+[[targets]]
+name = "native-cross-target-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCrossTargetTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_HOST"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-cross-target-tests"
+target = "native-cross-target-tests"
+when = { os = ["linux"] }
+skip-exit-code = 77
+
+[[targets]]
+name = "native-foreign-emission-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeForeignEmissionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-foreign-emission-tests"
+target = "native-foreign-emission-tests"
+when = { os = ["linux"] }
+skip-exit-code = 77
+
+[[targets]]
+name = "native-apple-platform-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeApplePlatformTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-apple-platform-tests"
+target = "native-apple-platform-tests"
+
+[[targets]]
+name = "native-archive-command-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeArchiveCommandTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-archive-command-tests"
+target = "native-archive-command-tests"
+
+[[targets]]
+name = "msvc-link-command-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcNativeLinkCommandTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "msvc-link-command-tests"
+target = "msvc-link-command-tests"
+
+[[targets]]
+name = "native-artifact-info-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeArtifactInfoTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-artifact-info-tests"
+target = "native-artifact-info-tests"
+
+[[targets]]
+name = "msvc-argument-file-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcArgumentFileTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "msvc-argument-file-tests"
+target = "msvc-argument-file-tests"
+
+[[targets]]
+name = "native-link-options-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeLinkOptionsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-link-options-tests"
+target = "native-link-options-tests"
+
+[[targets]]
+name = "native-compile-command-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCompileCommandTests.cpp", "src/GnuNativeCompileCommand.cpp"]
+includes = { private = ["include"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "native-compile-command-tests"
+target = "native-compile-command-tests"
+
+[[targets]]
+name = "msvc-compile-command-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/MsvcNativeCompileCommandTests.cpp", "src/NativeCompileCommand.cpp", "src/GnuNativeCompileCommand.cpp"]
+includes = { private = ["include"] }
+compile = { private = { assertions = true } }
+system = { private = ["threads"] }
+
+[[tests]]
+name = "msvc-compile-command-tests"
+target = "msvc-compile-command-tests"
+
+[[targets]]
+name = "windows-environment-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/WindowsEnvironmentTests.cpp"]
+includes = { private = ["include"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "windows-environment-tests"
+target = "windows-environment-tests"
+when = { os = ["windows"] }
+
+[[targets]]
+name = "native-features-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeFeaturesTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+system = { private = ["threads"] }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-features-tests"
+target = "native-features-tests"
+when = { os = ["linux"] }
+timeout-ms = 180000
+
+[[targets]]
+name = "native-artifact-uses-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeArtifactUsesTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+system = { private = ["threads"] }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-artifact-uses-tests"
+target = "native-artifact-uses-tests"
+when = { os = ["linux"] }
+timeout-ms = 180000
+
+[[targets]]
+name = "tool-identity-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ToolIdentityTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "tool-identity-tests"
+target = "tool-identity-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "executable-lookup-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/ExecutableLookupTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "executable-lookup-tests"
+target = "executable-lookup-tests"
+when = { os = ["linux"] }
+
+[[targets]]
+name = "native-android-toolchain-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeAndroidToolchainTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets]]
+name = "native-android-imports-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeAndroidImportsTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets]]
+name = "native-android-sanitizer-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeAndroidSanitizerTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "native-android-imports-tests"
+target = "native-android-imports-tests"
+arguments = ["--native-toolchain"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 120000
+
+[[tests]]
+name = "native-android-aarch64-linux-android21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "aarch64-linux-android21"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-ipo-aarch64-linux-android21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "aarch64-linux-android21", "--ipo"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-armv7a-linux-androideabi21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "armv7a-linux-androideabi21"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-ipo-armv7a-linux-androideabi21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "armv7a-linux-androideabi21", "--ipo"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-i686-linux-android21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "i686-linux-android21"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-ipo-i686-linux-android21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "i686-linux-android21", "--ipo"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-x86_64-linux-android21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "x86_64-linux-android21"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-ipo-x86_64-linux-android21"
+target = "native-android-toolchain-tests"
+arguments = ["--native-toolchain", "x86_64-linux-android21", "--ipo"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 180000
+
+[[tests]]
+name = "native-android-sanitizer-aarch64-linux-android21-address"
+target = "native-android-sanitizer-tests"
+arguments = ["--native-toolchain", "aarch64-linux-android21", "address"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 120000
+
+[[tests]]
+name = "native-android-sanitizer-armv7a-linux-androideabi21-address-undefined"
+target = "native-android-sanitizer-tests"
+arguments = ["--native-toolchain", "armv7a-linux-androideabi21", "address,undefined"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 120000
+
+[[tests]]
+name = "native-android-sanitizer-i686-linux-android21-undefined"
+target = "native-android-sanitizer-tests"
+arguments = ["--native-toolchain", "i686-linux-android21", "undefined"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 120000
+
+[[tests]]
+name = "native-android-sanitizer-x86_64-linux-android24-thread"
+target = "native-android-sanitizer-tests"
+arguments = ["--native-toolchain", "x86_64-linux-android24", "thread"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 120000
+
+[[tests]]
+name = "native-android-sanitizer-reject-aarch64-linux-android21-thread"
+target = "native-android-sanitizer-tests"
+arguments = ["--native-toolchain", "aarch64-linux-android21", "thread", "--expect-unsupported"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 30000
+
+[[tests]]
+name = "native-android-sanitizer-reject-armv7a-linux-androideabi21-thread"
+target = "native-android-sanitizer-tests"
+arguments = ["--native-toolchain", "armv7a-linux-androideabi21", "thread", "--expect-unsupported"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 30000
+
+[[targets]]
+name = "qualification-arguments-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/QualificationArgumentsTests.cpp"]
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[tests]]
+name = "qualification-arguments-tests"
+target = "qualification-arguments-tests"
+
+[[tests]]
+name = "native-android-sysroot-tests"
+target = "native-sysroot-tests"
+arguments = ["--native-toolchain"]
+when = { os = ["linux"] }
+skip-exit-code = 77
+timeout-ms = 90000
