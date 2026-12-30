@@ -3,6 +3,7 @@
 #include <vix/engine/Process.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include "../src/MsvcCoffLinkEvidence.hpp"
+#include "../src/MsvcNativeLinkInputs.hpp"
 #include "Utf8TestMain.hpp"
 #include <algorithm>
 #include <fstream>
@@ -128,6 +129,16 @@ int engine_test_main(int argc, char **argv)
               std::find(semantic.defaultLibraries.begin(), semantic.defaultLibraries.end(), "user supplied library.lib") != semantic.defaultLibraries.end() &&
               !semantic.hasExports && !semantic.suppressAllDefaultLibraries,
               "actual compiler library evidence was not accessible through bounded semantic interpretation");
+          n::NativeToolchainEnvironment closed;
+          vix::engine::InputFingerprintSession inputs;
+          const auto observedInputs = n::detail::observe_msvc_native_link_inputs({file}, temporary.path,
+              n::native_source_platform_from_compiler_target(target), {}, inputs, &closed);
+          require(observedInputs.valid() && observedInputs.files.empty() && observedInputs.operandContents.contains(file) &&
+              std::find(observedInputs.potentiallyMissingLibraries.begin(), observedInputs.potentiallyMissingLibraries.end(), expected) !=
+                  observedInputs.potentiallyMissingLibraries.end() &&
+              std::find(observedInputs.potentiallyMissingLibraries.begin(), observedInputs.potentiallyMissingLibraries.end(), "user supplied library.lib") !=
+                  observedInputs.potentiallyMissingLibraries.end(),
+              "real COFF input observation confused absent SDK providers with a verified link/runtime installation");
         }
     }
     std::cout << checks << " COFF directive evidence checks passed; Windows execution NOT RUN\n";

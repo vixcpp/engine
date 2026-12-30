@@ -563,6 +563,15 @@ order, using the same bounded root resolver as compiler `INCLUDE` observation.
 untracked inputs or replace Engine-owned output controls. Both variables enter
 Windows toolchain context identity. This validates declared configuration; it
 does not certify the availability or ABI of a Windows SDK/runtime installation.
+The internal COFF input observer follows a conservative closure of default-library
+directives in existing objects and archive members. It binds selected file bytes,
+ordered search candidates and alias/absence observations without enumerating SDK
+trees. Limits are 8,192 files (512 implicit providers), 4,096 library references,
+256 MiB per file and 1 GiB of unique input bytes. Unknown directives, contradictory
+machines, opaque bitcode and incomplete observations fail explicitly. An absent
+reference from a potentially unselected member is retained as uncertain evidence;
+it is not reported as a proven link failure. This observer does not select archive
+members, deploy runtime DLLs or establish operational Windows linkage by itself.
 
 On Windows, the compiler identity observer uses an owned metadata translation
 unit, `sourceDependencies` 1.2 and a produced COFF object. Two successful
