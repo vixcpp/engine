@@ -23,7 +23,7 @@ namespace vix::engine::detail
       LinkArguments result;
       const auto reject = [&](std::string issue) { result.issue = std::move(issue); return result; };
       if (!task.nativeLinkInputs || task.nativeLinkInputs->dialect != native::NativeLinkInputDialect::msvc_coff ||
-          task.kind != BuildTaskKind::Link || task.generation || task.expectedExitCode != 0 || task.expectNonzeroExit ||
+          task.kind != BuildTaskKind::Link || task.generation || task.expectedExitCode != 0 || task.expectNonzeroExit || task.alternateExitCode ||
           task.command.empty() || task.command.front().size() > 32766 ||
           !absolute_file(path(task.command.front())) || !task.workingDirectory.is_absolute() ||
           task.workingDirectory.native().size() > 4096 ||

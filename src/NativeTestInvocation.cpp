@@ -1,9 +1,64 @@
 #include <vix/engine/NativeTestInvocation.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <limits>
 #include <stdexcept>
 
 namespace vix::engine::native
 {
+  NativeTestSelection select_native_tests(std::span<const TestRegistration *const> registrations, const NativeSourcePlatform &platform)
+  {
+    NativeTestSelection result;
+    if (registrations.size() > 65536)
+    { result.issue = "native test eligibility supports at most 65536 registrations"; return result; }
+    for (std::size_t index = 0; index < registrations.size(); ++index)
+    {
+      const auto *test = registrations[index];
+      if (!test || test->operatingSystems.size() > native_operating_systems.size() || test->architectures.size() > native_architectures.size())
+      { result.issue = "native test eligibility requires nonnull bounded platform declarations"; return result; }
+      const auto eligible = test->operatingSystems.empty() && test->architectures.empty() ? std::optional<bool>{true} :
+          native_source_group_matches({{}, test->operatingSystems, test->architectures}, platform);
+      if (!eligible)
+      { result.issue = "native test eligibility requires valid known execution-platform facts"; return result; }
+      ( *eligible ? result.selected : result.excluded).push_back(index);
+    }
+    return result;
+  }
+  bool native_test_exit_is_skipped(const TestRegistration &registration, int exitCode) noexcept
+  {
+    return registration.kind == NativeTestKind::run && registration.expectedExitCode >= 0 &&
+        registration.expectedExitCode <= 255 && registration.skipExitCode && *registration.skipExitCode >= 0 &&
+        *registration.skipExitCode <= 255 && *registration.skipExitCode != registration.expectedExitCode &&
+        exitCode == *registration.skipExitCode;
+  }
+
+  NativeTestDependencies make_native_test_dependencies(std::span<const TestRegistration *const> registrations)
+  {
+    NativeTestDependencies result;
+    if (registrations.size() > 65536)
+    { result.issue = "native test scheduling supports at most 65536 registrations"; return result; }
+    for (const auto *registration : registrations)
+      if (!registration || registration->kind != NativeTestKind::run)
+      { result.issue = "native test scheduling requires nonnull run registrations"; return result; }
+    result.dependencies.resize(registrations.size());
+    std::vector<std::size_t> batch;
+    auto previousSerial = registrations.size();
+    for (std::size_t index = 0; index < registrations.size(); ++index)
+    {
+      auto &dependencies = result.dependencies[index];
+      if (registrations[index]->runSerial)
+      {
+        if (!batch.empty()) { dependencies = std::move(batch); batch.clear(); }
+        else if (previousSerial < registrations.size()) dependencies.push_back(previousSerial);
+        previousSerial = index;
+      }
+      else
+      {
+        if (previousSerial < registrations.size()) dependencies.push_back(previousSerial);
+        batch.push_back(index);
+      }
+    }
+    return result;
+  }
   namespace
   {
     std::string path_text(const std::filesystem::path &path)

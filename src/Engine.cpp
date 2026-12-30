@@ -157,6 +157,10 @@ namespace vix::engine
         return invalid_plan("expected task exit code must be between 0 and 255");
       if (task.expectNonzeroExit && task.expectedExitCode != 0)
         return invalid_plan("ordinary nonzero exit expectation cannot be combined with an exact exit code");
+      if (task.alternateExitCode && (*task.alternateExitCode < 0 || *task.alternateExitCode > 255 ||
+          *task.alternateExitCode == task.expectedExitCode || task.expectNonzeroExit ||
+          task.kind != BuildTaskKind::Unknown || !task.outputs.empty() || task.generation || task.nativeLinkInputs))
+        return invalid_plan("alternate exit status requires a distinct code in [0, 255] and an output-free generic process");
       if (task.timeout.count() < 0)
         return invalid_plan("task time limit cannot be negative");
       if (task.timeout.count() > 0 && options.taskExecutor)
@@ -368,7 +372,7 @@ namespace vix::engine
             }
             if ((out.state == BuildTaskState::Done && !requested.accepts_exit_code(out.exitCode)) ||
                 (out.state == BuildTaskState::Skipped &&
-                 (out.exitCode != 0 || !requested.accepts_exit_code(0))) ||
+                 (out.exitCode != 0 || requested.expectedExitCode != 0 || requested.expectNonzeroExit)) ||
                 ((out.state == BuildTaskState::Done || out.state == BuildTaskState::Skipped) &&
                  (out.terminatingSignal != 0 || out.timedOut || out.interrupted)))
               out.state = BuildTaskState::Failed;

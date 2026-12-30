@@ -943,6 +943,36 @@ expectation. Task and test observations retain the actual process status; the
 aggregate result reflects whether the declared expectation was met. A status
 does not establish its semantic cause.
 
+Run registrations can declare `skip-exit-code = 77` and `run-serial = true`.
+The skip code must be a portable normal status distinct from the expected exit.
+It has no implicit default: an undeclared exit 77 fails like any other
+unexpected status. A reported signal, timeout, failed launch or incomplete
+observation cannot establish a skip. Skipped tests retain their actual status
+and evidence and are counted separately from passes and failures. A native
+invocation in which every selected run test skips returns 77, rather than
+claiming a passing suite. Other exit expectations remain unchanged.
+
+Serial registrations execute alone within their selected invocation.
+`make_native_test_dependencies` supplies bounded declaration-order barriers for
+Engine's existing scheduler; independent registrations between barriers can
+still run in parallel. It does not add a second executor. Neither policy
+applies to compile-pass or compile-fail checks. CMake compatibility projection
+supports direct ordinary skip observation and serial registrations; combining
+a skip with an environment proxy or an exact nonzero expectation requires the
+native backend because those CMake adapters cannot preserve normal exits and
+signals distinctly.
+
+An optional `when = { os = ["linux"], architecture = ["x86_64"] }` declares
+test eligibility for the invocation's execution platform. The pure
+`select_native_tests` API requires those platform facts explicitly. The CLI's
+native test invocation uses its current execution host and still admits only a
+compatible native compiler/artifact before running a test. This condition does
+not enable cross execution or qualify an emulator. `--list` lists declarations
+without executing or probing a compiler. Excluded declarations are reported as
+not run, without fabricated process observations. If every selected declaration
+is ineligible, the invocation returns 77. The CMake compatibility projection
+requires the native backend for these execution-host predicates.
+
 `timeout-ms` is a nonnegative signed 64-bit millisecond value representable by
 the platform duration. Zero or omission means unlimited execution. Engine polls
 a steady clock after process creation and uses its existing owned-process

@@ -620,8 +620,10 @@ namespace vix::engine::native
                                                     [&](const Table &table, const std::string &path)
                                                     {
                                                       if (project.format == 1) strict_keys(table, {"name", "target"}, path);
-                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic", "runner", "artifact-arguments"}, path);
+                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic", "runner", "artifact-arguments", "skip-exit-code", "run-serial", "when"}, path);
                                                       TestRegistration test{required_string(table, "name", path), required_string(table, "target", path)};
+                                                      if (const auto *when = table.get("when"))
+                                                        parse_platform_condition(*when, path, test.operatingSystems, test.architectures);
                                                       if (const auto kind = optional_string(table, "kind", path))
                                                       {
                                                         if (*kind == "run") test.kind = NativeTestKind::run;
@@ -668,6 +670,19 @@ namespace vix::engine::native
                                                           fail(ParseErrorCode::invalid_value, path + ".expected-exit-code", "compile-fail expects an ordinary nonzero exit; omit this field to accept any", expected);
                                                         if (test.kind == NativeTestKind::compile_pass && test.expectedExitCode != 0)
                                                           fail(ParseErrorCode::invalid_value, path + ".expected-exit-code", "compile-pass requires compiler exit code zero", expected);
+                                                      }
+                                                      if (const auto *skip = table.get("skip-exit-code"))
+                                                      {
+                                                        test.skipExitCode = static_cast<int>(bounded_integer(*skip, 0, 255, path + ".skip-exit-code"));
+                                                        if (test.kind != NativeTestKind::run || *test.skipExitCode == test.expectedExitCode)
+                                                          fail(ParseErrorCode::invalid_value, path + ".skip-exit-code", "skip exit requires a run test and must differ from its expected exit", skip);
+                                                      }
+                                                      if (const auto *serial = table.get("run-serial"))
+                                                      {
+                                                        if (!serial->is_boolean()) fail(ParseErrorCode::wrong_type, path + ".run-serial", "expected a boolean", serial);
+                                                        test.runSerial = *serial->value<bool>();
+                                                        if (test.runSerial && test.kind != NativeTestKind::run)
+                                                          fail(ParseErrorCode::invalid_value, path + ".run-serial", "run-serial requires a run test", serial);
                                                       }
                                                       return test;
                                                     });

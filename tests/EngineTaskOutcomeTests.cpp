@@ -62,6 +62,55 @@ int main(int argc, char **argv)
   const auto spoofed = Engine{}.execute(options);
   require(spoofed.success() && !spoofed.taskResults.front().timedOut && spoofed.diagnostics.empty(),
       "program text was promoted into an observed expiration fact");
+  {
+    BuildTask alternate; alternate.id = "alternate"; alternate.alternateExitCode = 77;
+    Options alternativeOptions; alternativeOptions.jobs = 1;
+    for (const auto value : {0, 77, 7})
+    {
+      alternate.command = {self, "exit", std::to_string(value)};
+      alternativeOptions.tasks = {alternate};
+      const auto observed = Engine{}.execute(alternativeOptions);
+      const bool accepted = value == 0 || value == 77;
+      if (observed.success() != accepted || observed.taskResults.empty())
+        std::cerr << "alternate exit " << value << ": success=" << observed.success() << ", tasks=" << observed.tasksRun
+                  << ", observations=" << observed.taskResults.size() << '\n';
+      require(observed.success() == accepted && observed.taskResults.size() == 1 &&
+          observed.taskResults.front().started && observed.taskResults.front().exitCode == value,
+          "alternate normal process status was ignored or its observation was rewritten");
+      if (accepted)
+        require(observed.tasksRun == 1 && observed.tasksSkipped == 0 && observed.taskResults.front().state == BuildTaskState::Done,
+            "accepted alternate exit was treated as cache reuse");
+    }
+    alternate.command = {self, "exit", "77"};
+    for (const auto value : {-1, 0, 256})
+    {
+      auto invalid = alternate; invalid.alternateExitCode = value; alternativeOptions.tasks = {invalid};
+      const auto rejected = Engine{}.execute(alternativeOptions);
+      require(rejected.status == ExecutionStatus::Unsupported && rejected.tasksRun == 0, "invalid alternate status launched a process");
+    }
+    for (const auto kind : {BuildTaskKind::Compile, BuildTaskKind::Link, BuildTaskKind::Archive, BuildTaskKind::Copy, BuildTaskKind::Generate})
+    {
+      auto invalid = alternate; invalid.kind = kind; alternativeOptions.tasks = {invalid};
+      require(Engine{}.execute(alternativeOptions).status == ExecutionStatus::Unsupported,
+          "alternate status could certify an artifact operation");
+    }
+    auto invalid = alternate; invalid.outputs = {"output"}; alternativeOptions.tasks = {invalid};
+    require(Engine{}.execute(alternativeOptions).status == ExecutionStatus::Unsupported, "alternate status accepted declared outputs");
+    invalid = alternate; invalid.expectNonzeroExit = true; alternativeOptions.tasks = {invalid};
+    require(Engine{}.execute(alternativeOptions).status == ExecutionStatus::Unsupported, "alternate status accepted a conflicting broad expectation");
+    alternate.expectedExitCode = 17; alternate.alternateExitCode = 0; alternativeOptions.tasks = {alternate};
+    alternativeOptions.taskExecutor = [](BuildTask &task) {
+      BuildTaskResult result; result.taskId = task.id; result.state = BuildTaskState::Skipped; return result;
+    };
+    require(!Engine{}.execute(alternativeOptions).success(), "alternate zero allowed an unobserved cache hit to satisfy a nonzero expectation");
+#ifndef _WIN32
+    alternate.expectedExitCode = 0; alternate.alternateExitCode = 143; alternate.command = {self, "signal"};
+    alternativeOptions.taskExecutor = {}; alternativeOptions.tasks = {alternate};
+    const auto signalled = Engine{}.execute(alternativeOptions);
+    require(!signalled.success() && signalled.taskResults.front().terminatingSignal == SIGTERM,
+        "alternate status turned a signal into an accepted normal exit");
+#endif
+  }
 #ifndef _WIN32
   options.tasks.front().command = {self, "signal"}; options.tasks.front().expectedExitCode = 143;
   const auto signal = Engine{}.execute(options);

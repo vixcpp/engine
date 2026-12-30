@@ -4,11 +4,41 @@
 #include <vix/engine/NativeProject.hpp>
 #include <filesystem>
 #include <map>
+#include <span>
 #include <string>
 #include <vector>
 
 namespace vix::engine::native
 {
+  struct NativeSourcePlatform;
+  struct NativeTestSelection
+  {
+    std::vector<std::size_t> selected;
+    std::vector<std::size_t> excluded;
+    std::string issue;
+    [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
+  };
+  // Pure eligibility from explicitly supplied execution-platform facts. This
+  // neither selects a compiler nor establishes that a foreign runner works.
+  [[nodiscard]] NativeTestSelection select_native_tests(
+      std::span<const TestRegistration *const> registrations, const NativeSourcePlatform &platform);
+  // Interpret only an already observed normal process exit. Signals, timeout,
+  // incomplete evidence and launch failures must be checked by the executor.
+  [[nodiscard]] bool native_test_exit_is_skipped(const TestRegistration &registration, int exitCode) noexcept;
+
+  struct NativeTestDependencies
+  {
+    std::vector<std::vector<std::size_t>> dependencies;
+    std::string issue;
+    [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
+  };
+  // Return preceding registration indexes for the existing Engine scheduler.
+  // Serial registrations form barriers; independent registrations remain
+  // parallel. Input pointers are borrowed only during this pure, reentrant
+  // call. Results own their indexes. At most 65536 run registrations.
+  [[nodiscard]] NativeTestDependencies make_native_test_dependencies(
+      std::span<const TestRegistration *const> registrations);
+
   // Bind an already validated run registration to its produced executable.
   // Returns owned literal argv: runner prefix, executable, program arguments.
   // Does not resolve tools, read files, launch processes or print diagnostics.

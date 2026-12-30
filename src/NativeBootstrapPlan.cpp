@@ -151,7 +151,7 @@ namespace vix::engine::bootstrap
       const auto summary = scheduler.run([&](BuildTask &task) {
         BuildTaskResult result; result.taskId = task.id; result.state = BuildTaskState::Failed;
         const auto publication = publications.find(task.id);
-        if (task.generation || task.expectedExitCode != 0 || task.expectNonzeroExit || task.command.empty() ||
+        if (task.generation || task.expectedExitCode != 0 || task.expectNonzeroExit || task.alternateExitCode || task.command.empty() ||
             publication == publications.end() || (task.kind != BuildTaskKind::Compile && task.kind != BuildTaskKind::Archive && task.kind != BuildTaskKind::Link))
         { issue = "bootstrap format 1 requires ordinary native compile/archive/link tasks"; return result; }
         if (publication->second->machineOutput &&

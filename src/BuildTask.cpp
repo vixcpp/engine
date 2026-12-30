@@ -310,6 +310,9 @@ namespace vix::engine
 
   std::string build_task_configuration_hash(const BuildTask &task)
   {
+    if (task.alternateExitCode && (task.kind != BuildTaskKind::Unknown || !task.outputs.empty() ||
+        task.generation || task.nativeLinkInputs || task.expectNonzeroExit || *task.alternateExitCode < 0 ||
+        *task.alternateExitCode > 255 || *task.alternateExitCode == task.expectedExitCode)) return {};
     if (task.commandHash.empty() || (task.kind == BuildTaskKind::Compile &&
         task.dependencyFormat != CompilerDependencyFormat::make &&
         task.dependencyFormat != CompilerDependencyFormat::msvc_source_dependencies)) return {};

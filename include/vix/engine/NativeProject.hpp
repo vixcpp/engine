@@ -453,6 +453,13 @@ namespace vix::engine::native
     std::vector<std::string> runner{};
     // Literal arguments fill the remaining positions, preserving their order.
     std::vector<NativeTestArtifactArgument> artifactArguments{};
+    // Run tests only. A declared skip is an observed outcome, never a pass.
+    std::optional<int> skipExitCode{};
+    // Execute alone relative to other registrations in this invocation.
+    bool runSerial{false};
+    // Eligibility in the invocation's execution platform. Empty is unconditional.
+    std::vector<NativeOperatingSystem> operatingSystems{};
+    std::vector<NativeArchitecture> architectures{};
   };
 
   struct NativeProject

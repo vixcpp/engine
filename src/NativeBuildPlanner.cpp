@@ -975,6 +975,16 @@ namespace vix::engine::native
   static bool native_configuration_matches(const NativeBuildPlan &plan, std::string &diagnostic, bool checkNamespaces,
       const process::ObservationOptions *observation = nullptr)
   {
+    std::set<std::string_view> nonzeroTasks;
+    for (const auto &task : plan.tasks)
+    {
+      if (task.alternateExitCode)
+      { diagnostic = "native artifact plans cannot accept alternate process exit statuses"; return false; }
+      if (task.expectedExitCode != 0 || task.expectNonzeroExit) nonzeroTasks.insert(task.id);
+    }
+    for (const auto &publication : plan.publications)
+      if (nonzeroTasks.contains(publication.taskId))
+      { diagnostic = "native published artifacts require normal process exit zero"; return false; }
     if (!validate_compile_auxiliary_outputs(plan, diagnostic)) return false;
     InputFingerprintSession observations;
     if (!native_inputs_match(plan.configurationInputs, diagnostic, &observations)) return false;

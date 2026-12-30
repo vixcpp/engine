@@ -143,7 +143,7 @@ namespace vix::engine::detail
   {
     if (!task.generation) return {};
     const auto &recipe = *task.generation;
-    if (task.kind != BuildTaskKind::Generate || task.inheritEnvironment || task.expectedExitCode != 0 || task.expectNonzeroExit)
+    if (task.kind != BuildTaskKind::Generate || task.inheritEnvironment || task.expectedExitCode != 0 || task.expectNonzeroExit || task.alternateExitCode)
       return "generated-file tasks require Generate, an explicit environment and normal exit zero";
     if (task.command.empty() || task.command.front().empty() || !recipe.stateRoot.is_absolute() ||
         !task.workingDirectory.is_absolute() || recipe.outputs.empty() || recipe.outputs.size() > 256 || recipe.inputs.size() > 256 || task.deps.size() > 256 ||

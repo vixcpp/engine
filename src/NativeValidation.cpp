@@ -706,7 +706,8 @@ namespace vix::engine::native
       if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
         add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");
       if (project.format != 2 && (!test.arguments.empty() || !test.artifactArguments.empty() || !test.runner.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
-          test.kind != NativeTestKind::run || !test.expectedDiagnostic.empty()))
+          test.kind != NativeTestKind::run || !test.expectedDiagnostic.empty() || test.skipExitCode || test.runSerial ||
+          !test.operatingSystems.empty() || !test.architectures.empty()))
         add(result, ProjectValidationCode::invalid_test, test.name, "test invocation properties require format 2");
       if (!test.artifactArguments.empty())
       {
@@ -728,6 +729,14 @@ namespace vix::engine::native
       }
       if (test.expectedExitCode < 0 || test.expectedExitCode > 255)
         add(result, ProjectValidationCode::invalid_test, test.name + ".expected-exit-code", "expected exit code must be between 0 and 255");
+      if (test.skipExitCode && (test.kind != NativeTestKind::run || *test.skipExitCode < 0 || *test.skipExitCode > 255 ||
+          *test.skipExitCode == test.expectedExitCode))
+        add(result, ProjectValidationCode::invalid_test, test.name + ".skip-exit-code", "skip exit requires a run test, a code in [0, 255] and a value distinct from expected exit");
+      if (test.runSerial && test.kind != NativeTestKind::run)
+        add(result, ProjectValidationCode::invalid_test, test.name + ".run-serial", "run-serial requires a run test");
+      if ((!test.operatingSystems.empty() || !test.architectures.empty()) &&
+          !detail::valid_source_group_condition({{}, test.operatingSystems, test.architectures}))
+        add(result, ProjectValidationCode::invalid_test, test.name + ".when", "test eligibility requires valid bounded OS/architecture predicates");
       if (test.kind != NativeTestKind::run && test.kind != NativeTestKind::compile_fail && test.kind != NativeTestKind::compile_pass)
         add(result, ProjectValidationCode::invalid_test, test.name + ".kind", "test kind must be run, compile-fail or compile-pass");
       if (!test.runner.empty() && (test.kind != NativeTestKind::run || test.runner.front().empty()))

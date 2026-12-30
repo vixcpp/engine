@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <vix/engine/DependencyFile.hpp>
 #include <string>
 #include <utility>
@@ -160,9 +161,14 @@ namespace vix::engine
     // logical argv exceeds the conservative Windows command-line byte budget.
     // Arguments remain the cache/diagnostic identity; user @files stay forbidden.
     bool msvcArgumentFile{false};
+    // A second accepted normal status for an output-free generic process.
+    // The caller interprets its meaning (for example a skipped test); it never
+    // authorizes compiler, generator or artifact publication failures.
+    std::optional<int> alternateExitCode{};
 
     [[nodiscard]] bool accepts_exit_code(int value) const noexcept
-    { return expectNonzeroExit ? value > 0 && value <= 255 : value == expectedExitCode; }
+    { return expectNonzeroExit ? value > 0 && value <= 255 :
+        value == expectedExitCode || (alternateExitCode && value == *alternateExitCode); }
 
     /**
      * @brief Check whether this task has a valid id.
