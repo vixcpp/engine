@@ -203,9 +203,7 @@ namespace vix::engine::native
         std::string_view compilerFamily)
     {
       std::string material;
-      for (const char *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH",
-                               "C_INCLUDE_PATH", "LIBRARY_PATH",
-                               "GCC_EXEC_PREFIX", "COMPILER_PATH", "AR"})
+      for (const auto name : detail::shared_tool_environment)
       {
         if (compilerFamily == "msvc" && std::string_view{name} != "PATH" && std::string_view{name} != "AR") continue;
         const auto value = native_environment_value(environment, name);
@@ -931,6 +929,9 @@ namespace vix::engine::native
       std::string &diagnostic, InputFingerprintSession &observations, bool checkNamespaces = true,
       const process::ObservationOptions *observation = nullptr)
   {
+    for (const auto &[name, identity] : snapshot.inheritedEnvironment)
+      if (detail::inherited_environment_identity(name) != identity)
+      { diagnostic = "native inherited tool environment changed after observation: " + name; return false; }
     if (!namespace_observations_match(snapshot.toolFileObservations, observations, diagnostic, "tool input")) return false;
     if (!native_inputs_match(snapshot.configurationInputs, diagnostic, &observations)) return false;
     for (const auto &[file, expected] : snapshot.files)
@@ -1598,6 +1599,15 @@ namespace vix::engine::native
     };
     if (!retainProbe(targetToolchain) || !retainProbe(cToolchain))
     { plan.issues.push_back("compiler metadata inputs changed after their observed probe"); return plan; }
+    if (!environment)
+    {
+      for (const auto name : detail::shared_tool_environment)
+        plan.inputSnapshot.inheritedEnvironment.emplace(name, detail::inherited_environment_identity(name));
+      for (const auto name : detail::native_platform_tool_environment(selectedPlatform))
+        plan.inputSnapshot.inheritedEnvironment.emplace(name, detail::inherited_environment_identity(name));
+      for (const auto *name : {"CPPFLAGS", "CXXFLAGS", "CFLAGS", "LDFLAGS"})
+        plan.inputSnapshot.inheritedEnvironment.emplace(name, detail::inherited_environment_identity(name));
+    }
     const std::string buildFingerprint = sha256_hex(
         std::string{"native-machine-output-validation-v1\n"} +
         (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ? std::string{"native-pe-runtime-metadata-validation-v1\n"} : std::string{}) +

@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_NATIVE_ENVIRONMENT_VALUE_HPP
 #define VIX_ENGINE_NATIVE_ENVIRONMENT_VALUE_HPP
 #include <vix/env/GetNative.hpp>
+#include <vix/engine/ContentHash.hpp>
 #include <filesystem>
 #include <optional>
 #include <stdexcept>
@@ -34,6 +35,11 @@ namespace vix::engine::native::detail
 #else
     return std::filesystem::path{value};
 #endif
+  }
+  inline std::string inherited_environment_identity(std::string_view name)
+  {
+    const auto value = inherited_environment_value(name);
+    return vix::engine::sha256_hex(value ? "present:" + *value : "absent");
   }
 }
 #endif

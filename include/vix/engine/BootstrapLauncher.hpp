@@ -1,0 +1,25 @@
+#ifndef VIX_ENGINE_BOOTSTRAP_LAUNCHER_HPP
+#define VIX_ENGINE_BOOTSTRAP_LAUNCHER_HPP
+
+#include <vix/engine/BootstrapPlan.hpp>
+
+namespace vix::engine::bootstrap
+{
+  struct LaunchResult
+  {
+    bool succeeded{false};
+    bool cancelled{false};
+    std::filesystem::path operation;
+    std::vector<std::filesystem::path> artifacts;
+    std::string issue;
+  };
+
+  // Always executes the finite plan sequentially in a fresh owned directory.
+  // No cache, manifest interpretation, Registry, discovery or output rendering.
+  // A failed/interrupted operation has no completion receipt. Repeating the
+  // operation never consumes its incomplete files. Tool processes are trusted,
+  // as with ordinary compilation; this is not an execution sandbox.
+  [[nodiscard]] LaunchResult launch(const Plan &plan,
+      const std::filesystem::path &sourceRoot, const std::filesystem::path &stateRoot);
+}
+#endif

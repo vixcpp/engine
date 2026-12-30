@@ -89,6 +89,9 @@ namespace vix::engine::native
     bool linkerSelectionsComplete{true};
     // Optional operation-scoped tool witnesses, never persistent content trust.
     std::shared_ptr<const std::map<std::filesystem::path, std::string>> toolFileObservations{};
+    // Operation-scoped inherited tool configuration, with absence distinct
+    // from an empty value. Values are digested, never retained as plan secrets.
+    std::map<std::string, std::string> inheritedEnvironment{};
   };
 
   struct NativeGeneratedTargetInputs

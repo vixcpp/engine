@@ -1,0 +1,183 @@
+#include <vix/engine/NativeBootstrapPlan.hpp>
+#include <vix/engine/BuildScheduler.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <vix/engine/DependencyFile.hpp>
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace vix::engine::bootstrap
+{
+  namespace
+  {
+    namespace fs = std::filesystem;
+    std::optional<fs::path> below(const fs::path &path, const fs::path &root)
+    {
+      const auto value = path.lexically_relative(root);
+      if (value.empty() || value.is_absolute()) return std::nullopt;
+      for (const auto &part : value) if (part == "..") return std::nullopt;
+      return value;
+    }
+    void replace(std::string &value, std::string_view from, std::string_view to)
+    {
+      std::size_t position = 0;
+      while ((position = value.find(from, position)) != value.npos)
+      { value.replace(position, from.size(), to); position += to.size(); }
+    }
+  }
+
+  ReadResult export_native_plan(const NativeBuildResult &build)
+  {
+    if (!build.success() || !build.plan.valid() || build.plan.tasks.empty() || !build.plan.cachedObjects.empty() ||
+        build.execution.tasksSkipped != 0 || build.execution.tasksRun != build.plan.tasks.size())
+      return {{}, "bootstrap export requires a complete successful cold native build"};
+    if (!build.preparation.plan.tasks.empty() || !build.plan.generatedFileSets.empty() ||
+        !build.plan.configuredHeaders.empty() || !build.plan.configuredSources.empty() || !build.plan.inspections.empty() ||
+        !build.plan.runtimeRequirements.empty() || !build.plan.compilerChecks.empty())
+      return {{}, "bootstrap format 1 requires a prepared compile/archive/link source closure"};
+    try
+    {
+      const auto &native = build.plan;
+      std::string issue;
+      if (!native::native_plan_configuration_matches(native, issue)) return {{}, issue};
+      const auto source = fs::canonical(native.projectRoot);
+      const auto output = fs::canonical(native.buildRoot);
+      Plan plan; plan.host = host_identity(); plan.configuration = native.configurationIdentity;
+      for (const auto &[name, identity] : native.inputSnapshot.inheritedEnvironment)
+        plan.environment.push_back({name, identity});
+      std::map<std::string, std::string> substitutions;
+      std::map<std::string, const native::NativeBuildPlan::Publication *> publications;
+      std::set<fs::path> files;
+      const auto input_name = [&](const fs::path &path) {
+        const auto absolute = fs::absolute(path);
+        for (const auto &component : absolute)
+          if (component == "..") throw std::runtime_error("bootstrap inputs require an explicitly prepared closure without parent-path locators");
+        if (below(absolute, output)) throw std::runtime_error("bootstrap source closure contains an unprepared build input");
+        if (const auto relative = below(absolute, source)) return std::string{"@source@/"} + escape_literal(path_to_utf8(*relative));
+        return escape_literal(path_to_utf8(absolute));
+      };
+      const auto output_name = [&](const fs::path &path) {
+        const auto relative = below(path.lexically_normal(), output);
+        if (!relative || *relative == ".") throw std::runtime_error("bootstrap output escapes its native build context");
+        return path_to_utf8(*relative);
+      };
+      const auto substitute = [&](const fs::path &from, std::string to) {
+        substitutions.emplace(escape_literal(path_to_utf8(from)), to);
+#ifdef _WIN32
+        const auto bytes = from.u8string();
+        substitutions.emplace(escape_literal(std::string{bytes.begin(), bytes.end()}), std::move(to));
+#endif
+      };
+      for (const auto &publication : native.publications)
+      {
+        if (!publication.temporaryAuxiliaryOutputs.empty())
+          return {{}, "bootstrap format 1 does not admit auxiliary inspection outputs"};
+        if (!publications.emplace(publication.taskId, &publication).second)
+          return {{}, "bootstrap task has multiple publication records"};
+        substitute(publication.temporaryPath, "@build@/" + escape_literal(output_name(publication.finalPath)));
+        if (!publication.temporaryDependencyFile.empty())
+          substitute(publication.temporaryDependencyFile, "@build@/" + escape_literal(output_name(publication.finalDependencyFile)));
+        for (const auto &additional : publication.additionalOutputs)
+        {
+          if (additional.symbolicTarget || additional.kind == native::NativeAssociatedArtifactKind::optional_import_library)
+            return {{}, "bootstrap format 1 requires unconditional regular associated outputs"};
+          substitute(additional.temporaryPath, "@build@/" + escape_literal(output_name(additional.finalPath)));
+        }
+        if (publication.compileObject)
+        {
+          std::vector<fs::path> dependencies;
+          if (!compiler_dependency_file_matches(publication.finalDependencyFile, publication.dependencyFormat,
+              publication.source, publication.finalPath, dependencies, issue)) return {{}, "bootstrap dependency evidence: " + issue};
+          files.insert(publication.source); files.insert(dependencies.begin(), dependencies.end());
+        }
+        for (const auto &input : publication.linkInputs)
+          if (!below(input.stablePath.lexically_normal(), output)) files.insert(input.actualPath);
+      }
+      for (const auto &[path, identity] : native.inputSnapshot.files)
+      { (void)identity; if (!below(path.lexically_normal(), output)) files.insert(path); }
+      for (const auto &input : native.configurationInputs) if (!input.expectAbsent) files.insert(input.path);
+      for (const auto &input : native.toolchainInputs) if (!input.expectAbsent) files.insert(input.path);
+      std::vector<std::pair<std::string, std::string>> orderedSubstitutions(substitutions.begin(), substitutions.end());
+      std::sort(orderedSubstitutions.begin(), orderedSubstitutions.end(), [](const auto &a, const auto &b) {
+        return a.first.size() != b.first.size() ? a.first.size() > b.first.size() : a.first < b.first;
+      });
+      const auto rewrite = [&](std::string value) {
+        value = escape_literal(value);
+        for (const auto &[from, to] : orderedSubstitutions) replace(value, from, to);
+        replace(value, escape_literal(path_to_utf8(output)), "@build@");
+        replace(value, escape_literal(path_to_utf8(source)), "@source@");
+#ifdef _WIN32
+        const auto native_bytes = [](const fs::path &path) { const auto bytes = path.u8string(); return std::string{bytes.begin(), bytes.end()}; };
+        replace(value, escape_literal(native_bytes(output)), "@build@");
+        replace(value, escape_literal(native_bytes(source)), "@source@");
+#endif
+        return value;
+      };
+      BuildScheduler scheduler({1, true, true});
+      scheduler.add_tasks(native.tasks);
+      if (scheduler.has_missing_dependencies()) return {{}, "bootstrap graph has missing task dependencies"};
+      const auto summary = scheduler.run([&](BuildTask &task) {
+        BuildTaskResult result; result.taskId = task.id; result.state = BuildTaskState::Failed;
+        const auto publication = publications.find(task.id);
+        if (task.generation || task.expectedExitCode != 0 || task.expectNonzeroExit || task.command.empty() ||
+            publication == publications.end() || (task.kind != BuildTaskKind::Compile && task.kind != BuildTaskKind::Archive && task.kind != BuildTaskKind::Link))
+        { issue = "bootstrap format 1 requires ordinary native compile/archive/link tasks"; return result; }
+        if (publication->second->machineOutput &&
+            (publication->second->machinePlatform.operatingSystem != native::native_host_source_platform().operatingSystem ||
+             publication->second->machinePlatform.architecture != native::native_host_source_platform().architecture))
+        { issue = "bootstrap export cannot execute a foreign target toolchain"; return result; }
+        Step step; step.id = task.id; step.dependencies = task.deps;
+        step.directory = rewrite(path_to_utf8(task.workingDirectory));
+        step.inheritEnvironment = task.inheritEnvironment; step.msvcArgumentFile = task.msvcArgumentFile;
+        for (const auto &argument : task.command) step.arguments.push_back(rewrite(argument));
+        for (const auto &[name, value] : task.environment) step.environment.emplace_back(name, rewrite(value));
+        step.outputs.push_back(output_name(publication->second->finalPath));
+        if (!publication->second->finalDependencyFile.empty()) step.outputs.push_back(output_name(publication->second->finalDependencyFile));
+        for (const auto &additional : publication->second->additionalOutputs) step.outputs.push_back(output_name(additional.finalPath));
+        files.insert(path_from_utf8(task.command.front()));
+        plan.steps.push_back(std::move(step));
+        result.state = BuildTaskState::Done;
+        return result;
+      });
+      if (!summary.success() || plan.steps.size() != native.tasks.size()) return {{}, issue.empty() ? "bootstrap graph is incomplete or cyclic" : issue};
+      if (files.size() > maximum_entries) return {{}, "bootstrap input count exceeds its limit"};
+      std::uintmax_t totalBytes = 0;
+      for (const auto &file : files)
+      {
+        const auto size = fs::file_size(file);
+        if (size > 256ULL * 1024 * 1024 || size > 2ULL * 1024 * 1024 * 1024 - totalBytes)
+          return {{}, "bootstrap source closure exceeds its byte budget"};
+        totalBytes += size;
+        const auto hash = sha256_file_bounded(file, 256ULL * 1024 * 1024);
+        if (!hash) return {{}, "cannot identify a complete bootstrap input"};
+        plan.inputs.push_back({input_name(file), *hash});
+      }
+      std::sort(plan.inputs.begin(), plan.inputs.end(), [](const auto &a, const auto &b) { return a.path < b.path; });
+      std::set<fs::path> directories;
+      if (native.includeNamespaceDirectoryObservations)
+        for (const auto &[path, identity] : *native.includeNamespaceDirectoryObservations)
+        { (void)identity; if (below(path.lexically_normal(), source) && !below(path.lexically_normal(), output)) directories.insert(path); }
+      if (directories.size() > maximum_entries) return {{}, "bootstrap directory count exceeds its limit"};
+      DirectoryBudget directoryBudget;
+      for (const auto &directory : directories)
+      {
+        const auto identity = directory_identity(directory, &directoryBudget);
+        if (!identity) return {{}, "cannot identify a bootstrap source namespace"};
+        plan.directories.push_back({directory == source ? "@source@" : input_name(directory), *identity});
+      }
+      for (const auto &artifact : native.artifacts)
+      {
+        if (artifact.imported) continue;
+        if (!artifact.aliases.empty()) return {{}, "bootstrap format 1 requires artifacts without publication aliases"};
+        plan.artifacts.push_back(output_name(artifact.path));
+      }
+      if (!native::native_plan_configuration_matches(native, issue)) return {{}, issue};
+      issue = validate(plan);
+      if (!issue.empty()) return {{}, issue};
+      return {std::move(plan), {}};
+    }
+    catch (const std::exception &error) { return {{}, error.what()}; }
+  }
+}

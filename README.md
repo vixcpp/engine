@@ -107,9 +107,11 @@ int main()
 Link the application to `vix::engine`. This API requires neither a CLI binary
 nor a Registry connection. The GNU/Linux backend supports C++20 and C++23,
 and format-2 C99, C11 and C17 projects. Its default uses GCC or Clang targeting
-the Linux host; explicit cross builds are described below. Other native OS
-backends are rejected explicitly; portable process and Diagnostics interfaces
-retain their own platform contracts.
+the Linux host; explicit cross builds are described below. Native backend
+admission uses the observed compiler dialect, target, SDK and runtime evidence.
+GNU-compatible Darwin, Windows/MSVC, Android NDK and WASI paths have distinct
+command, artifact and capability checks. Unsupported combinations fail explicitly;
+backend implementation does not imply qualification on the corresponding OS.
 
 `NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
 selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can
@@ -2302,3 +2304,66 @@ Windows executable lookup reads the Unicode OS environment through
 preserves Unicode directories and does not rely on the CRT's narrow environment
 copy. Explicit Windows environment strings use UTF-8. This lookup contract does
 not establish complete Windows native-build or SDK support.
+
+## Finite Bootstrap Plans
+
+`<vix/engine/NativeBootstrapPlan.hpp>` exports the compile/archive/link commands
+of a successful **complete cold build**, using the ordinary manifest loader,
+planner and scheduler. It refuses cache-only or incomplete graphs. Choose a
+fresh, isolated `NativeBuildRequest::stateDirectory` for the export build. There
+is no second manually maintained project graph.
+
+```cpp
+const auto built = vix::engine::Engine{}.build(request);
+const auto exported = vix::engine::bootstrap::export_native_plan(built);
+if (!exported.plan) {
+    // Consume exported.issue; do not publish a partial plan.
+}
+```
+
+`bootstrap::encode`, `decode`, `read` and `validate` implement format 1. The
+length-prefixed representation preserves ordered argument boundaries. Source
+and build roots are explicit fragments; `@@` escapes a literal `@`, so compiler
+arguments containing `@source@` are not accidentally substituted. Source files,
+manifests, observed toolchain files and local include namespaces are verified.
+Inherited tool configuration is represented by digests distinguishing absent
+and empty values, without copying its values into the plan. Explicit closed
+task environments remain explicit build configuration.
+
+The minimal launcher uses the same Engine process, interruption, MSVC response
+transport and content-hash implementations, plus native environment access from
+Env and its header-only Error dependency. It does not link the full Engine,
+Diagnostics, CLI, JSON, HTTP or TLS libraries. It executes a supplied order
+sequentially; it has no manifest parser, resolver, scheduler or cache. The
+temporary CMake entry points in `bootstrap/seed` and `bootstrap/launcher` support
+isolated development builds without finding an installed Vix SDK.
+
+```sh
+vix-seed ./project --profile release -j 2
+vix-seed ./project --profile release -j 2 --bootstrap-plan ./candidate.plan
+vix-bootstrap ./candidate.plan ./project /absolute/path/to/bootstrap-state
+```
+
+Stage 0 requires the plan's host OS/architecture and declared local toolchain
+files. Plans are trusted build instructions, not a sandbox or a hermetic
+toolchain closure. A launcher invocation always owns a fresh build directory
+outside the immutable source root. Inputs are checked before and after tool
+execution; all declared outputs must be complete regular files. An atomic
+completion receipt binds the plan and final artifact digests only after success.
+Failed/interrupted operations have no usable completion receipt and are never
+reused on retry. Concurrent invocations have distinct output directories.
+
+Limits are explicit: 16 MiB per encoded plan, 262144 aggregate wire fields,
+65536 inputs/directories, 16384 steps, 128 KiB per text field, 256 MiB per input
+or output file, 2 GiB of input bytes per verification, and 1 MiB of retained
+process evidence per invocation. Directory verification shares a budget of
+1048576 entries and 64 MiB of names. Output paths reuse Engine's portable
+component rules; collisions follow the host's case policy. Parent-path input
+locators require an explicitly prepared normalized source closure.
+
+Format 1 admits ordinary host compilation, archives, links and unconditional
+associated outputs. Generation/configuration tasks, inspection outputs, aliases,
+optional import libraries and bundled runtime closures must first be prepared
+in an explicitly verified source closure; they are not silently omitted.
+These frontend and plan APIs do not by themselves demonstrate a complete Vix
+source bootstrap or self-hosting.
