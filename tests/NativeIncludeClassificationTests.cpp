@@ -54,6 +54,9 @@ namespace
     n::detail::inherit_compile_policy(options, inherited);
     require(inherited.gnuWarningOptions == options.gnuWarningOptions, "inherited warnings duplicated");
     programmatic = *parsed.value;
+    programmatic.targets.front().includes.front().paths = {"."};
+    require(n::validate_native_project(programmatic).valid(), "owned root include directory rejected");
+    programmatic = *parsed.value;
     programmatic.targets.front().includes.front().paths = {"../outside"};
     require(!n::validate_native_project(programmatic).valid(), "system classification bypassed include containment");
     programmatic = *parsed.value;

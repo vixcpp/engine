@@ -1525,7 +1525,9 @@ Public/interface additions accumulate in deterministic dependency order,
 without duplicate flags. Flags for the other dialect are not passed to a tool.
 
 `system-includes` has the same private/public/interface visibility and contained
-source-path contract as `includes`. GNU-compatible commands use `-isystem`;
+source-path contract as `includes`. The explicit directory `.` denotes the owning
+project root in either table; source-file declarations still require file paths.
+GNU-compatible commands use `-isystem`;
 MSVC uses `/external:I` and `/external:W0`. A directory declared both ways is
 treated as system, consistent with compiler search classification. This is a
 diagnostic treatment for explicitly identified third-party headers; it does not

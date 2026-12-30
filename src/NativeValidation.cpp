@@ -238,13 +238,13 @@ namespace vix::engine::native
               "imported artifact must be a project-relative path that remains inside the project root");
         for (const auto &includes : target.includes)
           for (const auto &path : includes.paths)
-            if (normalize_project_relative_path(path).empty())
+            if (path != "." && normalize_project_relative_path(path).empty())
               add(result, ProjectValidationCode::invalid_path, target.name, "include path must be project-relative and remain inside project root: " + path);
         if (target.platformRequirements.size() <= 256)
           for (const auto &requirements : target.platformRequirements)
             for (const auto &includes : requirements.includes)
               for (const auto &path : includes.paths)
-                if (normalize_project_relative_path(path).empty())
+                if (path != "." && normalize_project_relative_path(path).empty())
                   add(result, ProjectValidationCode::invalid_path, target.name + ".platform-requirements.includes",
                       "conditional include path must be project-relative and remain inside project root: " + path);
       }
@@ -745,7 +745,7 @@ namespace vix::engine::native
     std::optional<NativeSourcePlatform> host;
     auto check = [&](const std::string &raw, bool file, const std::string &subject, std::string_view role = "source", bool available = true)
     {
-      const auto normalized = role == "path definition" && raw == "." ? std::string{"."} : normalize_project_relative_path(raw);
+      const auto normalized = !file && raw == "." ? std::string{"."} : normalize_project_relative_path(raw);
       if (normalized.empty())
       {
         add(result, ProjectValidationCode::invalid_path, subject, "path must be relative, normalized, and remain inside project root");
