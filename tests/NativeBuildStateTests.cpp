@@ -1,5 +1,6 @@
 #include <vix/engine/NativeBuildState.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include "../src/CompilerToolQueryDirectory.hpp"
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -13,9 +14,9 @@ int main()
   namespace fs = std::filesystem;
   assert(sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   assert(sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-  const auto root = fs::temp_directory_path() / ("vix-context-test-" +
-      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-  fs::create_directories(root);
+  vix::engine::native::detail::CompilerToolQueryDirectory temporary;
+  assert(!temporary.path.empty());
+  const auto root = temporary.path;
   for (const auto &[size, expected] : std::vector<std::pair<std::size_t, std::string>>{
     {55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"},
     {56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"},
@@ -61,6 +62,16 @@ int main()
       "native-engine", SanitizerMode::None);
   assert(changedMacros.id != macroContext.id);
   assert(native_build_context_metadata(changedMacros, "").find(macroTools.predefinedMacrosIdentity) != std::string::npos);
+  auto unicodeTools = tools;
+  unicodeTools.sysroot = root / fs::path{u8"SDK space é"};
+  unicodeTools.observedSysroot = unicodeTools.sysroot;
+  unicodeTools.resolvedSysroot = unicodeTools.sysroot;
+  unicodeTools.probeInputHashes.emplace(unicodeTools.sysroot / fs::path{u8"header é.hpp"}, sha256_hex("observed header"));
+  const auto unicode = make_native_build_state_context(root, "Release", "host", unicodeTools, "native-engine", SanitizerMode::None);
+  const auto sdkBytes = unicodeTools.sysroot.generic_u8string();
+  assert(native_build_context_metadata(unicode, "").find(std::string{sdkBytes.begin(), sdkBytes.end()}) != std::string::npos);
+  unicodeTools.sysroot = root / fs::path{u8"different SDK é"};
+  assert(make_native_build_state_context(root, "Release", "host", unicodeTools, "native-engine", SanitizerMode::None).id != unicode.id);
   std::string error;
   assert(reset_native_build_state_context(context, error));
   const auto marker = context.backendDir / "owned";
@@ -74,5 +85,4 @@ int main()
   assert(reset_native_build_state_context(context, error));
   assert(!fs::exists(marker));
   assert(fs::exists(debug.backendDir));
-  fs::remove_all(root);
 }

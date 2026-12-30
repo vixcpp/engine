@@ -2,6 +2,8 @@
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/Process.hpp>
+#include <vix/engine/NativeToolchain.hpp>
+#include "../src/CompilerToolQueryDirectory.hpp"
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -31,8 +33,9 @@ namespace
 }
 int main()
 {
-  const auto root = fs::temp_directory_path() / ("vix-native-api-" +
-      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  n::detail::CompilerToolQueryDirectory temporary;
+  assert(!temporary.path.empty());
+  const auto root = temporary.path;
   fs::create_directories(root / "include");
   constexpr auto manifest = R"(format=1
 [project]
@@ -111,11 +114,54 @@ uses={private=["shim"]}
       request.compiler, first.plan.compilerIdentity, request.profile, request.diagnosticMode,
       request.target, root, "", badUsage);
   assert(interfaceUsage.valid());
+  {
+    // A separate SDK consumer must not add files to the incremental fixture's
+    // include namespace or reuse its caller-owned build context.
+    n::detail::CompilerToolQueryDirectory sdkFixture;
+    assert(!sdkFixture.path.empty());
+    const auto sdkRoot = sdkFixture.path;
+    fs::create_directory(sdkRoot / "include");
+    const auto sdkArchive = sdkRoot / "library.a";
+    for (const auto &artifact : first.plan.artifacts)
+      if (artifact.target == "core") fs::copy_file(artifact.path, sdkArchive);
+    const auto sdkDigest = sha256_file(sdkArchive); assert(sdkDigest);
+    auto declaredSdk = badUsage;
+    declaredSdk.prefix = sdkRoot; declaredSdk.fingerprint = *sdkDigest;
+    declaredSdk.targetPlatform = n::native_source_platform_from_compiler_target(first.context.toolchain.compilerTarget);
+    declaredSdk.compilerTarget = first.context.toolchain.compilerTarget;
+    declaredSdk.cxxStandardLibrary = first.context.toolchain.cxxStandardLibrary;
+    declaredSdk.libstdcxxAbi = first.context.toolchain.libstdcxxAbi;
+    declaredSdk.components.at("example").kind = "static";
+    declaredSdk.components.at("example").library = sdkArchive;
+    auto sdkConsumer = requiresUsage;
+    sdkConsumer.targets = {requiresUsage.targets.back()};
+    sdkConsumer.targets.front().uses.clear(); sdkConsumer.targets.front().sources = {"sdk-main.cpp"};
+    write(sdkRoot / "sdk-main.cpp", "#include <iostream>\nint core();int main(){std::cout<<core()<<'\\n';}\n");
+    n::NativeBuildLock sdkLock(sdkRoot); assert(sdkLock.valid());
+    const auto planSdk = [&] {
+      return n::plan_native_project(sdkConsumer, sdkRoot, sdkRoot / "build", request.compiler,
+          first.plan.compilerIdentity, request.profile, request.diagnosticMode, request.target,
+          sdkRoot, first.context.toolchain.libstdcxxAbi, declaredSdk);
+    };
+    const auto legacySdkPlan = planSdk();
+    if (!legacySdkPlan.valid()) for (const auto &issue : legacySdkPlan.issues) std::cerr << issue << '\n';
+    assert(legacySdkPlan.valid());
+    Options sdkExecution; sdkExecution.jobs = 1;
+    const auto legacySdkBuilt = engine.execute_native_plan(legacySdkPlan, sdkExecution);
+    if (!legacySdkBuilt.success()) std::cerr << legacySdkBuilt.diagnostic << '\n';
+    assert(legacySdkBuilt.success());
+    process::Command sdkProgram; sdkProgram.argv = {(sdkRoot / "build/app").string()};
+    const auto sdkRan = process::execute(sdkProgram); assert(sdkRan.success() && sdkRan.output == "41\n");
+    const auto legacySdkWarm = planSdk(); assert(legacySdkWarm.valid() && legacySdkWarm.tasks.empty());
+  }
   const auto oldTime = fs::last_write_time(root / "include/value.hpp");
   write(root / "include/value.hpp", "inline constexpr int value=42;\n");
   fs::last_write_time(root / "include/value.hpp", oldTime);
   auto changed = engine.build(request);
   succeeded(changed); output(changed, "42\n");
+  if (std::count_if(changed.plan.tasks.begin(), changed.plan.tasks.end(),
+      [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) != 1)
+    for (const auto &task : changed.plan.tasks) std::cerr << "unexpected incremental task: " << task.id << '\n';
   assert(std::count_if(changed.plan.tasks.begin(), changed.plan.tasks.end(),
       [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) == 1);
   write(root / "include/value.hpp", "inline constexpr int value=41;\n");
@@ -266,5 +312,4 @@ uses={private=["shim"]}
   request.profile = "invalid";
   const auto invalid = engine.build(request);
   assert(!invalid.success() && invalid.diagnostic.find("profile") != std::string::npos);
-  fs::remove_all(root);
 }

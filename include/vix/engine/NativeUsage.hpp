@@ -1,11 +1,13 @@
 #ifndef VIX_ENGINE_NATIVE_USAGE_HPP
 #define VIX_ENGINE_NATIVE_USAGE_HPP
+#include <vix/engine/NativeSourceSelection.hpp>
 #include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
 namespace vix::engine::native
 {
+  struct NativeToolchainIdentity;
   // Resolved local usage requirements. Providers authenticate their own data;
   // Engine neither discovers distributions nor acquires packages.
   struct NativeSdkComponent
@@ -32,7 +34,16 @@ namespace vix::engine::native
     std::map<std::string, std::filesystem::path> managedLibraries;
     std::map<std::string, std::string> managedRuntimeNames;
     std::map<std::string, std::string> managedLibraryDigests;
+    // Provider-declared SDK target facts, checked against observed tools. Legacy
+    // providers without target facts retain their host-only contract.
+    NativeSourcePlatform targetPlatform{};
+    std::string compilerTarget{};
+    std::string cxxStandardLibrary{};
   };
 
+  // Pure admission of supplied facts, not SDK acquisition or an ABI proof.
+  [[nodiscard]] std::string native_sdk_target_issue(const NativeSdkUsage &usage,
+      const NativeSourcePlatform &target, const NativeToolchainIdentity *toolchain = nullptr);
+  [[nodiscard]] std::string native_sdk_target_identity(const NativeSdkUsage &usage);
 }
 #endif

@@ -155,13 +155,19 @@ int engine_test_main(int argc, char **argv)
         n::NativeTarget local; local.name = "local"; local.kind = n::TargetKind::shared_library; local.sources = {"local.cpp"};
         imports.targets.push_back(local);
         write(owner / "local.cpp", "extern \"C\" __declspec(dllexport) int local_value(){return 0;}extern \"C\" int _DllMainCRTStartup(void*,unsigned long,void*){return 1;}\n");
-        write(owner / "consumer.cpp", "extern \"C\" __declspec(dllimport) int value();extern \"C\" __declspec(dllimport) int local_value();extern \"C\" void mainCRTStartup(){volatile int result=value()+local_value();(void)result;}\n");
+        write(owner / "consumer.cpp", "#ifndef SDK_TARGET_HEADERS\n#error missing selected SDK usage\n#endif\nextern \"C\" __declspec(dllimport) int value();extern \"C\" __declspec(dllimport) int local_value();extern \"C\" void mainCRTStartup(){volatile int result=value()+local_value();(void)result;}\n");
         imports.targets[2].sources = {"consumer.cpp"};
         imports.targets[2].uses.push_back({n::UsageVisibility::private_, "local"});
+        fs::create_directory(owner / "include");
+        n::NativeSdkUsage sdk; sdk.prefix = owner; sdk.fingerprint = sha256_hex("controlled target SDK headers");
+        sdk.targetPlatform = {n::NativeOperatingSystem::windows, n::NativeArchitecture::x86_64};
+        n::NativeSdkComponent headers; headers.name = "Headers"; headers.kind = "interface"; headers.definitions = {"SDK_TARGET_HEADERS=1"};
+        sdk.components.emplace(headers.name, headers);
+        imports.targets[2].sdkRequirements.push_back({n::UsageVisibility::private_, "Headers"});
         const auto importBuild = root / "import consumer";
         const auto planImports = [&] {
           return n::plan_native_project(imports, owner, importBuild, text(compiler), "controlled-clang-cl-observation", "release",
-              SanitizerMode::None, "app", {}, {}, {}, nullptr, &cIdentity, nullptr, nullptr, &environment,
+              SanitizerMode::None, "app", owner, {}, sdk, nullptr, &cIdentity, nullptr, nullptr, &environment,
               n::NativeBuildRole::target, &controls, {}, nullptr, &identity);
         };
         auto imported = planImports(); run(imported);
@@ -170,6 +176,15 @@ int engine_test_main(int argc, char **argv)
             sha256_file(executable->runtimeLibraryDirectories.front() / "library.dll") == sha256_file(owner / "prebuilt/library.dll"),
             "shared import did not preserve its verified DLL and execution search context");
         auto repeated = planImports(); require(repeated.valid() && repeated.tasks.empty(), "unchanged shared imports performed new work");
+        sdk.targetPlatform.architecture = n::NativeArchitecture::aarch64;
+        const auto wrongSdk = planImports();
+        require(!wrongSdk.valid() && wrongSdk.issues.front().find("SDK operating system or architecture") != std::string::npos,
+            "contradictory SDK target facts reached native compilation");
+        sdk.targetPlatform = {};
+        const auto legacySdk = planImports();
+        require(!legacySdk.valid() && legacySdk.issues.front().find("target-aware") != std::string::npos,
+            "host-only legacy SDK headers were reused in a foreign build");
+        sdk.targetPlatform = {n::NativeOperatingSystem::windows, n::NativeArchitecture::x86_64};
         imports.targets[0].runtime->name = "incorrect.dll";
         const auto mismatch = planImports(); require(!mismatch.valid() && !mismatch.issues.empty() && mismatch.issues.front().find("DLL") != std::string::npos,
             "import-library DLL identity contradiction was not rejected");

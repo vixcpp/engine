@@ -151,8 +151,9 @@ an explicit backend contract and are not admitted as ordinary 64-bit targets.
 The existing `AR` selection controls target archives; `HOST_AR` independently
 controls host archives. For non-Linux archives, an explicit `AR` takes precedence;
 otherwise Engine selects `llvm-ar` beside the configured compiler or on the
-selected `PATH`, binding that selection to tool identity. Cross-target Vix SDK usage and non-Android shared-library imports still require
-further backend support. Unsupported combinations fail explicitly. The CLI forwards
+selected `PATH`, binding that selection to tool identity. Cross-target Vix SDK
+usage requires explicit matching SDK target metadata; shared-library imports
+require their backend's declared runtime closure. Unsupported combinations fail explicitly. The CLI forwards
 `-p`/`--platform` assertions to this same native model; standalone cross builds
 require explicit emission. External CMake toolchain options are unchanged.
 Platform tool environment inputs participate in the selected target's build
@@ -467,6 +468,18 @@ do not authenticate sources: providers must perform their mandatory integrity,
 lock, provenance and revocation checks before constructing the request. Engine
 validates native constraints without acquiring or resolving packages itself.
 Unresolved package declarations fail rather than selecting system libraries.
+
+`NativeSdkUsage::targetPlatform` describes the provider-declared SDK OS and
+architecture; `compilerTarget` optionally constrains the exact compiler target,
+ABI and OS/API version, and `cxxStandardLibrary` names the expected observed
+family (`libstdc++`, `libc++` or `msvc-stl`). Engine's `native_sdk_target_issue`
+checks these declarations against the selected target and available compiler
+observations. Partial or contradictory facts fail before compilation. An exact
+compiler-target constraint does not imply arbitrary SDK version compatibility.
+Legacy usage without target facts remains host-only. Declared target facts join
+the native context identity; no SDK filesystem inventory or network request is
+performed by this admission API. Binary input validation is still required and
+these facts alone do not prove a complete C++ ABI or runtime closure.
 
 `stopRequested` is borrowed until the call returns. Signal forwarding is
 explicitly opt-in and has single-owner process scope. `onEvent` callbacks run

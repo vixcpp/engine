@@ -264,7 +264,11 @@ namespace vix::engine::native
           }
       }
       if (!sysroot.empty())
-      { material += "explicit-sysroot=" + sysroot.generic_string() + "\n"; linkOptions.insert(linkOptions.begin(), "--sysroot=" + detail::native_command_path(sysroot)); }
+      {
+        const auto bytes = sysroot.generic_u8string();
+        material += "explicit-sysroot=" + std::string{bytes.begin(), bytes.end()} + "\n";
+        linkOptions.insert(linkOptions.begin(), "--sysroot=" + detail::native_command_path(sysroot));
+      }
       material += "linker_file=" + vix::engine::linker_file_identity(compiler, linker,
           linkOptions, observation, workingDirectory, environment, fingerprints, toolObservations, false, compilerTarget) + "\n";
       return material;
@@ -1035,6 +1039,33 @@ namespace vix::engine::native
     { plan.issues.push_back(issue); return plan; }
     if (compileTest && !controls.empty())
     { plan.issues.push_back("registered compiler checks cannot override their emission or tool arguments"); return plan; }
+    std::optional<NativeToolchainIdentity> sdkToolchain;
+    if (!targetToolchain && providedUsage &&
+        (providedUsage->targetPlatform.operatingSystem || providedUsage->targetPlatform.architecture ||
+            !providedUsage->compilerTarget.empty() || !providedUsage->cxxStandardLibrary.empty()))
+    {
+      // Compatibility entry points may supply an SDK but predate the explicit
+      // observed-tool parameter. Establish its facts through the same probe;
+      // modern Engine callers already supply them and do no additional work.
+      if (providedUsage->compilerTarget.size() > 4096 || providedUsage->cxxStandardLibrary.size() > 64)
+      { plan.issues.push_back("resolved SDK target metadata exceeds its bounded identity limits"); return plan; }
+      // Establish the caller-owned output directory before retaining directory
+      // lookup witnesses; creating it afterwards invalidates the probe's source
+      // namespace on a first build. Keep all subsequent validation intact.
+      std::error_code sdkDirectoryError;
+      const auto sdkBuildRoot = fs::absolute(buildRoot, sdkDirectoryError);
+      if (!sdkDirectoryError) fs::create_directories(sdkBuildRoot, sdkDirectoryError);
+      if (sdkDirectoryError)
+      { plan.issues.push_back("cannot create native Engine SDK build directory: " + sdkDirectoryError.message()); return plan; }
+      sdkToolchain = native_toolchain_identity(projectRoot, compiler, observation, NativeLanguage::cxx,
+          environment, buildRoot, compilerInputs);
+      if (const auto finding = native_toolchain_observation_diagnostic(*sdkToolchain, NativeLanguage::cxx))
+      { plan.issues.push_back(finding->title); return plan; }
+      targetToolchain = &*sdkToolchain;
+      compiler = sdkToolchain->compilerPath;
+      compilerLibstdcxxAbi = sdkToolchain->libstdcxxAbi;
+      compilerIdentity = sha256_hex(compilerIdentity + "\nresolved-sdk-toolchain-v1:" + native_toolchain_identity_material(*sdkToolchain));
+    }
     if (const auto issue = native_toolchain_build_controls_issue(controls, diagnostics,
         targetToolchain ? targetToolchain->compilerFamily : "gcc"); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
@@ -1358,10 +1389,11 @@ namespace vix::engine::native
     for (const auto &name : selected)
       for (const auto &requirement : targets.at(name)->sdkRequirements)
         requestedSdkComponents.push_back(requirement.component);
-    if (cross && !sdkPrefix.empty())
-    { plan.issues.push_back("cross-target SDK include prefixes require target-aware SDK metadata, which is not yet supported"); return plan; }
-    if (cross && !requestedSdkComponents.empty())
-    { plan.issues.push_back("cross-target SDK usage requires target-aware SDK metadata, which is not yet supported"); return plan; }
+    if (cross && (!sdkPrefix.empty() || !requestedSdkComponents.empty()) && !sdkUsage)
+    { plan.issues.push_back("cross-target SDK include prefixes and usage require target-aware SDK metadata from their provider"); return plan; }
+    if (sdkUsage)
+      if (const auto issue = native_sdk_target_issue(*sdkUsage, selectedPlatform, targetToolchain); !issue.empty())
+      { plan.issues.push_back(issue); return plan; }
     if (!requestedSdkComponents.empty())
     {
       if (sdkPrefix.empty())
@@ -1565,7 +1597,7 @@ namespace vix::engine::native
         (sdkPrefix.empty()
              ? std::string{}
              : detail::native_command_path(fs::absolute(sdkPrefix).lexically_normal())) +
-        "\n" + (sdkUsage ? sdkUsage->fingerprint : std::string{}) +
+        "\n" + (sdkUsage ? sdkUsage->fingerprint + native_sdk_target_identity(*sdkUsage) : std::string{}) +
         "\n" + native_compiler_environment_identity(plan.compiler, observation, plan.projectRoot, cToolchain, environment,
             &toolFingerprints, compilerObservations.get(), targetToolchain ? targetToolchain->compilerTarget : std::string{}, targetToolchain ? targetToolchain->sysroot : fs::path{},
             targetToolchain ? targetToolchain->compilerFamily : std::string_view{}));

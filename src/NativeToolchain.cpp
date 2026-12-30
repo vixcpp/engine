@@ -696,9 +696,9 @@ namespace vix::engine::native
         if (temporary.path.empty()) { identity.compilerFamily = "unknown"; return identity; }
         const auto dependencyReport = temporary.path / "probe.d";
         probe.argv = {identity.compilerPath, "-v", "-dM"};
-        if (!identity.sysroot.empty()) probe.argv.push_back("--sysroot=" + identity.sysroot.string());
+        if (!identity.sysroot.empty()) probe.argv.push_back("--sysroot=" + path_text(identity.sysroot));
         if (mode == NativeToolchainProbeMode::standard_library)
-          probe.argv.insert(probe.argv.end(), {"-MD", "-MF", dependencyReport.string(), "-MT", "vix-toolchain-probe",
+          probe.argv.insert(probe.argv.end(), {"-MD", "-MF", path_text(dependencyReport), "-MT", "vix-toolchain-probe",
               "-include", language == NativeLanguage::c ? "stddef.h" : "string"});
         probe.argv.insert(probe.argv.end(), {"-E", "-x", language == NativeLanguage::c ? "c" : "c++", "-"});
         probe.workingDirectory = workingRoot;
@@ -732,7 +732,7 @@ namespace vix::engine::native
           if (remaining <= std::chrono::milliseconds::zero()) return std::nullopt;
           const auto dummy = temporary.path / "sdk-probe.o", output = temporary.path / "sdk-probe-output";
           { std::ofstream input(dummy, std::ios::binary); if (!input) return std::nullopt; }
-          process::Command query; query.argv = {identity.compilerPath, "-###", dummy.string(), "-o", output.string()};
+          process::Command query; query.argv = {identity.compilerPath, "-###", path_text(dummy), "-o", path_text(output)};
           query.workingDirectory = workingRoot; query.mergeStdErr = false; query.environment = probe.environment; query.inheritEnvironment = probe.inheritEnvironment;
           auto queryOptions = options; queryOptions.timeout = remaining;
           const auto result = process::observe(query, queryOptions);

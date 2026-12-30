@@ -13,6 +13,9 @@ namespace vix::engine::native
   {
     constexpr std::string_view schema = "native-build-state-v3";
 
+    std::string path_text(const fs::path &path)
+    { const auto bytes = path.generic_u8string(); return {bytes.begin(), bytes.end()}; }
+
     void append_field(std::string &out, std::string_view field)
     {
       out += std::to_string(field.size());
@@ -45,11 +48,11 @@ namespace vix::engine::native
       if (!toolchain.compilerProgramsIdentity.empty())
       { append_field(canonical, "compiler-programs-v1"); append_field(canonical, toolchain.compilerProgramsIdentity); }
       if (!toolchain.sysroot.empty())
-      { append_field(canonical, "explicit-sysroot-v1"); append_field(canonical, toolchain.sysroot.generic_string()); }
+      { append_field(canonical, "explicit-sysroot-v1"); append_field(canonical, path_text(toolchain.sysroot)); }
       if (toolchain.observedSysroot)
-      { append_field(canonical, "reported-sysroot-v1"); append_field(canonical, toolchain.observedSysroot->generic_string()); }
+      { append_field(canonical, "reported-sysroot-v1"); append_field(canonical, path_text(*toolchain.observedSysroot)); }
       if (toolchain.resolvedSysroot)
-      { append_field(canonical, "observed-sysroot-v1"); append_field(canonical, toolchain.resolvedSysroot->generic_string()); }
+      { append_field(canonical, "observed-sysroot-v1"); append_field(canonical, path_text(*toolchain.resolvedSysroot)); }
       append_field(canonical, toolchain.executableStatAvailable ? "stat" : "no-stat");
       if (toolchain.executableStatAvailable)
       {
@@ -64,7 +67,7 @@ namespace vix::engine::native
       if (!toolchain.buildEnvironmentIdentity.empty())
         append_field(canonical, toolchain.buildEnvironmentIdentity);
       for (const auto &[path, hash] : toolchain.probeInputHashes)
-      { append_field(canonical, "probe-input"); append_field(canonical, path.generic_string()); append_field(canonical, hash); }
+      { append_field(canonical, "probe-input"); append_field(canonical, path_text(path)); append_field(canonical, hash); }
       append_field(canonical, generator);
       append_field(canonical, vix::engine::sanitizer_mode_name(diagnosticMode));
       return sha256_hex(canonical).substr(0, 32);
@@ -224,9 +227,9 @@ namespace vix::engine::native
         << "compiler_family = " << toml_string(context.toolchain.compilerFamily) << "\n"
         << "compiler_version = " << toml_string(context.toolchain.compilerVersion) << "\n"
         << "compiler_target = " << toml_string(context.toolchain.compilerTarget) << "\n"
-        << "sysroot = " << toml_string(context.toolchain.sysroot.generic_string()) << "\n"
-        << "sysroot_observed = " << toml_string(context.toolchain.observedSysroot ? context.toolchain.observedSysroot->generic_string() : std::string{}) << "\n"
-        << "sysroot_resolved = " << toml_string(context.toolchain.resolvedSysroot ? context.toolchain.resolvedSysroot->generic_string() : std::string{}) << "\n"
+        << "sysroot = " << toml_string(path_text(context.toolchain.sysroot)) << "\n"
+        << "sysroot_observed = " << toml_string(context.toolchain.observedSysroot ? path_text(*context.toolchain.observedSysroot) : std::string{}) << "\n"
+        << "sysroot_resolved = " << toml_string(context.toolchain.resolvedSysroot ? path_text(*context.toolchain.resolvedSysroot) : std::string{}) << "\n"
         << "cxx_standard_library = " << toml_string(context.toolchain.cxxStandardLibrary) << "\n"
         << "libstdcxx_abi = " << toml_string(context.toolchain.libstdcxxAbi) << "\n"
         << "compiler_data_layout = " << toml_string(context.toolchain.dataLayout.identity()) << "\n"

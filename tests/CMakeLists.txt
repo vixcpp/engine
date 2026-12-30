@@ -807,3 +807,8 @@ add_executable(vix_engine_native_runtime_tests NativeRuntimeTests.cpp)
 target_link_libraries(vix_engine_native_runtime_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_native_runtime_tests COMMAND vix_engine_native_runtime_tests)
 set_tests_properties(vix_engine_native_runtime_tests PROPERTIES TIMEOUT 30)
+
+add_executable(vix_engine_native_sdk_target_tests NativeSdkTargetTests.cpp)
+target_link_libraries(vix_engine_native_sdk_target_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_sdk_target_tests COMMAND vix_engine_native_sdk_target_tests)
+set_tests_properties(vix_engine_native_sdk_target_tests PROPERTIES TIMEOUT 30)

@@ -1,5 +1,6 @@
 #include "NativeLtoTools.hpp"
 #include "MsvcCompilerProbe.hpp"
+#include "NativeEnvironmentValue.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/CompileCommands.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -103,7 +104,7 @@ namespace vix::engine::native::detail
         if (!interprocedural)
         {
           if (!programs.contains(path) && programs.size() >= 64) return false;
-          const auto identity = executable_file_identity(path.string(), root, environment, fingerprints, &result.observations);
+          const auto identity = executable_file_identity(vix::engine::detail::tool_identity_path_text(path), root, environment, fingerprints, &result.observations);
           if (identity.starts_with("unresolved:") || identity.starts_with("unreadable:") || identity.starts_with("unstable-or-unreadable-tool:")) return false;
           const auto [previous, inserted] = programs.emplace(path, identity);
           return inserted || previous->second == identity;
@@ -134,7 +135,7 @@ namespace vix::engine::native::detail
       inputs.emplace(input->path, *input);
       return true;
     };
-    if (!admit(fs::path{compiler}, true))
+    if (!admit(native_environment_path(compiler), true))
     { result.issue = "cannot verify the selected compiler executable"; return result; }
     CompilerToolQueryDirectory temporary;
     if (temporary.path.empty())
@@ -145,14 +146,14 @@ namespace vix::engine::native::detail
     if (environment) environment->apply(query);
     query.argv = {std::string{compiler}, "-###"};
     if (interprocedural) query.argv.push_back("-flto");
-    if (!sysroot.empty()) query.argv.push_back("--sysroot=" + sysroot.string());
+    if (!sysroot.empty()) query.argv.push_back("--sysroot=" + vix::engine::detail::tool_identity_path_text(sysroot));
     if (linking) query.argv.insert(query.argv.end(), linkOptions.begin(), linkOptions.end());
     else if (emission == NativeArtifactKind::preprocessed) query.argv.push_back("-E");
     else if (emission == NativeArtifactKind::assembly) query.argv.push_back("-S");
     else if (emission == NativeArtifactKind::object) query.argv.push_back("-c");
     else { result.issue = "unsupported compiler observation stage"; return result; }
     query.argv.insert(query.argv.end(), {"-x", language == NativeLanguage::c ? "c" : "c++", "-",
-        "-o", (temporary.path / (linking ? "probe" : "probe.o")).string()});
+        "-o", vix::engine::detail::tool_identity_path_text(temporary.path / (linking ? "probe" : "probe.o"))});
     const auto observed = process::observe(query, options);
     if (!complete_tool_observation(observed))
     { result.issue = "cannot completely observe the selected compiler toolchain"; return result; }
@@ -165,7 +166,7 @@ namespace vix::engine::native::detail
       selection.environment = {{"LC_ALL", "C"}};
       if (environment) environment->apply(selection);
       selection.argv = {std::string{compiler}};
-      if (!sysroot.empty()) selection.argv.push_back("--sysroot=" + sysroot.string());
+      if (!sysroot.empty()) selection.argv.push_back("--sysroot=" + vix::engine::detail::tool_identity_path_text(sysroot));
       if (linking) vix::engine::detail::append_compiler_tool_search_options(selection.argv, linkOptions);
       selection.argv.push_back("-print-prog-name=" + std::string{tool});
       const auto backend = process::observe(selection, options);
