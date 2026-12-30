@@ -14,6 +14,7 @@ sources = [
     "src/BootstrapPlan.cpp",
     "src/BootstrapLauncher.cpp",
     "src/ContentHash.cpp",
+    "src/DependencyFile.cpp",
     "src/NativePlatform.cpp",
     "src/NativeArtifactInfo.cpp",
     "src/MsvcArgumentFile.cpp",
@@ -65,10 +66,10 @@ sources = [
     "src/BuildTools.cpp",
     "src/CMakeConfiguration.cpp",
     "src/CompileCommands.cpp",
+    "src/CompilerDependencyFile.cpp",
     "src/ConfigurationSignature.cpp",
     "src/ConfigureDecision.cpp",
     "src/ConfiguredHeaderTemplate.cpp",
-    "src/DependencyFile.cpp",
     "src/ElfDynamicInfo.cpp",
     "src/Engine.cpp",
     "src/ExecutableLookup.cpp",
@@ -633,7 +634,7 @@ name = "dependency-file-tests"
 kind = "executable"
 default-build = false
 sources = ["tests/DependencyFileTests.cpp"]
-uses = { private = ["engine"] }
+uses = { private = ["bootstrap-runtime"] }
 compile = { private = { assertions = true } }
 
 [[tests]]
