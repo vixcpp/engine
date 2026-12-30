@@ -63,6 +63,14 @@ int main()
     const auto built = Engine{}.build(request); check(built);
     require(built.plan.runtimeRequirements.size() == 1 && built.plan.runtimeRequirements.front().names.size() == 2,
         "component and managed runtime images did not use one closed publisher");
+    {
+      auto collision = built.plan;
+      require(collision.artifacts.size() == 1, "SDK ownership fixture selected an unexpected artifact set");
+      collision.artifacts.front().path = provider;
+      std::string issue;
+      require(!n::native_plan_artifact_ownership_matches(collision, issue) && issue.find("must not alias") != issue.npos,
+          "SDK source image was allowed to alias an Engine-owned target output");
+    }
     const auto artifact = built.plan.runtimeRequirements.front().artifact;
     command({artifact.string()}, project);
     const auto warm = Engine{}.build(request); check(warm); require(warm.execution.tasksRun == 0, "unchanged SDK consumer repeated native work");

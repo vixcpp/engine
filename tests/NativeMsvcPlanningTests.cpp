@@ -2,6 +2,8 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeLinkInputs.hpp>
+#include <vix/engine/NativeBuildLock.hpp>
+#include <vix/engine/ExecutableLookup.hpp>
 #include "../src/MsvcCompilerProbe.hpp"
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include "Utf8TestMain.hpp"
@@ -54,7 +56,7 @@ int engine_test_main(int argc, char **argv)
     if (argc > 1) return compile(argc, argv);
     d::CompilerToolQueryDirectory temporary;
     require(!temporary.path.empty(), "cannot claim isolated planner fixture");
-    const auto root = fs::canonical(temporary.path), tools = root / "tools", owner = root / fs::path{u8"source space é"};
+    const auto root = fs::canonical(temporary.path), tools = root / fs::path{u8"tools space é"}, owner = root / fs::path{u8"source space é"};
     fs::create_directory(tools); fs::create_directory(owner);
     const auto compiler = tools / "cl.exe";
     fs::copy_file(fs::absolute(engine_test_argument_path(argv[0])), compiler);
@@ -224,6 +226,56 @@ int engine_test_main(int argc, char **argv)
         const auto missingRuntime = planImports(); require(!missingRuntime.valid() && !missingRuntime.issues.empty() && missingRuntime.issues.front().find("runtime.file") != std::string::npos,
             "Windows shared import silently acquired a DLL without a source locator");
       }
+    }
+    if (const auto inspector = resolve_executable_on_path("llvm-objdump", root))
+    {
+      const auto alias = tools / "llvm-objdump"; fs::create_symlink(*inspector, alias);
+      write(owner / "inspection.cpp", "extern \"C\" int inspected(){return 41;}\n");
+      n::NativeBuildLock lock(owner); require(lock.valid(), "cannot own inspection transaction");
+      n::NativeProject inspection; inspection.format = 2; inspection.name = "msvc-inspection";
+      n::NativeTarget target; target.name = "inspect"; target.kind = n::TargetKind::static_library; target.sources = {"inspection.cpp"};
+      inspection.targets.push_back(target);
+      n::NativeBuildControls controls; controls.emit = n::parse_native_artifact_selection("object,disassembly").kinds;
+      const auto plan = n::plan_native_project(inspection, owner, root / "inspection", text(compiler),
+          "controlled-clang-cl-observation", "release", SanitizerMode::None, "inspect", {}, {}, {},
+          nullptr, nullptr, nullptr, nullptr, &environment, n::NativeBuildRole::target, &controls, {}, nullptr, &identity);
+      require(plan.valid() && plan.inspections.size() == 1 && plan.inspections.front().task.command.front() == text(alias),
+          plan.issues.empty() ? "native inspection did not preserve the UTF-8 tool identity" : plan.issues.front());
+      Options options; options.jobs = 1; const auto result = Engine{}.execute_native_plan(plan, options);
+      require(result.success() && result.emittedArtifacts.size() == 2, "native PE/COFF inspection through a Unicode tool path failed: " + result.diagnostic);
+      const auto report = std::find_if(result.emittedArtifacts.begin(), result.emittedArtifacts.end(), [](const auto &artifact) {
+        return artifact.category == n::NativeArtifactKind::disassembly;
+      });
+      require(report != result.emittedArtifacts.end() && read(report->path).find("Disassembly of section") != std::string::npos,
+          "native object inspection omitted actual disassembly");
+    }
+    else std::cout << "NOT RUN native Unicode COFF inspection: llvm-objdump is unavailable\n";
+    {
+      write(owner / "negative.cpp", "#error intentional toolchain check\n");
+      n::NativeBuildLock lock(owner); require(lock.valid(), "cannot own compiler-check transaction");
+      n::NativeProject negative; negative.format = 2; negative.name = "negative-msvc";
+      n::NativeTarget target; target.name = "negative"; target.sources = {"negative.cpp"}; target.defaultBuild = false;
+      n::CompileDefinitions definitions; definitions.visibility = n::UsageVisibility::private_;
+      for (unsigned index = 0; index < 400; ++index)
+        definitions.values.push_back("CHECK_" + std::to_string(index) + '=' + std::string(100, '1'));
+      target.definitions.push_back(std::move(definitions)); negative.targets.push_back(std::move(target));
+      n::TestRegistration check; check.name = "expected-error"; check.target = "negative";
+      check.kind = n::NativeTestKind::compile_fail; check.expectedDiagnostic = "intentional toolchain check";
+      negative.tests.push_back(check);
+      const auto plan = n::plan_native_project(negative, owner, root / "negative check", text(compiler),
+          "controlled-clang-cl-observation", "release", SanitizerMode::None, "negative", {}, {}, {},
+          nullptr, nullptr, &check, nullptr, &environment, n::NativeBuildRole::target, nullptr, {}, nullptr, &identity);
+      require(plan.valid() && plan.tasks.size() == 1 && plan.tasks.front().msvcArgumentFile,
+          plan.issues.empty() ? "MSVC compiler check bypassed owned long-argument transport" : plan.issues.front());
+      Options options; options.jobs = 1;
+      const auto result = Engine{}.execute_native_plan(plan, options);
+      if (!result.success())
+      {
+        for (const auto &task : result.execution.taskResults) std::cerr << task.errorMessage << '\n' << task.stdoutEvidence << task.stderrEvidence;
+        for (const auto &finding : result.execution.diagnostics) std::cerr << "diagnostic: " << finding.title << '\n';
+      }
+      require(result.success() && result.execution.tasksRun == 1 && result.execution.taskResults.front().exitCode != 0,
+          "MSVC compile-fail did not corroborate its expected source error through the owned long-command path: " + result.diagnostic);
     }
     std::cout << checks << " MSVC planner integration checks passed (Clang/lld cross build, no Windows execution)\n";
     return 0;

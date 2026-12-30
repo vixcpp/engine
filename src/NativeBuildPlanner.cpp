@@ -725,9 +725,23 @@ namespace vix::engine::native
 
     bool validate_imported_artifact_ownership(const NativeBuildPlan &plan, std::string &diagnostic)
     {
-      const auto imported = std::any_of(plan.artifacts.begin(), plan.artifacts.end(),
-          [](const auto &artifact) { return artifact.imported; });
-      if (!imported) return true;
+      std::set<fs::path> imports;
+      for (const auto &artifact : plan.artifacts) if (artifact.imported) imports.insert(artifact.path);
+      if (plan.sdkUsage)
+      {
+        // SDK libraries use the same ownership boundary as project imports.
+        // Only retained (actually selected) inputs participate; unused provider
+        // components must not cause filesystem reads.
+        const auto add = [&](const fs::path &path) {
+          if (!path.empty() && std::any_of(plan.configurationInputs.begin(), plan.configurationInputs.end(),
+              [&](const auto &input) { return input.path == path; })) imports.insert(path);
+        };
+        for (const auto &[name, component] : plan.sdkUsage->components)
+        { (void)name; add(component.library); if (component.runtime) add(component.runtime->file); }
+        for (const auto &[name, library] : plan.sdkUsage->managedLibraries) { (void)name; add(library); }
+        for (const auto &[name, runtime] : plan.sdkUsage->managedRuntimes) { (void)name; add(runtime.file); }
+      }
+      if (imports.empty()) return true;
       std::map<fs::path, fs::path> parents;
       const auto location = [&](const fs::path &path) -> std::optional<fs::path>
       {
@@ -750,7 +764,7 @@ namespace vix::engine::native
           if (!output)
           { diagnostic = "cannot resolve native artifact output location"; return false; }
           outputs.insert(*output);
-          outputs.insert(output->string() + ".vix-signature");
+          outputs.insert(fs::path{*output}.concat(".vix-signature"));
           for (const auto &alias : artifact.aliases)
           {
             const auto aliasLocation = location(alias);
@@ -785,19 +799,18 @@ namespace vix::engine::native
         outputs.insert(*output);
       }
       if (outputs.empty()) return true;
-      for (const auto &artifact : plan.artifacts)
-        if (artifact.imported)
-        {
-          const auto input = location(artifact.path);
-          std::error_code error;
-          const auto target = fs::canonical(artifact.path, error);
-          if (!input || error)
-          { diagnostic = "imported library became unavailable during build"; return false; }
-          // A hardlink at a different path remains an independent input when
-          // an output is atomically replaced. A symlink follows that replacement.
-          if (outputs.contains(*input) || outputs.contains(target))
-          { diagnostic = "imported libraries must not alias native target outputs"; return false; }
-        }
+      for (const auto &artifact : imports)
+      {
+        const auto input = location(artifact);
+        std::error_code error;
+        const auto target = fs::canonical(artifact, error);
+        if (!input || error)
+        { diagnostic = "imported library became unavailable during build"; return false; }
+        // A hardlink at a different path remains an independent input when
+        // an output is atomically replaced. A symlink follows that replacement.
+        if (outputs.contains(*input) || outputs.contains(target))
+        { diagnostic = "imported libraries must not alias native target outputs"; return false; }
+      }
       return true;
     }
 
@@ -2172,6 +2185,7 @@ namespace vix::engine::native
           vix::engine::BuildTask probe;
           probe.id = taskPrefix + "compile-check:" + name;
           probe.kind = vix::engine::BuildTaskKind::Compile;
+          probe.msvcArgumentFile = msvc;
           probe.command = std::move(argv); probe.commandHash = cmdHash;
           probe.workingDirectory = plan.projectRoot;
           probe.inputs = {detail::native_command_path(source)};
@@ -2877,7 +2891,7 @@ namespace vix::engine::native
           // ELF's rpath-link. The complete native shared closure is observed
           // above. Prefer this operation's staged libraries over stable ones;
           // keep temporary paths outside the persistent command identity.
-          linkArgv.insert(linkArgv.begin() + 1, {"-Xlinker", "-L", "-Xlinker", linkTemporaryDirectory->string(),
+          linkArgv.insert(linkArgv.begin() + 1, {"-Xlinker", "-L", "-Xlinker", detail::native_command_path(*linkTemporaryDirectory),
               "-Xlinker", "-L", "-Xlinker", detail::native_command_path(plan.buildRoot)});
         }
         for (std::size_t arg = 0; arg + 1 < linkArgv.size(); ++arg)
@@ -3024,7 +3038,7 @@ namespace vix::engine::native
           task.kind = BuildTaskKind::Generate; task.workingDirectory = plan.projectRoot;
           task.inheritEnvironment = false; task.environment = {{"LC_ALL", "C"}};
           if (const auto selectedPath = native_environment_value(environment, "PATH")) task.environment.emplace_back("PATH", *selectedPath);
-          task.command = {inspector->string(), "-d"};
+          task.command = {detail::native_command_path(*inspector), "-d"};
           // LLVM objdump releases do not all accept GNU's `--`. The input
           // is an Engine-owned absolute path, never an option or shell text.
           if (!llvmInspector) task.command.push_back("--");

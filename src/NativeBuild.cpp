@@ -12,6 +12,7 @@
 #include "GeneratedFilesOperation.hpp"
 #include "IncludeNamespace.hpp"
 #include "MsvcNativeEnvironment.hpp"
+#include "NativeCompileCommand.hpp"
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
@@ -309,8 +310,9 @@ namespace vix::engine
         }
         if (!identity || !verifiedInspection || (!emitted.contentIdentity.empty() && *identity != emitted.contentIdentity))
         {
+          const auto outputIssue = "emitted native artifact is missing or changed after its verified observation: " + native::detail::native_command_path(emitted.path);
           result.emittedArtifacts.clear(); result.published = false;
-          fail(result, "emitted native artifact is missing or changed after its verified observation: " + emitted.path.string());
+          fail(result, outputIssue);
           return false;
         }
         emitted.contentIdentity = *identity;
