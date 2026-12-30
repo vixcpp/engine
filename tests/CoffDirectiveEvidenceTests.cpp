@@ -2,6 +2,7 @@
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/Process.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
+#include "../src/MsvcCoffLinkEvidence.hpp"
 #include "Utf8TestMain.hpp"
 #include <algorithm>
 #include <fstream>
@@ -122,6 +123,11 @@ int engine_test_main(int argc, char **argv)
           const auto expected = std::string_view{runtime} == "/MT" ? "libcmt.lib" : std::string_view{runtime} == "/MD" ? "msvcrt.lib" : "msvcrtd.lib";
           require(all.find(expected) != all.npos && all.find("user supplied library.lib") != all.npos,
               "actual compiler runtime and explicit pragma library evidence was lost");
+          const auto semantic = n::detail::interpret_msvc_coff_link_evidence(info.coffLinkerDirectives);
+          require(semantic.valid() && std::find(semantic.defaultLibraries.begin(), semantic.defaultLibraries.end(), expected) != semantic.defaultLibraries.end() &&
+              std::find(semantic.defaultLibraries.begin(), semantic.defaultLibraries.end(), "user supplied library.lib") != semantic.defaultLibraries.end() &&
+              !semantic.hasExports && !semantic.suppressAllDefaultLibraries,
+              "actual compiler library evidence was not accessible through bounded semantic interpretation");
         }
     }
     std::cout << checks << " COFF directive evidence checks passed; Windows execution NOT RUN\n";
