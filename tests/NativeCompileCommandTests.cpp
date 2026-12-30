@@ -7,16 +7,19 @@ namespace fs = std::filesystem;
 using namespace vix::engine;
 namespace
 {
+  std::string text(const fs::path &path)
+  { const auto bytes = path.u8string(); return {bytes.begin(), bytes.end()}; }
   void require(bool value, const char *message)
   { if (!value) { std::cerr << message << '\n'; std::exit(1); } }
 }
 int main()
 {
-  const fs::path root = "virtual project";
+  const fs::path root{u8"virtual project \u00e9 \u03a9"};
   const auto source = root / "src/code.input";
   const auto object = root / "objects/code.o";
   const auto depfile = root / "objects/code.o.d";
-  const std::vector<std::string> includes{"include", "./include", "sdk with spaces"};
+  const fs::path unicodeInclude{u8"include \u00e9 \u03a9"};
+  const std::vector<std::string> includes{"include", "./include", "sdk with spaces", text(unicodeInclude)};
   const std::vector<std::string> definitions{"VALUE=41", "TEXT=\"literal;$<CONFIG>\""};
   const std::vector<std::string> sdkOptions{"-fno-exceptions", "-fno-rtti", "-fno-strict-aliasing"};
   n::NativeCompileOptions options;
@@ -33,14 +36,14 @@ int main()
   std::vector<std::string> expected{"configured compiler", "-std=c++23", "-x", "c++",
       "-O3", "-DNDEBUG", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Woverloaded-virtual",
       "-Wformat-security", "-Wimplicit-fallthrough", "-fPIC",
-      "-I", (root / "include").string(), "-I", (root / "sdk with spaces").string(),
+      "-I", text(root / "include"), "-I", text(root / "sdk with spaces"), "-I", text(root / unicodeInclude),
       "-DVALUE=41", "-DTEXT=\"literal;$<CONFIG>\"", "-pthread",
       "-fno-exceptions", "-fno-rtti", "-fno-strict-aliasing", "-fno-exceptions", "-fno-rtti",
       "-Wconversion", "-Wsign-conversion", "-Wfloat-conversion", "-Wshadow", "-Wunused-parameter",
-      "-Wnon-virtual-dtor", "-Wpedantic", "-Wno-error", "-MD", "-MP", "-MF", depfile.string(),
-      "-MQ", object.string(), "-c", source.string(), "-o", object.string()};
+      "-Wnon-virtual-dtor", "-Wpedantic", "-Wno-error", "-MD", "-MP", "-MF", text(depfile),
+      "-MQ", text(object), "-c", text(source), "-o", text(object)};
   require(command.arguments == expected, "GNU object command changed its ordered argument contract");
-  require(command.includeDirectories == std::vector<fs::path>{source.parent_path(), root / "include", root / "sdk with spaces"},
+  require(command.includeDirectories == std::vector<fs::path>{source.parent_path(), root / "include", root / "sdk with spaces", root / unicodeInclude},
       "compiler search observations lost implicit search or deduplication");
   const auto cPolicy = resolve_gnu_compilation_policy("debug", SanitizerMode::AddressUndefined,
       DefaultWarningMode::Enabled, CompilationLanguage::C);
@@ -83,11 +86,11 @@ int main()
       require(found != materialized.arguments.end() && found + 1 != materialized.arguments.end(), "materialized GNU output option is missing");
       return *(found + 1);
     };
-    require(materialized.valid() && argument("-o") == physical.string() && argument("-MF") == evidence.string() &&
-        argument("-MQ") == object.string(), "GNU materialization changed its stable dependency target or physical destinations");
+    require(materialized.valid() && argument("-o") == text(physical) && argument("-MF") == text(evidence) &&
+        argument("-MQ") == text(object), "GNU materialization changed its stable dependency target or physical destinations");
     staged.sysroot = root / "SDK root";
     const auto rooted = n::detail::make_gnu_native_compile_command(staged);
-    require(rooted.valid() && rooted.arguments[1] == "--sysroot=" + staged.sysroot.string(),
+    require(rooted.valid() && rooted.arguments[1] == "--sysroot=" + text(staged.sysroot),
         "structured sysroot did not reach the physical compile command as one argument");
     staged.destinations->output.clear();
     require(n::detail::make_gnu_native_compile_command(staged).issue.find("both physical") != std::string::npos,

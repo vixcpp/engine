@@ -29,12 +29,12 @@ namespace vix::engine::native::detail
     std::set<std::string> seen;
     for (const auto &include : input.includes)
     {
-      const auto directory = (input.projectRoot / include).lexically_normal();
-      if (!seen.insert(directory.string()).second) continue;
-      argv.insert(argv.end(), {"-I", directory.string()}); directories.push_back(directory);
+      const auto directory = (input.projectRoot / std::filesystem::path{std::u8string{include.begin(), include.end()}}).lexically_normal();
+      if (!seen.insert(native_command_path(directory)).second) continue;
+      argv.insert(argv.end(), {"-I", native_command_path(directory)}); directories.push_back(directory);
     }
-    if (input.sdkInclude && seen.insert(input.sdkInclude->string()).second)
-    { argv.insert(argv.end(), {"-I", input.sdkInclude->string()}); directories.push_back(*input.sdkInclude); }
+    if (input.sdkInclude && seen.insert(native_command_path(*input.sdkInclude)).second)
+    { argv.insert(argv.end(), {"-I", native_command_path(*input.sdkInclude)}); directories.push_back(*input.sdkInclude); }
     for (const auto &definition : input.definitions) argv.push_back("-D" + definition);
     if (input.threads) argv.push_back("-pthread");
     for (const auto &option : input.sdkOptions)
@@ -52,10 +52,10 @@ namespace vix::engine::native::detail
     if (input.options.assertions) argv.push_back(*input.options.assertions ? "-UNDEBUG" : "-DNDEBUG");
     if (input.extraArguments) argv.insert(argv.end(), input.extraArguments->begin(), input.extraArguments->end());
     if (input.extraIncludeDirectories) directories.insert(directories.end(), input.extraIncludeDirectories->begin(), input.extraIncludeDirectories->end());
-    if (input.syntaxOnly) argv.insert(argv.end(), {"-fsyntax-only", input.source.string()});
-    else argv.insert(argv.end(), {"-MD", "-MP", "-MF", dependencyFile.string(), "-MQ", input.object.string(),
+    if (input.syntaxOnly) argv.insert(argv.end(), {"-fsyntax-only", native_command_path(input.source)});
+    else argv.insert(argv.end(), {"-MD", "-MP", "-MF", native_command_path(dependencyFile), "-MQ", native_command_path(input.object),
         input.emission == NativeArtifactKind::preprocessed ? "-E" : input.emission == NativeArtifactKind::assembly ? "-S" : "-c",
-        input.source.string(), "-o", output.string()});
+        native_command_path(input.source), "-o", native_command_path(output)});
     return result;
   }
 }
