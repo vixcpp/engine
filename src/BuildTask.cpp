@@ -324,6 +324,18 @@ namespace vix::engine
               request.platform.architecture != native::NativeArchitecture::x86_64 &&
               request.platform.architecture != native::NativeArchitecture::aarch64) ||
           request.operands.empty() || request.operands.size() > 8192) return {};
+      if (request.optionalImportLibrary)
+      {
+        const auto &file = *request.optionalImportLibrary;
+        if (!file.is_absolute() || !file.has_filename() || file.native().size() > 4096 ||
+            file.native().find(fs::path::value_type{}) != fs::path::string_type::npos) return {};
+        try
+        {
+          const auto bytes = file.u8string();
+          identity.push_back("native-optional-msvc-import-library-v1"); identity.emplace_back(bytes.begin(), bytes.end());
+        }
+        catch (const fs::filesystem_error &) { return {}; }
+      }
       identity.push_back("native-link-input-request-msvc-coff-v1");
       identity.emplace_back(native::to_string(*request.platform.architecture));
       for (const auto &operand : request.operands)

@@ -3,6 +3,8 @@
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <memory>
 #include <map>
+#include <optional>
+#include <set>
 
 namespace vix::engine::native
 {
@@ -15,6 +17,9 @@ namespace vix::engine::native
     NativeLinkInputDialect dialect{NativeLinkInputDialect::msvc_coff};
     NativeSourcePlatform platform;
     std::vector<std::filesystem::path> operands;
+    // LINK can omit /IMPLIB when a DLL has no exports. Only this associated
+    // output may be absent; absence is retained as owned completion evidence.
+    std::optional<std::filesystem::path> optionalImportLibrary{};
   };
   struct NativeLinkInputEvidence
   {
@@ -22,8 +27,10 @@ namespace vix::engine::native
     std::string identity;
     // Operation-scoped binding to the requested task, not an external attestation.
     std::string taskIdentity;
-    // SHA-256 of the complete declared output set at owned process completion.
+    // SHA-256 of present outputs and explicit absence of optional outputs at
+    // owned process completion. Together these cover the declared output set.
     std::map<std::filesystem::path, std::string> outputContents;
+    std::set<std::filesystem::path> absentOutputs;
     std::vector<std::string> potentiallyMissingLibraries;
     bool hasPotentialExports{false};
   };

@@ -17,7 +17,7 @@ namespace vix::engine::detail
     { return file.is_absolute() && file.has_filename() && file.filename() != "." && file.filename() != ".." &&
         file.native().find(fs::path::value_type{}) == fs::path::string_type::npos; }
     constexpr std::array<std::string_view, 3> consumedVariables{"LIB", "LINK", "_LINK_"};
-    struct LinkArguments { std::vector<std::string> tuning; std::string issue; fs::path output; };
+    struct LinkArguments { std::vector<std::string> tuning; std::string issue; fs::path output, debugDatabase, importLibrary, map; };
     LinkArguments inspect(const BuildTask &task)
     {
       LinkArguments result;
@@ -72,6 +72,9 @@ namespace vix::engine::detail
           if (!outputs.contains(file) || !commandOutputs.insert(file).second)
             return reject("native MSVC link command output is undeclared or overlaps another output");
           if (name == "/OUT") result.output = file;
+          else if (name == "/PDB") result.debugDatabase = file;
+          else if (name == "/IMPLIB") result.importLibrary = file;
+          else if (name == "/MAP") result.map = file;
         }
         else if (name == "/MACHINE" || name == "/DEBUG" || name == "/PDBALTPATH" || option == "/DLL")
         {
@@ -88,6 +91,9 @@ namespace vix::engine::detail
           controls.contains("/DEBUG") != controls.contains("/PDBALTPATH") ||
           (controls.contains("/IMPLIB") && !controls.contains("/DLL")))
         return reject("native MSVC link command does not match its declared operands, machine or complete output set");
+      if (request.optionalImportLibrary && (!absolute_file(*request.optionalImportLibrary) ||
+          *request.optionalImportLibrary != result.importLibrary || request.optionalImportLibrary->native().size() > 4096))
+        return reject("optional MSVC output must identify the declared DLL import library");
       return result;
     }
   }
@@ -104,9 +110,18 @@ namespace vix::engine::detail
         text(task.workingDirectory), std::to_string(task.timeout.count())}); }
     catch (const fs::filesystem_error &) { return {}; }
   }
-  std::optional<std::filesystem::path> native_link_input_task_output(const BuildTask &task)
+  std::optional<std::filesystem::path> native_link_input_task_output(const BuildTask &task, NativeLinkOutputRole role)
   {
-    try { const auto command = inspect(task); return command.issue.empty() ? std::optional{command.output} : std::nullopt; }
+    try
+    {
+      const auto command = inspect(task);
+      if (!command.issue.empty()) return std::nullopt;
+      const auto *file = role == NativeLinkOutputRole::image ? &command.output :
+          role == NativeLinkOutputRole::debug_database ? &command.debugDatabase :
+          role == NativeLinkOutputRole::import_library ? &command.importLibrary :
+          role == NativeLinkOutputRole::map ? &command.map : nullptr;
+      return file && !file->empty() ? std::optional{*file} : std::nullopt;
+    }
     catch (const fs::filesystem_error &) { return std::nullopt; }
   }
   NativeLinkInputOperation::NativeLinkInputOperation(const BuildTask &task, const process::ObservationOptions &observation) : prepared_(task)
@@ -170,7 +185,11 @@ namespace vix::engine::detail
           (observation.pollStop && observation.pollStop(observation.stopContext)))
       { issue_ = "native linker output observation interrupted"; evidence_.reset(); return false; }
       const auto file = path(output); std::error_code error;
-      if (!fs::is_regular_file(fs::symlink_status(file, error)) || error)
+      const auto status = fs::symlink_status(file, error);
+      if (prepared_.nativeLinkInputs->optionalImportLibrary == file && status.type() == fs::file_type::not_found &&
+          (!error || error == std::errc::no_such_file_or_directory))
+      { evidence_->absentOutputs.insert(file); continue; }
+      if (!fs::is_regular_file(status) || error)
       { issue_ = "native linker did not produce a complete regular output set"; evidence_.reset(); return false; }
       const auto size = fs::file_size(file, error);
       if (error || size > fileLimit || size > totalLimit - consumed)

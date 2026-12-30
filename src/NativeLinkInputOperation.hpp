@@ -9,7 +9,9 @@ namespace vix::engine::detail
 {
   [[nodiscard]] std::string native_link_input_task_issue(const BuildTask &task);
   [[nodiscard]] std::string native_link_input_task_identity(const BuildTask &task);
-  [[nodiscard]] std::optional<std::filesystem::path> native_link_input_task_output(const BuildTask &task);
+  enum class NativeLinkOutputRole { image, debug_database, import_library, map };
+  [[nodiscard]] std::optional<std::filesystem::path> native_link_input_task_output(const BuildTask &task,
+      NativeLinkOutputRole role = NativeLinkOutputRole::image);
   class NativeLinkInputOperation
   {
     BuildTask prepared_;

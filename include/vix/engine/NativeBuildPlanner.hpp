@@ -25,6 +25,7 @@ namespace vix::engine { class InputFingerprintSession; enum class LinkerIdentity
 namespace vix::engine::native
 {
   struct NativeToolchainIdentity;
+  enum class NativeAssociatedArtifactKind { regular_file, debug_database, optional_import_library };
 
   struct NativeConfigurationInput
   {
@@ -155,6 +156,8 @@ namespace vix::engine::native
         // When present, this is a declared relative alias to the primary file.
         // It is created by Engine, never inferred from arbitrary tool output.
         std::optional<std::filesystem::path> symbolicTarget{};
+        // Non-default kinds require matching Engine-owned MSVC output roles.
+        NativeAssociatedArtifactKind kind{NativeAssociatedArtifactKind::regular_file};
       };
       // One successful link can publish associated files and relative aliases.
       // File bytes and alias targets join its existing success receipt.

@@ -1,5 +1,6 @@
 #include "NativeLinkInputPublication.hpp"
 #include "NativeLinkInputOperation.hpp"
+#include "WindowsEnvironment.hpp"
 #include <vix/engine/NativeLinkInputs.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <algorithm>
@@ -20,23 +21,40 @@ namespace vix::engine::native::detail
       if (!tasks.emplace(task.id, &task).second) return reject("duplicate native publication task identity");
     for (const auto &task : result.taskResults)
       if (!completed.emplace(task.taskId, &task).second) return reject("duplicate native linker execution result");
-    std::set<fs::path> moving, owned;
+    struct PathLess
+    {
+      bool operator()(const fs::path &left, const fs::path &right) const
+      {
+#ifdef _WIN32
+        return vix::engine::detail::WindowsEnvironmentNameLess{}(left.native(), right.native());
+#else
+        return left < right;
+#endif
+      }
+    };
+    std::set<fs::path, PathLess> moving, owned, destinations;
+    const auto reserve = [&](const fs::path &file) { return destinations.insert(file).second; };
     const auto locate = [](const fs::path &path, bool replacement = false) -> std::optional<fs::path> {
+      if (!path.is_absolute() || !path.has_filename() || path.filename() == "." || path.filename() == ".." || path.native().size() > 32766 ||
+          path.native().find(fs::path::value_type{}) != fs::path::string_type::npos) return std::nullopt;
       // Publication replaces the final component, including an old symlink;
       // it must not claim ownership of that symlink's external target.
       std::error_code error; auto resolved = fs::weakly_canonical(replacement ? path.parent_path() : path, error);
       if (replacement && !error) resolved /= path.filename();
-      return error ? std::nullopt : std::optional{std::move(resolved)};
+      if (error) return std::nullopt;
+      return resolved.make_preferred();
     };
     for (const auto &publication : plan.publications)
     {
       const auto temporary = locate(publication.temporaryPath), final = locate(publication.finalPath, true);
       if (!temporary || !final) return reject("cannot resolve native publication input ownership");
+      if (!reserve(*final)) return reject("native publication outputs have colliding destinations");
       moving.insert(*temporary); owned.insert(*final);
       for (const auto &output : publication.additionalOutputs)
       {
         const auto staged = locate(output.temporaryPath), target = locate(output.finalPath, true);
         if (!staged || !target) return reject("cannot resolve associated publication input ownership");
+        if (!reserve(*target)) return reject("native associated publication outputs have colliding destinations");
         moving.insert(*staged); owned.insert(*target);
       }
     }
@@ -71,13 +89,21 @@ namespace vix::engine::native::detail
         return reject("native link publication requires matching, complete Engine-owned input evidence");
       if (!publication.implicitLinkInputsAtPlan.empty() && publication.implicitLinkInputsAtPlan != evidence->identity)
         return reject("native implicit linker inputs changed after planning");
-      if (evidence->outputContents.size() != task.outputs.size()) return reject("native linker output evidence is incomplete");
+      if (evidence->outputContents.size() + evidence->absentOutputs.size() != task.outputs.size()) return reject("native linker output evidence is incomplete");
       InputFingerprintSession outputFiles;
       for (const auto &outputName : task.outputs)
       {
         const fs::path file{std::u8string{outputName.begin(), outputName.end()}};
         const auto expected = evidence->outputContents.find(file);
         std::error_code error;
+        if (evidence->absentOutputs.contains(file))
+        {
+          const auto status = fs::symlink_status(file, error);
+          if (expected != evidence->outputContents.end() || task.nativeLinkInputs->optionalImportLibrary != file ||
+              status.type() != fs::file_type::not_found || (error && error != std::errc::no_such_file_or_directory))
+            return reject("optional native linker output changed after owned process completion");
+          continue;
+        }
         if (expected == evidence->outputContents.end() || !fs::is_regular_file(fs::symlink_status(file, error)) || error ||
             outputFiles.sha256_file_identity_bounded(file, 1024ull * 1024 * 1024) != expected->second)
           return reject("native linker output changed after owned process completion");
@@ -89,15 +115,31 @@ namespace vix::engine::native::detail
       for (const auto &outputFile : publication.additionalOutputs)
         if (!outputFile.symbolicTarget)
         {
-          const auto expected = evidence->outputContents.find(outputFile.temporaryPath);
-          if (expected == evidence->outputContents.end() || !publishedStages.insert(outputFile.temporaryPath).second ||
-              !inputs.expectedOutputs.emplace(outputFile.finalPath, expected->second).second)
-            return reject("native associated output has no matching process-completion evidence");
+          if (!publishedStages.insert(outputFile.temporaryPath).second)
+            return reject("duplicate native associated output stage");
+          if (outputFile.kind == NativeAssociatedArtifactKind::debug_database &&
+              vix::engine::detail::native_link_input_task_output(task, vix::engine::detail::NativeLinkOutputRole::debug_database) != outputFile.temporaryPath)
+            return reject("native debug database has no matching owned PDB output role");
+          if (outputFile.kind == NativeAssociatedArtifactKind::optional_import_library &&
+              task.nativeLinkInputs->optionalImportLibrary != outputFile.temporaryPath)
+            return reject("native optional import library has no matching owned output role");
+          if (evidence->absentOutputs.contains(outputFile.temporaryPath))
+          {
+            if (outputFile.kind != NativeAssociatedArtifactKind::optional_import_library ||
+                !inputs.absentOutputs.insert(outputFile.finalPath).second)
+              return reject("native associated output absence has no matching process-completion evidence");
+          }
+          else
+          {
+            const auto expected = evidence->outputContents.find(outputFile.temporaryPath);
+            if (expected == evidence->outputContents.end() || !inputs.expectedOutputs.emplace(outputFile.finalPath, expected->second).second)
+              return reject("native associated output has no matching process-completion evidence");
+          }
         }
       if (publishedStages != declaredStages) return reject("native link publication does not own the complete declared output set");
       std::string issue;
       if (!native_input_snapshot_matches(*evidence->inputs, issue, observation)) return reject(std::move(issue));
-      std::set<fs::path> explicitInputs;
+      std::set<fs::path, PathLess> explicitInputs;
       for (const auto &operand : task.nativeLinkInputs->operands)
       {
         const auto location = locate(operand);

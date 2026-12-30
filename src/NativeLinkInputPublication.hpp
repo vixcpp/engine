@@ -8,6 +8,7 @@ namespace vix::engine::native::detail
   {
     std::map<std::string, std::string> identities;
     std::map<std::filesystem::path, std::string> expectedOutputs;
+    std::set<std::filesystem::path> absentOutputs;
     NativeBuildInputSnapshot retained;
     std::string issue;
     [[nodiscard]] bool valid() const noexcept { return issue.empty(); }

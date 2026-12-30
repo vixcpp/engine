@@ -530,6 +530,7 @@ namespace vix::engine::native
     {
       std::string identity;
       std::map<fs::path, std::string> files;
+      std::set<fs::path> absent;
     };
     std::optional<AdditionalOutputEvidence> additional_output_evidence(
         const std::vector<NativeBuildPlan::Publication::AdditionalOutput> &outputs,
@@ -544,7 +545,11 @@ namespace vix::engine::native
       std::set<fs::path> destinations;
       for (const auto &output : outputs)
       {
-        if (!destinations.insert(output.finalPath.lexically_normal()).second) return std::nullopt;
+        if (!destinations.insert(output.finalPath.lexically_normal()).second ||
+            (output.kind != NativeAssociatedArtifactKind::regular_file &&
+                output.kind != NativeAssociatedArtifactKind::debug_database &&
+                output.kind != NativeAssociatedArtifactKind::optional_import_library) ||
+            (output.symbolicTarget && output.kind != NativeAssociatedArtifactKind::regular_file)) return std::nullopt;
         const auto &path = staged ? output.temporaryPath : output.finalPath;
         std::error_code error;
         const auto status = fs::symlink_status(path, error);
@@ -556,10 +561,21 @@ namespace vix::engine::native
           material.push_back(output.finalPath.lexically_normal().generic_string()); material.push_back(target.generic_string());
           continue;
         }
+        if (output.kind == NativeAssociatedArtifactKind::optional_import_library && status.type() == fs::file_type::not_found &&
+            (!error || error == std::errc::no_such_file_or_directory))
+        {
+          result.absent.insert(output.finalPath);
+          material.push_back("native-absent-import-library-v1");
+          material.push_back(output.finalPath.lexically_normal().generic_string());
+          continue;
+        }
         if (error || status.type() != fs::file_type::regular) return std::nullopt;
-        // This bounds admission and observation, not the behavior of the tool.
-        if (fs::file_size(path, error) > 64 * 1024 * 1024 || error) return std::nullopt;
-        const auto identity = observations.file_content_identity_bounded(path, 64 * 1024 * 1024);
+        // PDBs have an explicit MSVC role and bounded streaming policy. Maps
+        // and ordinary ancillary files retain their existing 64 MiB limit.
+        const std::uintmax_t limit = output.kind == NativeAssociatedArtifactKind::debug_database ?
+            1024ull * 1024 * 1024 : 64ull * 1024 * 1024;
+        if (fs::file_size(path, error) > limit || error) return std::nullopt;
+        const auto identity = observations.file_content_identity_bounded(path, limit);
         if (!identity || !result.files.emplace(output.finalPath, *identity).second) return std::nullopt;
         material.push_back(output.finalPath.lexically_normal().generic_string());
         material.push_back(*identity);
@@ -2651,6 +2667,8 @@ namespace vix::engine::native
             plan.inputSnapshot.artifactContents.emplace(targetOutput, *outputIdentity);
             plan.inputSnapshot.publicationRecords.emplace(signaturePath, previousSignature);
             for (const auto &[file, identity] : additional->files) plan.inputSnapshot.artifactContents.emplace(file, identity);
+            for (const auto &file : additional->absent)
+              plan.inputSnapshot.configurationInputs.push_back({file, {}, true});
             for (const auto &output : additionalOutputs)
               if (output.symbolicTarget) plan.inputSnapshot.artifactAliases.emplace(output.finalPath, *output.symbolicTarget);
           }
@@ -3080,6 +3098,19 @@ namespace vix::engine::native
     for (const auto &publication : plan.publications)
     {
       std::error_code ec;
+      for (const auto &output : publication.additionalOutputs)
+      {
+        if (output.kind != NativeAssociatedArtifactKind::regular_file && !lateInputs.identities.contains(publication.taskId))
+        { diagnostic = "typed associated outputs require Engine-owned native linker evidence"; discard_unpublished(); return false; }
+        if (lateInputs.absentOutputs.contains(output.finalPath))
+        {
+          const auto status = fs::symlink_status(output.finalPath, ec);
+          if ((ec && ec != std::errc::no_such_file_or_directory) ||
+              (status.type() != fs::file_type::not_found && !fs::is_regular_file(status) && !fs::is_symlink(status)))
+          { diagnostic = "cannot retire a non-file native import-library output"; discard_unpublished(); return false; }
+          ec.clear();
+        }
+      }
       for (const auto &auxiliary : publication.temporaryAuxiliaryOutputs)
         if (!fs::is_regular_file(fs::symlink_status(auxiliary, ec)) || ec)
         {
@@ -3108,6 +3139,22 @@ namespace vix::engine::native
           discard_unpublished(); return false;
         }
       }
+      for (const auto &output : publication.additionalOutputs)
+        if (output.kind == NativeAssociatedArtifactKind::optional_import_library &&
+            !lateInputs.absentOutputs.contains(output.finalPath))
+        {
+          const auto info = inspect_native_artifact(output.temporaryPath);
+          const auto bytes = publication.finalPath.filename().u8string();
+          const std::string imageName{bytes.begin(), bytes.end()};
+          // Traditional descriptor-only import libraries need not have short
+          // import records. Their command provenance still binds the DLL name;
+          // reject every contradictory name which the format reader observes.
+          if (!info.archive || !native_artifact_target_issue(info, publication.machinePlatform).empty() ||
+              publication.temporaryPath.filename() != publication.finalPath.filename() ||
+              std::any_of(info.coffImportLibraries.begin(), info.coffImportLibraries.end(),
+                  [&](const auto &name) { return name != imageName; }))
+          { diagnostic = "native import library is incompatible with its published DLL"; discard_unpublished(); return false; }
+        }
       for (const auto &output : publication.additionalOutputs)
         if (output.symbolicTarget)
         {
@@ -3319,8 +3366,17 @@ namespace vix::engine::native
         return false;
       }
       for (const auto &output : publication.additionalOutputs)
-        if (!publish_file(output.temporaryPath, output.finalPath))
+      {
+        if (lateInputs.absentOutputs.contains(output.finalPath))
+        {
+          // This is a declared owned output slot. Unlink only its final file
+          // component; never follow an old alias or recursively remove a tree.
+          if (!vix::engine::detail::retire_artifact_file(output.finalPath, ec))
+          { diagnostic = "cannot retire native import-library output: " + output.finalPath.string(); discard_unpublished(); return false; }
+        }
+        else if (!publish_file(output.temporaryPath, output.finalPath))
         { diagnostic = "cannot publish native associated output: " + output.finalPath.string(); discard_unpublished(); return false; }
+      }
       if (publication.compileObject)
       {
         if (!fs::is_regular_file(publication.temporaryDependencyFile, ec) ||
@@ -3373,6 +3429,11 @@ namespace vix::engine::native
                 completedOutputs->sha256_file_identity_bounded(file, 1024ull * 1024 * 1024) == hash->second;
           };
           if (!matches(publication.finalPath) || std::any_of(publication.additionalOutputs.begin(), publication.additionalOutputs.end(), [&](const auto &output) {
+                if (lateInputs.absentOutputs.contains(output.finalPath))
+                {
+                  std::error_code error; const auto status = fs::symlink_status(output.finalPath, error);
+                  return status.type() != fs::file_type::not_found || (error && error != std::errc::no_such_file_or_directory);
+                }
                 return !output.symbolicTarget && !matches(output.finalPath);
               }))
           { diagnostic = "native published linker output does not match owned process completion"; discard_unpublished(); return false; }
@@ -3394,6 +3455,7 @@ namespace vix::engine::native
           publishedInputs->artifactContents.insert_or_assign(publication.finalPath, *outputIdentity);
           publishedInputs->publicationRecords.insert_or_assign(signature, record);
           for (const auto &[file, identity] : associated->files) publishedInputs->artifactContents.insert_or_assign(file, identity);
+          for (const auto &file : associated->absent) publishedInputs->configurationInputs.push_back({file, {}, true});
           for (const auto &output : publication.additionalOutputs)
             if (output.symbolicTarget) publishedInputs->artifactAliases.insert_or_assign(output.finalPath, *output.symbolicTarget);
         }

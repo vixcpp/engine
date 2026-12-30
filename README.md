@@ -588,6 +588,22 @@ linkage. Implicit library identity joins the existing receipt; no second cache
 or persistent metadata-only trust is introduced. Surviving input witnesses remain
 available after publication. This does not assert that every potential archive
 reference was used or establish the complete high-level Windows backend.
+An explicit `NativeLinkInputRequest::optionalImportLibrary` may identify only
+its command's DLL `/IMPLIB` output. Owned completion records its actual presence
+or absence; exports alone do not determine presence across compatible linkers.
+Publication binds this evidence into the existing associated-output receipt,
+retires an obsolete file in the declared output slot when absence is observed,
+and retains absence in returned input snapshots. An unexpected output after
+completion invalidates publication. Required images, PDBs and maps remain
+required. Output destinations cannot collide, including Windows ordinal case
+aliases. File retirement never removes a directory or traverses an old alias.
+`NativeAssociatedArtifactKind::debug_database` admits a matching owned PDB up to
+1 GiB with bounded streaming reads; import libraries, maps and ordinary ancillary
+files have a 64 MiB limit. Non-default associated roles require matching native LINK
+evidence. Published import libraries must be target-compatible archives; known
+DLL-name contradictions fail, and the linked/published image basename must
+agree. Descriptor-only import libraries can lack short import-name evidence;
+owned command provenance is retained without claiming complete ABI validation.
 
 On Windows, the compiler identity observer uses an owned metadata translation
 unit, `sourceDependencies` 1.2 and a produced COFF object. Two successful
