@@ -95,8 +95,8 @@ namespace vix::engine
                        TemporaryFiles &temporary, std::string &diagnostic)
     {
       nlohmann::json document{{"format", 1},
-                              {"source", source.string()},
-                              {"destination", destination.string()},
+                              {"source", detail::artifact_publication_path_text(source)},
+                              {"destination", detail::artifact_publication_path_text(destination)},
                               {"sha256", digests}};
       const fs::path pending = temporary_path(path.parent_path());
       temporary.paths.push_back(pending);
@@ -152,8 +152,8 @@ namespace vix::engine
         if (!loaded) return false;
         const auto &document = *loaded;
         if (document.at("format").get<int>() != 1 ||
-            document.at("source").get<std::string>() != source.string() ||
-            document.at("destination").get<std::string>() != destination.string())
+            document.at("source").get<std::string>() != detail::artifact_publication_path_text(source) ||
+            document.at("destination").get<std::string>() != detail::artifact_publication_path_text(destination))
           return false;
         const auto listed = document.at("sha256").get<std::set<std::string>>();
         if (listed.empty()) return false;
@@ -259,14 +259,14 @@ namespace vix::engine
         const auto digest = digestFile(source);
         if (!digest)
         {
-          diagnostic = "SDK-managed runtime library is unavailable: " + source.string();
+          diagnostic = "SDK-managed runtime library is unavailable: " + detail::artifact_publication_path_text(source);
           return false;
         }
         const auto expected = bundle.expectedDigests.find(name);
         if (expected == bundle.expectedDigests.end() || expected->second != *digest)
         {
           diagnostic = "SDK-managed runtime library no longer matches verified SDK metadata: " +
-                       source.string();
+                       detail::artifact_publication_path_text(source);
           return false;
         }
         digests.emplace(name, *digest);

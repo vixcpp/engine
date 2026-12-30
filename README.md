@@ -1672,6 +1672,37 @@ artifact = "vendor/payload.data"
 runtime = { name = "libprovider.so.1", system = ["libc.so.6"] }
 ```
 
+Windows shared imports pair the COFF import library with its DLL explicitly:
+
+```toml
+[[targets]]
+name = "provider"
+kind = "shared"
+artifact = "vendor/provider.lib"
+runtime = { name = "provider.dll", file = "vendor/provider.dll", system = ["KERNEL32.dll"] }
+```
+
+`runtime.file` is supported only for Windows; both paths follow the same source
+ownership policy. The import archive and DLL must match the selected machine.
+Known import-library DLL names must match the declaration, and the runtime file
+must be a PE DLL. Import metadata is not proof of universal C++ ABI compatibility.
+macOS imports use the dylib as `artifact`, with a flat `runtime.name` matching
+its `@rpath/` or `@loader_path/` install name. Their declared non-platform
+providers must belong to the same transitive closure. Weak Mach-O references
+remain recorded as optional evidence rather than mandatory providers.
+
+`inspect_native_runtime` normalizes bounded ELF, Mach-O and PE loader evidence
+without opening referenced libraries. `prepare_native_runtime_environment`
+composes a child-only search path using the command's explicit overrides and
+inheritance policy. Windows uses `PATH`, macOS `DYLD_LIBRARY_PATH`, and ELF hosts
+`LD_LIBRARY_PATH`. No global environment is changed. Windows planned artifacts
+expose their private imported runtime directories for execution frontends.
+Host generators consume those directories through the same process command;
+a Windows built host tool also retains the selected host toolchain's `PATH`
+unless the generator explicitly overrides it. External generators keep their
+existing explicit environment allowlist. These policies do not sandbox a
+loader, authenticate system DLLs, or provision missing runtimes.
+
 ELF metadata is bounded to 256 dynamic dependency names and 16 runtime search
 paths. Unterminated tables, multiple dynamic segments and inconsistent loader
 mappings are rejected before classification or runtime publication. An image
@@ -1735,8 +1766,8 @@ within the existing runtime publisher's 8192-byte limit. These limits also apply
 to verification after execution; an input growing beyond its bound is rejected.
 Shared imports require an explicit
 `artifact-role="host"` in host-tool closures; target imports never become host
-executables implicitly. Other object formats and platform-runtime policies are
-reserved for their respective native toolchain backends. External CMake projects
+executables implicitly. Unsupported object formats or unresolved platform
+runtime contracts are rejected explicitly. External CMake projects
 retain their authority; the native-to-CMake compatibility bridge continues to
 reject imports it cannot preserve.
 
@@ -1889,9 +1920,8 @@ the output directory entry is atomically replaced.
 
 Only self-contained archives are currently supported. Thin archives refer to
 external member files and are rejected until their complete input closure is
-represented. Imported shared libraries are also rejected until their runtime
-closure and publication policy are qualified. There is no implicit search for a
-system or Registry substitute. The CLI bridge for native projects requiring
+represented. Shared imports require the explicit runtime closure described
+above. There is no implicit search for a system or Registry substitute. The CLI bridge for native projects requiring
 CMake-config packages rejects imported inputs explicitly; its publication
 contract for those inputs is not qualified.
 

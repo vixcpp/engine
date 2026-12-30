@@ -35,6 +35,8 @@ namespace vix::engine::native
     // require the Mach-O MH_SIM_SUPPORT contract. Empty means unavailable.
     std::vector<NativeAppleBuildVersion> appleBuildVersions{};
     std::vector<NativeAppleLibraryReference> appleLibraries{};
+    // Observed Mach-O file type; absent for other formats.
+    std::optional<std::uint32_t> appleFileType{};
   };
   struct NativePeImage
   {

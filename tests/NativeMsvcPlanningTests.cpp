@@ -141,6 +141,41 @@ int engine_test_main(int argc, char **argv)
           std::any_of(restored.tasks.begin(), restored.tasks.end(), [](const auto &task) { return task.id == "link:library"; }),
           "restored object did not invalidate the published DLL or missed its object cache");
       auto final = makePlan(); require(final.valid() && final.tasks.empty(), "restored state did not become incrementally reusable");
+      if (std::string_view{profile} == "release")
+      {
+        fs::create_directory(owner / "prebuilt");
+        fs::copy_file(build / "library.dll", owner / "prebuilt/library.dll");
+        fs::copy_file(build / "library.dll.lib", owner / "prebuilt/library.lib");
+        fs::copy_file(build / "extra.lib", owner / "prebuilt/extra.lib");
+        auto imports = project;
+        imports.targets[0].sources.clear(); imports.targets[0].artifact = "prebuilt/library.lib";
+        imports.targets[0].runtime = n::NativeImportedRuntime{"library.dll", {}, "prebuilt/library.dll"};
+        imports.targets[1].sources.clear(); imports.targets[1].artifact = "prebuilt/extra.lib";
+        n::NativeTarget local; local.name = "local"; local.kind = n::TargetKind::shared_library; local.sources = {"local.cpp"};
+        imports.targets.push_back(local);
+        write(owner / "local.cpp", "extern \"C\" __declspec(dllexport) int local_value(){return 0;}extern \"C\" int _DllMainCRTStartup(void*,unsigned long,void*){return 1;}\n");
+        write(owner / "consumer.cpp", "extern \"C\" __declspec(dllimport) int value();extern \"C\" __declspec(dllimport) int local_value();extern \"C\" void mainCRTStartup(){volatile int result=value()+local_value();(void)result;}\n");
+        imports.targets[2].sources = {"consumer.cpp"};
+        imports.targets[2].uses.push_back({n::UsageVisibility::private_, "local"});
+        const auto importBuild = root / "import consumer";
+        const auto planImports = [&] {
+          return n::plan_native_project(imports, owner, importBuild, text(compiler), "controlled-clang-cl-observation", "release",
+              SanitizerMode::None, "app", {}, {}, {}, nullptr, &cIdentity, nullptr, nullptr, &environment,
+              n::NativeBuildRole::target, &controls, {}, nullptr, &identity);
+        };
+        auto imported = planImports(); run(imported);
+        const auto executable = std::find_if(imported.artifacts.begin(), imported.artifacts.end(), [](const auto &artifact) { return artifact.target == "app"; });
+        require(executable != imported.artifacts.end() && executable->runtimeLibraryDirectories.size() == 1 &&
+            sha256_file(executable->runtimeLibraryDirectories.front() / "library.dll") == sha256_file(owner / "prebuilt/library.dll"),
+            "shared import did not preserve its verified DLL and execution search context");
+        auto repeated = planImports(); require(repeated.valid() && repeated.tasks.empty(), "unchanged shared imports performed new work");
+        imports.targets[0].runtime->name = "incorrect.dll";
+        const auto mismatch = planImports(); require(!mismatch.valid() && !mismatch.issues.empty() && mismatch.issues.front().find("DLL") != std::string::npos,
+            "import-library DLL identity contradiction was not rejected");
+        imports.targets[0].runtime->name = "library.dll"; imports.targets[0].runtime->file.reset();
+        const auto missingRuntime = planImports(); require(!missingRuntime.valid() && !missingRuntime.issues.empty() && missingRuntime.issues.front().find("runtime.file") != std::string::npos,
+            "Windows shared import silently acquired a DLL without a source locator");
+      }
     }
     std::cout << checks << " MSVC planner integration checks passed (Clang/lld cross build, no Windows execution)\n";
     return 0;

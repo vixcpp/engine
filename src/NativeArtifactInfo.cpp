@@ -194,14 +194,14 @@ namespace vix::engine::native
       bool machine(NativeObjectFormat format, std::optional<NativeArchitecture> architecture,
           std::optional<std::uint32_t> width, std::string order,
           std::vector<NativeAppleBuildVersion> appleVersions = {},
-          std::vector<NativeAppleLibraryReference> appleLibraries = {})
+          std::vector<NativeAppleLibraryReference> appleLibraries = {}, std::optional<std::uint32_t> appleFileType = {})
       {
         result.machineEvidenceComplete = result.machineEvidenceComplete && architecture.has_value() && width.has_value();
-        NativeMachineInfo entry{format, architecture, width, std::move(order), std::move(appleVersions), std::move(appleLibraries)};
+        NativeMachineInfo entry{format, architecture, width, std::move(order), std::move(appleVersions), std::move(appleLibraries), appleFileType};
         if (std::none_of(result.machines.begin(), result.machines.end(), [&](const auto &previous) {
               return previous.format == entry.format && previous.architecture == entry.architecture &&
                   previous.pointerBytes == entry.pointerBytes && previous.byteOrder == entry.byteOrder &&
-                  previous.appleBuildVersions == entry.appleBuildVersions && previous.appleLibraries == entry.appleLibraries;
+                  previous.appleBuildVersions == entry.appleBuildVersions && previous.appleLibraries == entry.appleLibraries && previous.appleFileType == entry.appleFileType;
             }))
         {
           if (result.machines.size() >= 256) return fail("native artifact exceeds its machine-variant inspection limit");
@@ -523,7 +523,7 @@ namespace vix::engine::native
                 return fail("native Mach-O simulator-support platform is incompatible");
           }
           return machine(NativeObjectFormat::macho, macho_arch(integer(bytes, 4, 4, little)), wide ? 8u : 4u,
-              little ? "little" : "big", std::move(versions), std::move(libraries));
+              little ? "little" : "big", std::move(versions), std::move(libraries), static_cast<std::uint32_t>(integer(bytes, 12, 4, little)));
         }
         if (magic32 == 0xbebafeca || magic32 == 0xbfbafeca || magic32 == 0xcafebabe || magic32 == 0xcafebabf)
         {
@@ -558,7 +558,7 @@ namespace vix::engine::native
                 return fail("native universal Mach-O member contradicts its declared CPU");
             auto sliceMachines = std::move(result.machines); result.machines = std::move(previousMachines);
             for (const auto &member : sliceMachines)
-              if (!machine(member.format, member.architecture, member.pointerBytes, member.byteOrder, member.appleBuildVersions, member.appleLibraries)) return false;
+              if (!machine(member.format, member.architecture, member.pointerBytes, member.byteOrder, member.appleBuildVersions, member.appleLibraries, member.appleFileType)) return false;
           }
           return true;
         }

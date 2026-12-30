@@ -2,6 +2,8 @@
 #include "NativeArtifactNaming.hpp"
 #include "NativePathBindings.hpp"
 #include "AndroidSdkLayout.hpp"
+#include "NativeEnvironmentValue.hpp"
+#include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/ArtifactPublication.hpp>
 #include <vix/engine/NativeBuildState.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -15,12 +17,21 @@ namespace vix::engine::native::detail
     constexpr std::uintmax_t libraryLimit = 64 * 1024 * 1024;
     // These are platform/compiler runtimes, not a fallback package provider.
     // Other backends must define their own explicit platform policy.
-    bool platform_runtime(std::string_view name, const NativeSourcePlatform &platform)
+    std::string runtime_key(std::string name, const NativeSourcePlatform &platform)
     {
-      if (platform.operatingSystem != NativeOperatingSystem::linux_) return false;
-      constexpr std::array names{"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
-          "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"};
-      return std::find(names.begin(), names.end(), name) != names.end();
+      if (platform.operatingSystem == NativeOperatingSystem::windows)
+        for (auto &value : name) if (value >= 'A' && value <= 'Z') value = static_cast<char>(value - 'A' + 'a');
+      return name;
+    }
+    std::optional<std::string> dependency_key(std::string_view name, const NativeSourcePlatform &platform)
+    {
+      if (platform.operatingSystem == NativeOperatingSystem::macos)
+      {
+        for (const auto prefix : {"@rpath/", "@loader_path/", "/usr/lib/"})
+          if (name.starts_with(prefix)) { name.remove_prefix(std::string_view{prefix}.size()); break; }
+      }
+      if (name.empty() || name.find_first_of("/\\:") != name.npos) return std::nullopt;
+      return runtime_key(std::string{name}, platform);
     }
     std::set<std::string> closure(const std::string &root,
         const std::map<std::string, const NativeTarget *> &targets)
@@ -79,7 +90,7 @@ namespace vix::engine::native::detail
     std::size_t visits = 0;
     std::string sdkIssue;
     const auto sdkPlatformRuntime = [&](std::string_view requested) {
-      if (platform.operatingSystem != NativeOperatingSystem::android) return platform_runtime(requested, platform);
+      if (platform.operatingSystem != NativeOperatingSystem::android) return native_platform_runtime_name(requested, platform);
       const std::string name{requested};
       if (name == "libc++_shared.so")
       { sdkIssue = "libc++_shared.so requires an explicit deployable runtime provider"; return false; }
@@ -133,21 +144,38 @@ namespace vix::engine::native::detail
       for (const auto &system : declaration.system)
         if (!sdkPlatformRuntime(system))
         { fail(name, "unsupported platform runtime dependency: " + system + (sdkIssue.empty() ? "" : ": " + sdkIssue)); return {}; }
-      const auto [owner, unique] = names.emplace(declaration.name, name);
+      const auto [owner, unique] = names.emplace(runtime_key(declaration.name, platform), name);
       if (!unique)
       { fail(name, "runtime loader name conflicts with provider " + owner->second); return {}; }
       if (plan.sdkUsage)
         for (const auto &[component, runtime] : plan.sdkUsage->managedRuntimeNames)
-          if (runtime == declaration.name)
+          if (runtime_key(runtime, platform) == runtime_key(declaration.name, platform))
           { fail(name, "runtime loader name conflicts with resolved SDK provider " + component); return {}; }
       for (const auto &other : selected)
       {
         const auto &local = *targets.at(other);
         if (!local.artifact && local.kind == TargetKind::shared_library &&
-            linux_native_artifact_names(local).runtime == declaration.name)
+            runtime_key(native_artifact_names(local, *platform.operatingSystem).runtime, platform) == runtime_key(declaration.name, platform))
         { fail(name, "runtime loader name conflicts with compiled target " + other); return {}; }
       }
-      const auto file = (plan.projectRoot / *target.artifact).lexically_normal();
+      const bool windows = platform.operatingSystem == NativeOperatingSystem::windows;
+      if (windows != declaration.file.has_value())
+      { fail(name, windows ? "Windows shared imports require runtime.file for the DLL and artifact for its import library" :
+          "a separate runtime.file is supported only for a Windows import library"); return {}; }
+      const auto linkFile = (plan.projectRoot / native_environment_path(*target.artifact)).lexically_normal();
+      const auto file = windows ? (plan.projectRoot / native_environment_path(*declaration.file)).lexically_normal() : linkFile;
+      if (windows)
+      {
+        const auto beforeImport = observations.sha256_file_identity_bounded(linkFile, libraryLimit);
+        const auto imports = inspect_native_artifact(linkFile);
+        const auto afterImport = sha256_file_bounded(linkFile, libraryLimit);
+        if (!beforeImport || beforeImport != afterImport || !retain(plan, linkFile, *beforeImport, true) ||
+            !native_artifact_target_issue(imports, platform).empty() || !imports.archive || imports.machines.empty() ||
+            std::any_of(imports.machines.begin(), imports.machines.end(), [](const auto &machine) { return machine.format != NativeObjectFormat::coff; }) ||
+            std::any_of(imports.coffImportLibraries.begin(), imports.coffImportLibraries.end(),
+                [&](const auto &dll) { return runtime_key(dll, platform) != runtime_key(declaration.name, platform); }))
+        { fail(name, "Windows import library contradicts its declared DLL or target architecture"); return {}; }
+      }
       std::error_code error;
       const auto size = fs::file_size(file, error);
       if (error || size > libraryLimit || size > 256 * 1024 * 1024 - total)
@@ -155,16 +183,19 @@ namespace vix::engine::native::detail
       total += size;
       const auto before = observations.sha256_file_identity_bounded(file, libraryLimit);
       std::string diagnostic;
-      const auto dynamic = before ? inspect_elf_dynamic(file, platform, diagnostic) : std::nullopt;
+      const auto dynamic = before ? inspect_native_runtime(file, platform, diagnostic) : std::nullopt;
       // A fresh observation must not reuse evidence preceding binary inspection.
       const auto after = sha256_file_bounded(file, libraryLimit);
       if (!before || !after || before != after || !dynamic)
-      { fail(name, "cannot verify shared import ELF metadata and content: " + diagnostic); return {}; }
-      if (!dynamic->sharedLibrary || dynamic->soname != declaration.name)
-      { fail(name, "shared ELF SONAME does not match its declared runtime name"); return {}; }
+      { fail(name, "cannot verify shared import runtime metadata and content: " + diagnostic); return {}; }
+      const auto identity = platform.operatingSystem == NativeOperatingSystem::macos ? "@rpath/" + declaration.name : declaration.name;
+      if (!dynamic->sharedLibrary || (!windows && dynamic->name != identity &&
+          !(platform.operatingSystem == NativeOperatingSystem::macos && dynamic->name == "@loader_path/" + declaration.name)))
+      { fail(name, platform.operatingSystem == NativeOperatingSystem::linux_ || platform.operatingSystem == NativeOperatingSystem::android ?
+          "shared ELF SONAME does not match its declared runtime name" : "shared image loader identity does not match its declared runtime name"); return {}; }
       for (const auto &search : dynamic->searchPaths)
-        if (search != "$ORIGIN")
-        { fail(name, "shared imports permit only an absent search path or exactly $ORIGIN"); return {}; }
+        if (search != (platform.operatingSystem == NativeOperatingSystem::macos ? "@loader_path" : "$ORIGIN"))
+        { fail(name, "shared import search paths must be absent or exactly relative to its loader directory"); return {}; }
       if (!retain(plan, file, *after, true))
       { fail(name, "cannot retain the verified shared import contents and locator"); return {}; }
       libraries.emplace(name, ImportedRuntimeLibrary{file, *after, declaration, *dynamic});
@@ -179,12 +210,17 @@ namespace vix::engine::native::detail
           if (target.kind == TargetKind::shared_library && !target.artifact)
           { fail(name, "shared import dependencies must be imported providers, not pending compiled targets"); return {}; }
           if (const auto imported = libraries.find(dependency); imported != libraries.end())
-            provided.insert(imported->second.declaration.name);
+            provided.insert(runtime_key(imported->second.declaration.name, platform));
         }
-      for (const auto &needed : library.dynamic.needed)
-        if (!provided.contains(needed) &&
-            std::find(library.declaration.system.begin(), library.declaration.system.end(), needed) == library.declaration.system.end())
-        { fail(name, "ELF dependency is absent from the declared runtime closure: " + needed); return {}; }
+      for (const auto &needed : library.dynamic.dependencies)
+      {
+        const auto key = dependency_key(needed, platform);
+        const bool system = key && std::any_of(library.declaration.system.begin(), library.declaration.system.end(),
+            [&](const auto &entry) { return runtime_key(entry, platform) == *key; });
+        if (!key || (!provided.contains(*key) && !system) ||
+            (platform.operatingSystem == NativeOperatingSystem::macos && needed.starts_with("/usr/lib/") && !system))
+        { fail(name, "image dependency is absent from the declared runtime closure: " + needed); return {}; }
+      }
     }
     return libraries;
   }
@@ -211,8 +247,10 @@ namespace vix::engine::native::detail
     { plan.issues.push_back("imported runtime publication failed: " + diagnostic); return {}; }
     const auto directory = plan.buildRoot / ".vix-runtime" / bundle.fingerprint;
     NativeBuildPlan::RuntimeRequirement requirement;
-    requirement.artifact = plan.buildRoot / linux_native_artifact_names(*targets.at(consumer)).primary;
-    requirement.searchPath = "$ORIGIN/" + directory.lexically_relative(plan.buildRoot).generic_string();
+    requirement.artifact = plan.buildRoot / native_artifact_names(*targets.at(consumer), *platform.operatingSystem).primary;
+    if (platform.operatingSystem != NativeOperatingSystem::windows)
+      requirement.searchPath = std::string{platform.operatingSystem == NativeOperatingSystem::macos ? "@loader_path/" : "$ORIGIN/"} +
+          directory.lexically_relative(plan.buildRoot).generic_string();
     requirement.directory = directory;
     requirement.machinePlatform = platform;
     for (const auto &[name, source] : bundle.libraries)

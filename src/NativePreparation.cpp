@@ -5,6 +5,7 @@
 #include <vix/engine/InterruptionScope.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeRuntime.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/env/Get.hpp>
@@ -212,7 +213,8 @@ namespace vix::engine
         {
           const auto &target = targets.at(name)->target;
           if (target.artifact || target.kind == native::TargetKind::interface_library) continue;
-          const auto names = native::detail::linux_native_artifact_names(target, name);
+          if (!hostPlatform.operatingSystem) { fail(result, "host artifact naming requires an observed operating system"); return result; }
+          const auto names = native::detail::native_artifact_names(target, *hostPlatform.operatingSystem, name);
           if (!native::detail::reserve_native_artifact_names(names, root, destinations))
           { fail(result, "host artifacts have conflicting output/alias filenames across preparation stages: " + target.name + ".output-name"); return result; }
         }
@@ -398,6 +400,21 @@ namespace vix::engine
           const auto artifact = hostArtifacts.find(resolved.hostTarget);
           if (artifact == hostArtifacts.end()) { fail(result, "generator host tool was not published: " + declaration.name); return result; }
           tool = artifact->second.path;
+          process::Command runtime;
+          runtime.environment = task.environment; runtime.inheritEnvironment = false;
+          if (hostPlatform.operatingSystem == native::NativeOperatingSystem::windows)
+          {
+            // Built host tools need the selected developer runtime search path.
+            // External generators retain their explicit environment allowlist.
+            const native::NativeToolchainEnvironment overrides{runtime.environment};
+            if (!overrides.value("PATH"))
+              if (const auto path = hostEnvironment.value("PATH")) runtime.environment.emplace_back("PATH", *path);
+          }
+          std::string runtimeIssue;
+          if (!native::prepare_native_runtime_environment(runtime, hostPlatform.operatingSystem,
+              artifact->second.runtimeLibraryDirectories, runtimeIssue))
+          { fail(result, "generator host runtime: " + runtimeIssue); return result; }
+          task.environment = std::move(runtime.environment);
         }
         else if (tool.is_relative() && tool.has_parent_path()) tool = resolved.sourceRoot / tool;
         task.command = {path_text(tool)}; task.command.insert(task.command.end(), declaration.arguments.begin(), declaration.arguments.end());

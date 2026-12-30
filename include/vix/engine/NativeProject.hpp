@@ -316,6 +316,8 @@ namespace vix::engine::native
   {
     std::string name; // Runtime loader identity, verified against the binary.
     std::vector<std::string> system; // Explicit platform-runtime dependencies.
+    // Separate runtime image for a Windows import-library artifact.
+    std::optional<std::string> file{};
   };
 
   struct NativePathDefinition

@@ -3,6 +3,7 @@
 #include "../src/NativeDriverLinkInputs.hpp"
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/NativeRuntime.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/env/Get.hpp>
@@ -127,6 +128,69 @@ namespace
         return reference.kind == n::NativeAppleLibraryKind::load && reference.name == "/usr/lib/libselection-so.dylib";
       });
     }), "the real LLVM linker disagreed with the observed .so-before-later-dylib lookup");
+  }
+  void imported_runtime_fixture(NativeBuildRequest request, const fs::path &linker)
+  {
+    Root root;
+    fs::create_directory(root.path / "prebuilt");
+    const auto leaf = root.path / "prebuilt/leaf.data", provider = root.path / "prebuilt/provider.data";
+    write(root.path / "leaf.cpp", "extern \"C\" int leaf(){return 41;}\n");
+    write(root.path / "provider.cpp", "extern \"C\" int leaf();extern \"C\" int provider(){return leaf();}\n");
+    const auto buildLibrary = [&](const char *source, const fs::path &output, const char *identity, bool usesLeaf) {
+      process::Command command;
+      command.argv = {request.compiler, "-nostdlib", "-dynamiclib", "-fuse-ld=" + linker.string(),
+          "-Wl,-fixup_chains,-install_name,@rpath/" + std::string{identity}, (root.path / source).string()};
+      if (usesLeaf) command.argv.push_back(leaf.string());
+      command.argv.insert(command.argv.end(), {"-o", output.string()}); command.workingDirectory = root.path;
+      process::ObservationOptions options; options.timeout = std::chrono::seconds{20}; options.standardInput = std::string_view{};
+      options.retainedBytes = 1024 * 1024; options.ownProcessGroup = true; options.retireDescendantsOnExit = true;
+      const auto result = process::observe(command, options);
+      if (result.exitCode != 0) std::cerr << result.stdoutEvidence << result.stderrEvidence;
+      require(result.started && result.exitCode == 0 && result.captureComplete && result.evidenceComplete &&
+          result.inputComplete && !result.interrupted && !result.timedOut, "cannot produce real imported Mach-O fixture");
+    };
+    buildLibrary("leaf.cpp", leaf, "libleaf.dylib", false);
+    buildLibrary("provider.cpp", provider, "libprovider.dylib", true);
+    write(root.path / "main.c", "int provider(void);int main(void){return provider();}\n");
+    write(root.path / "vix.toml", R"(format=2
+[project]
+name="apple-shared-imports"
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.c"]
+uses={private=["provider"]}
+[[targets]]
+name="provider"
+kind="shared"
+artifact="prebuilt/provider.data"
+runtime={name="libprovider.dylib",system=[]}
+uses={private=["leaf"]}
+[[targets]]
+name="leaf"
+kind="shared"
+artifact="prebuilt/leaf.data"
+runtime={name="libleaf.dylib",system=[]}
+)");
+    request.projectRoot = root.path; request.target = "app"; request.controls = {};
+    const auto built = Engine{}.build(request); check(built);
+    require(built.plan.runtimeRequirements.size() == 1 && built.plan.runtimeRequirements.front().names.size() == 2,
+        "Mach-O shared imports lost their transitive runtime closure");
+    const auto &runtime = built.plan.runtimeRequirements.front();
+    require(sha256_file(runtime.directory / "libprovider.dylib") == sha256_file(provider) &&
+        sha256_file(runtime.directory / "libleaf.dylib") == sha256_file(leaf), "Mach-O runtime publication changed imported bytes");
+    std::string issue;
+    const auto dynamic = n::inspect_native_runtime(artifact(built, "app"), runtime.machinePlatform, issue);
+    require(dynamic && n::native_runtime_has_search_path(*dynamic, runtime.machinePlatform, runtime.searchPath),
+        "Mach-O consumer lost its private loader search path");
+    const auto warm = Engine{}.build(request); check(warm);
+    require(warm.execution.tasksRun == 0, "unchanged imported Mach-O graph repeated work");
+    auto invalid = read(root.path / "vix.toml");
+    invalid.replace(invalid.find("name=\"libleaf.dylib\""), std::string_view{"name=\"libleaf.dylib\""}.size(), "name=\"incorrect.dylib\"");
+    write(root.path / "vix.toml", invalid);
+    const auto rejected = Engine{}.build(request);
+    require(!rejected.success() && rejected.execution.tasksRun == 0 && rejected.diagnostic.find("loader identity") != std::string::npos,
+        "contradictory imported dylib identity reached compiler/linker execution");
   }
   void sdk_fixture(NativeBuildRequest request, const fs::path &linker, bool json = false)
   {
@@ -280,7 +344,7 @@ int main(int argc, char **argv)
     std::string testCase;
     if (argc == 1)
       if (const auto selected = vix::env::get("VIX_ENGINE_TEST_APPLE_CASE")) testCase = selected.value();
-    if (!testCase.empty() && testCase != "all" && testCase != "sdk" && testCase != "sdk-json" && testCase != "driver-search")
+    if (!testCase.empty() && testCase != "all" && testCase != "sdk" && testCase != "sdk-json" && testCase != "driver-search" && testCase != "imports")
       throw std::runtime_error("unsupported native Apple regression case");
     const bool sdkOnly = testCase == "sdk" || testCase == "sdk-json", searchOnly = testCase == "driver-search";
     if (argc > 1)
@@ -314,7 +378,7 @@ int main(int argc, char **argv)
     // LLVM's installed multi-driver dispatches by argv[0]. Preserve its owned
     // Darwin role alias, even when the executable image itself is named lld.
     fs::create_symlink(VIX_ENGINE_TEST_APPLE_LINKER, linker);
-    if (!sdkOnly) driver_library_search(linker);
+    if (!sdkOnly && testCase != "imports") driver_library_search(linker);
     if (searchOnly) { std::cout << "Darwin library-search cases passed; no target execution\n"; return 0; }
     ld.set("-nostdlib -Wl,-fixup_chains -fuse-ld=" + std::string{"\""} + linker.string() + "\"");
     write(root.path / "vix.toml", R"(format=2
@@ -380,6 +444,7 @@ default-build=false
       NativeBuildRequest request; request.projectRoot = root.path; request.compiler = compiler.string(); request.cCompiler = cCompiler.string();
       request.targetTriple = triple; request.target = "app"; request.profile = "release"; request.jobs = 2;
       if (sdkOnly) { sdk_fixture(request, linker, testCase == "sdk-json"); continue; }
+      if (testCase == "imports") { imported_runtime_fixture(request, linker); continue; }
       const auto first = Engine{}.build(request); check(first); const auto output = artifact(first, "app");
       const auto expected = n::native_source_platform_from_compiler_target(triple);
       for (const auto &file : first.plan.artifacts)
@@ -469,7 +534,7 @@ default-build=false
       sdk_fixture(request, linker);
       sdk_fixture(request, linker, true);
     }
-    std::cout << (sdkOnly ? "Synthetic x86-64/ARM64 SDK cases passed" :
+    std::cout << (testCase == "imports" ? "Real transitive Mach-O shared imports passed" : sdkOnly ? "Synthetic x86-64/ARM64 SDK cases passed" :
         "Real x86-64/ARM64 Mach-O graphs, C/C++ archives, A-B-A, failed-link recovery and emission passed")
         << "; real Apple SDK and macOS execution NOT RUN\n";
     return 0;

@@ -16,6 +16,8 @@
 #endif
 namespace vix::engine::detail
 {
+  inline std::string artifact_publication_path_text(const std::filesystem::path &path)
+  { const auto bytes = path.u8string(); return {bytes.begin(), bytes.end()}; }
   inline std::string artifact_directory_lock_key(const std::string &value)
   {
     std::uint64_t hash = 1469598103934665603ull;
@@ -37,7 +39,7 @@ namespace vix::engine::detail
     explicit ArtifactDirectoryLock(const std::filesystem::path &directory)
     {
 #ifdef _WIN32
-      const auto key = artifact_directory_lock_key(directory.string());
+      const auto key = artifact_directory_lock_key(artifact_publication_path_text(directory));
       const std::wstring name = L"Local\\VixStandaloneOutput-" + std::wstring(key.begin(), key.end());
       handle = CreateMutexW(nullptr, FALSE, name.c_str());
       const DWORD acquired = handle ? WaitForSingleObject(handle, INFINITE) : WAIT_FAILED;

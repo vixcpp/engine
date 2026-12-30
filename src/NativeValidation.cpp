@@ -450,6 +450,9 @@ namespace vix::engine::native
             !validStem(target.runtime->name) || target.runtime->system.size() > 32)
           add(result, ProjectValidationCode::invalid_imported_target, target.name + ".runtime",
               "runtime requires a format-2 imported shared library, a portable loader name and at most 32 system names");
+        if (target.runtime->file && normalize_project_relative_path(*target.runtime->file).empty())
+          add(result, ProjectValidationCode::invalid_imported_target, target.name + ".runtime.file",
+              "runtime file must be relative, normalized, and remain inside the source project");
         std::set<std::string> systems;
         for (const auto &name : target.runtime->system)
           if (!validStem(name) || !systems.insert(name).second)
@@ -801,6 +804,7 @@ namespace vix::engine::native
           check(source, true, target.name + ".source-groups", "source", *selected);
       }
       if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact", requireImports);
+      if (target.runtime && target.runtime->file) check(*target.runtime->file, true, target.name + ".runtime.file", "imported runtime", requireImports);
       for (const auto &group : target.includes)
         for (const auto &include : group.paths) check(include, false, target.name);
       if (target.platformRequirements.size() <= 256)

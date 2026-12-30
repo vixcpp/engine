@@ -13,9 +13,9 @@ namespace vix::engine
   bool ElfDynamicInfo::needs_library(std::string_view name) const
   { return std::find(needed.begin(), needed.end(), name) != needed.end(); }
 
-  bool ElfDynamicInfo::has_search_path(std::string_view path) const
+  bool elf_dynamic_search_path_contains(std::span<const std::string> records, std::string_view path)
   {
-    for (const auto &listed : searchPaths)
+    for (const auto &listed : records)
     {
       std::size_t start = 0;
       while (start <= listed.size())
@@ -28,6 +28,8 @@ namespace vix::engine
     }
     return false;
   }
+  bool ElfDynamicInfo::has_search_path(std::string_view path) const
+  { return elf_dynamic_search_path_contains(searchPaths, path); }
   namespace
   {
     using Bytes = std::span<const unsigned char>;

@@ -15,6 +15,7 @@
 #include "NativeArchiveCommand.hpp"
 #include "MsvcNativeEnvironment.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/NativeRuntime.hpp>
 #include "NativePathDefinitions.hpp"
 #include "IncludeNamespace.hpp"
 #include "ArtifactPublicationPaths.hpp"
@@ -1184,7 +1185,8 @@ namespace vix::engine::native
     { plan.issues.push_back("WASI shared libraries and shared imports require an explicit dynamic-linking/runtime contract; select a static library or module"); return plan; }
     if (role == NativeBuildRole::target && std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return targets.at(name)->hostTool; }))
     { plan.issues.push_back("host-tool targets are built for the host through generator references, not as target artifacts"); return plan; }
-    if (cross && selectedPlatform.operatingSystem != NativeOperatingSystem::android && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+    if (cross && selectedPlatform.operatingSystem != NativeOperatingSystem::android && selectedPlatform.operatingSystem != NativeOperatingSystem::windows &&
+        selectedPlatform.operatingSystem != NativeOperatingSystem::macos && produceFinal && std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
         const auto &target = *targets.at(name); return target.artifact && target.kind == TargetKind::shared_library;
       }))
     { plan.issues.push_back("cross-target shared imports require target-aware runtime metadata, which is not yet supported"); return plan; }
@@ -2427,11 +2429,12 @@ namespace vix::engine::native
       }
       if (!plan.issues.empty())
         return false;
-      if (!importedRuntimeDirectory.empty())
+      if (!importedRuntimeDirectory.empty() && !msvc)
       {
         const auto relative = importedRuntimeDirectory.lexically_relative(plan.buildRoot);
-        linkLibraries.insert(linkLibraries.end(), {"-Xlinker", "-rpath", "-Xlinker", "$ORIGIN/" + relative.generic_string(),
-            "-Xlinker", "-rpath-link", "-Xlinker", detail::native_command_path(importedRuntimeDirectory)});
+        const bool apple = selectedPlatform.operatingSystem == NativeOperatingSystem::macos;
+        linkLibraries.insert(linkLibraries.end(), {"-Xlinker", "-rpath", "-Xlinker", std::string{apple ? "@loader_path/" : "$ORIGIN/"} + relative.generic_string(),
+            "-Xlinker", apple ? "-L" : "-rpath-link", "-Xlinker", detail::native_command_path(importedRuntimeDirectory)});
       }
       if (managedRuntimeNeeded && target.kind != TargetKind::static_library)
       {
@@ -2940,6 +2943,7 @@ namespace vix::engine::native
       {
         NativePlannedArtifact artifact{name, target.kind, targetOutput};
         for (const auto &alias : artifactNames.at(name).aliases) artifact.aliases.push_back(plan.buildRoot / alias);
+        if (msvc && !importedRuntimeDirectory.empty()) artifact.runtimeLibraryDirectories.push_back(importedRuntimeDirectory);
         plan.artifacts.push_back(std::move(artifact));
       }
       return true;
@@ -3179,6 +3183,8 @@ namespace vix::engine::native
       for (auto &source : target.configuredSources)
         source.input = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(source.input)).lexically_normal());
       if (target.artifact) *target.artifact = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(*target.artifact)).lexically_normal());
+      if (target.runtime && target.runtime->file)
+        *target.runtime->file = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(*target.runtime->file)).lexically_normal());
       target.uses = entry.resolvedUses;
       target.packageUses.clear();
       for (const auto &use : target.uses)
@@ -3445,11 +3451,30 @@ namespace vix::engine::native
       auto candidate = requirement.artifact;
       for (const auto &publication : plan.publications)
         if (publication.finalPath == candidate) { candidate = publication.temporaryPath; break; }
-      const auto dynamic = requirement.machinePlatform.operatingSystem && requirement.machinePlatform.architecture ?
-          inspect_elf_dynamic(candidate, requirement.machinePlatform, diagnostic) : inspect_elf_dynamic(candidate, diagnostic);
-      if (!dynamic || (std::any_of(requirement.names.begin(), requirement.names.end(),
-              [&](const auto &name) { return dynamic->needs_library(name); }) &&
-          !dynamic->has_search_path(requirement.searchPath)))
+      const auto dynamic = inspect_native_runtime(candidate, requirement.machinePlatform.operatingSystem ? requirement.machinePlatform : native_host_source_platform(), diagnostic);
+      const auto dependencyMatches = [&](std::string_view name) {
+        return std::any_of(dynamic->dependencies.begin(), dynamic->dependencies.end(), [&](const auto &dependency) {
+          return dependency == name || dependency == "@rpath/" + std::string{name} || dependency == "@loader_path/" + std::string{name};
+        });
+      };
+      bool unknownWindowsDependency = false;
+      if (dynamic && requirement.machinePlatform.operatingSystem == NativeOperatingSystem::windows)
+      {
+        const auto folded = [](std::string value) {
+          for (auto &character : value) if (character >= 'A' && character <= 'Z') character = static_cast<char>(character - 'A' + 'a');
+          return value;
+        };
+        for (const auto &needed : dynamic->dependencies)
+          if (!native_platform_runtime_name(needed, requirement.machinePlatform) &&
+              std::none_of(requirement.names.begin(), requirement.names.end(), [&](const auto &provided) { return folded(provided) == folded(needed); }) &&
+              std::none_of(plan.artifacts.begin(), plan.artifacts.end(), [&](const auto &provided) {
+                return provided.kind == TargetKind::shared_library && provided.path.parent_path() == requirement.artifact.parent_path() &&
+                    folded(detail::native_command_path(provided.path.filename())) == folded(needed);
+              }))
+            unknownWindowsDependency = true;
+      }
+      if (!dynamic || unknownWindowsDependency || (!requirement.searchPath.empty() && std::any_of(requirement.names.begin(), requirement.names.end(), dependencyMatches) &&
+          !native_runtime_has_search_path(*dynamic, requirement.machinePlatform.operatingSystem ? requirement.machinePlatform : native_host_source_platform(), requirement.searchPath)))
       {
         diagnostic = "native artifact does not preserve its declared imported runtime closure: " + detail::native_command_path(requirement.artifact) + ": " + diagnostic;
         discard_unpublished(); return false;

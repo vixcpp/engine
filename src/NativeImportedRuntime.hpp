@@ -3,6 +3,7 @@
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
+#include <vix/engine/NativeRuntime.hpp>
 namespace vix::engine::native::detail
 {
   struct ImportedRuntimeLibrary
@@ -10,7 +11,7 @@ namespace vix::engine::native::detail
     std::filesystem::path source;
     std::string sha256;
     NativeImportedRuntime declaration;
-    ElfDynamicInfo dynamic;
+    NativeRuntimeInfo dynamic;
   };
   using ImportedRuntimeLibraries = std::map<std::string, ImportedRuntimeLibrary>;
   // No downloads, process execution or SDK directory inventory. Inspect only

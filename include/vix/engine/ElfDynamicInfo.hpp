@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,6 +12,9 @@ namespace vix::engine::native { struct NativeSourcePlatform; }
 
 namespace vix::engine
 {
+  // Shared ELF path-list semantics; records can contain colon-separated entries.
+  [[nodiscard]] bool elf_dynamic_search_path_contains(std::span<const std::string> records, std::string_view path);
+
   struct ElfDynamicInfo
   {
     std::vector<std::string> needed;

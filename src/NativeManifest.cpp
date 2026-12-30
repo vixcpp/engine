@@ -290,8 +290,8 @@ namespace vix::engine::native
       {
         const auto field = path + ".runtime";
         const auto &value = as_table(*runtime, field);
-        strict_keys(value, {"name", "system"}, field);
-        target.runtime = NativeImportedRuntime{required_string(value, "name", field), generator_strings(value, "system", field)};
+        strict_keys(value, {"name", "system", "file"}, field);
+        target.runtime = NativeImportedRuntime{required_string(value, "name", field), generator_strings(value, "system", field), optional_string(value, "file", field)};
       }
       target.outputName = optional_string(table, "output-name", path);
       target.libraryPrefix = optional_string(table, "library-prefix", path);

@@ -114,6 +114,9 @@ namespace vix::engine::native
     // Relative same-directory aliases are published with the primary library.
     // Paths describe the complete set; the success receipt binds their targets.
     std::vector<std::filesystem::path> aliases{};
+    // Child-only loader search directories. A frontend executes host artifacts
+    // with these directories; cross builds do not imply host execution.
+    std::vector<std::filesystem::path> runtimeLibraryDirectories{};
   };
 
   struct NativeBuildPlan

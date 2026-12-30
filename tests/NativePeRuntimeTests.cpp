@@ -1,4 +1,5 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/NativeRuntime.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include <algorithm>
 #include <fstream>
@@ -44,6 +45,10 @@ int main()
         valid.peImages.front().exportName == "fixture.dll" &&
         valid.peImages.front().imports == std::vector<std::string>{"provider.dll", "delayed.dll"},
         "PE runtime import/export facts were not preserved");
+    std::string issue;
+    const auto runtime = n::inspect_native_runtime(file, {n::NativeOperatingSystem::windows, n::NativeArchitecture::x86_64}, issue);
+    require(runtime && runtime->sharedLibrary && runtime->name == "fixture.dll" &&
+        runtime->dependencies == std::vector<std::string>{"provider.dll", "delayed.dll"}, "normalized PE runtime evidence was lost");
     auto bytes = original; number(bytes, 150, 0x22, 2);
     require(inspect(bytes).valid() && !inspect(bytes).peImages.front().dynamicLibrary, "executable was classified as a DLL");
     bytes = original; number(bytes, 264, 0, 4); number(bytes, 268, 0, 4);
