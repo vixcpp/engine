@@ -289,6 +289,7 @@ namespace vix::engine::native
     bool append_requirements(const std::map<std::string, const NativeTarget *> &targets,
                              const std::string &name, std::set<std::string> &visited,
                              std::vector<std::string> &includes,
+                             std::set<std::string> &systemIncludes,
                              std::vector<std::string> &definitions, bool &threads,
                              CxxStandard projectStandard, CxxStandard &standard,
                              const std::map<std::string, std::optional<CStandard>> &ownerCMinima,
@@ -319,7 +320,10 @@ namespace vix::engine::native
           }
         for (const auto &group : target->includes)
           if (group.visibility != UsageVisibility::private_)
+          {
             includes.insert(includes.end(), group.paths.begin(), group.paths.end());
+            if (group.system) systemIncludes.insert(group.paths.begin(), group.paths.end());
+          }
         if (const auto generated = configuredIncludes.find(target->name); generated != configuredIncludes.end())
           for (const auto &group : generated->second)
             if (group.visibility != UsageVisibility::private_)
@@ -1954,6 +1958,7 @@ namespace vix::engine::native
       std::set<std::string> visitedRequirements;
       std::set<std::string> visitedSdkTargets, visitedSdkComponents;
       std::vector<std::string> includes, definitions;
+      std::set<std::string> systemIncludes;
       bool threads = false;
       const auto projectStandard = project.cxxStandard.value_or(CxxStandard::cxx20);
       auto cxxStandard = target.cxxStandard.value_or(projectStandard);
@@ -1975,7 +1980,10 @@ namespace vix::engine::native
       std::vector<std::string> sdkCompileOptions;
       for (const auto &group : target.includes)
         if (group.visibility != UsageVisibility::interface_)
+        {
           includes.insert(includes.end(), group.paths.begin(), group.paths.end());
+          if (group.system) systemIncludes.insert(group.paths.begin(), group.paths.end());
+        }
       if (const auto configured = configuredIncludes.find(name); configured != configuredIncludes.end())
         for (const auto &group : configured->second)
           if (group.visibility != UsageVisibility::interface_)
@@ -1994,7 +2002,7 @@ namespace vix::engine::native
         if (use.visibility != UsageVisibility::interface_)
         {
           std::string conflict;
-          if (!append_requirements(targets, use.target, visitedRequirements, includes, definitions, threads,
+          if (!append_requirements(targets, use.target, visitedRequirements, includes, systemIncludes, definitions, threads,
               projectStandard, cxxStandard, ownerCMinima, project.cStandard, cStandard, compile, hasCxx, conflict, configuredIncludes, pathDefinitions))
           { plan.issues.push_back("target " + name + ": " + conflict); return false; }
         }
@@ -2144,7 +2152,8 @@ namespace vix::engine::native
             .interproceduralOptimization = ipo,
             .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories,
             .sysroot = targetToolchain ? targetToolchain->sysroot : fs::path{},
-            .msvcEnvironment = msvcEnvironment ? &*msvcEnvironment : nullptr};
+            .msvcEnvironment = msvcEnvironment ? &*msvcEnvironment : nullptr,
+            .systemIncludePaths = &systemIncludes};
         const auto family = targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"};
         auto command = detail::make_native_compile_command(commandInput, family);
         if (!command.valid()) { plan.issues.push_back(command.issue); return false; }

@@ -1,4 +1,5 @@
 #include "GnuNativeCompileCommand.hpp"
+#include "NativeCompileRequirements.hpp"
 #include <set>
 
 namespace vix::engine::native::detail
@@ -6,6 +7,9 @@ namespace vix::engine::native::detail
   GnuNativeCompileCommand make_gnu_native_compile_command(const GnuNativeCompileInput &input)
   {
     GnuNativeCompileCommand result;
+    if (!valid_native_warning_options(input.options.gnuWarningOptions, false) ||
+        !valid_native_warning_options(input.options.msvcWarningOptions, true))
+    { result.issue = "invalid or excessive native warning-options"; return result; }
     if (input.options.msvcRuntime)
     { result.issue = "msvc-runtime requires the MSVC compiler dialect"; return result; }
     if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
@@ -31,7 +35,8 @@ namespace vix::engine::native::detail
     {
       const auto directory = (input.projectRoot / std::filesystem::path{std::u8string{include.begin(), include.end()}}).lexically_normal();
       if (!seen.insert(native_command_path(directory)).second) continue;
-      argv.insert(argv.end(), {"-I", native_command_path(directory)}); directories.push_back(directory);
+      const bool system = input.systemIncludePaths && input.systemIncludePaths->contains(include);
+      argv.insert(argv.end(), {system ? "-isystem" : "-I", native_command_path(directory)}); directories.push_back(directory);
     }
     if (input.sdkInclude && seen.insert(native_command_path(*input.sdkInclude)).second)
     { argv.insert(argv.end(), {"-I", native_command_path(*input.sdkInclude)}); directories.push_back(*input.sdkInclude); }
@@ -49,6 +54,7 @@ namespace vix::engine::native::detail
       for (const auto option : gnu_strict_warning_options)
         if (!isC || option != "-Wnon-virtual-dtor") argv.emplace_back(option);
     if (input.options.warningsAsErrors) argv.push_back(*input.options.warningsAsErrors ? "-Werror" : "-Wno-error");
+    argv.insert(argv.end(), input.options.gnuWarningOptions.begin(), input.options.gnuWarningOptions.end());
     if (input.options.assertions) argv.push_back(*input.options.assertions ? "-UNDEBUG" : "-DNDEBUG");
     if (input.extraArguments) argv.insert(argv.end(), input.extraArguments->begin(), input.extraArguments->end());
     if (input.extraIncludeDirectories) directories.insert(directories.end(), input.extraIncludeDirectories->begin(), input.extraIncludeDirectories->end());

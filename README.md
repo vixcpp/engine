@@ -1505,6 +1505,35 @@ through interface targets. Inherited policies combine deterministically
 own public policy overrides inherited policy; its private policy has final
 local priority without changing exports. Warnings remain nonfatal by default.
 
+Additional enabling warnings can be declared without introducing opaque driver
+arguments:
+
+```toml
+compile = { private = { warning-options = { gnu = ["-Wcast-align"], msvc = ["/we4242"] } } }
+system-includes = { public = ["third_party/provider/include"] }
+```
+
+`warning-options` selects the observed GNU-compatible or MSVC dialect. Each
+list, including the effective inherited list, is limited to 64 distinct scalar
+options. GNU lists accept enabling `-W...` names; MSVC lists accept `/Wall`,
+`/w1NNNN` through `/w4NNNN`, and `/weNNNN`. Suppression, forwarding, response
+files and other driver controls are rejected. The selected compiler determines
+which warning names exist and preserves its diagnostics for unsupported names.
+These additions apply to both C and C++
+sources of the target; choose names supported by its declared languages.
+Public/interface additions accumulate in deterministic dependency order,
+without duplicate flags. Flags for the other dialect are not passed to a tool.
+
+`system-includes` has the same private/public/interface visibility and contained
+source-path contract as `includes`. GNU-compatible commands use `-isystem`;
+MSVC uses `/external:I` and `/external:W0`. A directory declared both ways is
+treated as system, consistent with compiler search classification. This is a
+diagnostic treatment for explicitly identified third-party headers; it does not
+exclude their bytes or namespaces from dependency tracking. GNU commands retain
+`-MD`, and MSVC retains `/sourceDependencies`. Owned sources and ordinary include
+directories keep their normal warning policy. System paths can also occur in
+platform requirement groups. Neither field causes execution during parsing.
+
 Format 2 compile scopes also accept `msvc-runtime = "dynamic"`,
 `"dynamic-debug"`, `"static"`, or `"static-debug"`. These are exact CRT
 constraints (`/MD`, `/MDd`, `/MT`, `/MTd`) for both C and C++, independent of

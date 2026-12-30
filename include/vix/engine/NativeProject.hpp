@@ -141,6 +141,7 @@ namespace vix::engine::native
   {
     UsageVisibility visibility{UsageVisibility::private_};
     std::vector<std::string> paths;
+    bool system{false}; // Compiler diagnostic classification; still tracked inputs.
   };
 
   struct CompileDefinitions
@@ -191,6 +192,10 @@ namespace vix::engine::native
     std::optional<bool> warningsAsErrors{};
     std::optional<bool> assertions{}; // Initial NDEBUG state for C and C++.
     std::optional<NativeMsvcRuntime> msvcRuntime{}; // Constraint shared by C and C++ sources.
+    // Additional enabling warnings, selected by the observed compiler dialect.
+    // No file inputs, driver forwarding, warning suppression or stage controls.
+    std::vector<std::string> gnuWarningOptions{};
+    std::vector<std::string> msvcWarningOptions{};
     friend bool operator==(const NativeCompileOptions &, const NativeCompileOptions &) = default;
   };
 

@@ -7,6 +7,7 @@
 #include <vix/engine/DependencyFile.hpp>
 #include <filesystem>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +52,9 @@ namespace vix::engine::native::detail
     std::filesystem::path sysroot{};
     // Already resolved environment lookup roots; never injected as /I options.
     const MsvcCompilerEnvironment *msvcEnvironment{nullptr};
+    // Names are the same owned source locators as includes; this classification
+    // changes compiler diagnostics, never dependency or namespace observation.
+    const std::set<std::string> *systemIncludePaths{nullptr};
   };
 
   inline std::string_view native_compile_destinations_issue(const NativeCompileCommandInput &input)

@@ -78,6 +78,9 @@ namespace vix::engine::native
     void validate_usage(ProjectValidationResult &result, std::int64_t format,
         TargetKind kind, bool imported, const std::string &subject, const Requirements &usage)
     {
+      for (const auto &include : usage.includes)
+        if (include.system && format != 2)
+          add(result, ProjectValidationCode::invalid_compile_requirement, subject + ".system-includes", "system includes require format 2");
       for (const auto &requirement : usage.systemRequirements)
       {
         if (format != 2 || to_string(requirement.kind) == "unknown")
@@ -109,6 +112,10 @@ namespace vix::engine::native
         if (options.msvcRuntime && to_string(*options.msvcRuntime) == "unknown")
           add(result, ProjectValidationCode::invalid_compile_requirement, field + ".msvc-runtime",
               "MSVC runtime must be dynamic, dynamic-debug, static or static-debug");
+        if (!detail::valid_native_warning_options(options.gnuWarningOptions, false) ||
+            !detail::valid_native_warning_options(options.msvcWarningOptions, true))
+          add(result, ProjectValidationCode::invalid_compile_requirement, field + ".warning-options",
+              "warning options must be bounded, distinct enabling options of the declared compiler dialect");
         if (valid_visibility(requirement.visibility))
           if (const auto conflict = detail::merge_compile_options(options,
               compileScopes[static_cast<std::size_t>(requirement.visibility)], true))

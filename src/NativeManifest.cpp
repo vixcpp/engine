@@ -3,6 +3,7 @@
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/detail/ManifestReader.hpp>
 #include "CompilerTargetName.hpp"
+#include "NativeCompileRequirements.hpp"
 #include <algorithm>
 #include <limits>
 namespace vix::engine::native
@@ -42,21 +43,22 @@ namespace vix::engine::native
       return string_array(*node, path + "." + std::string(key));
     }
 
-    std::vector<IncludeRequirement> include_requirements(const Table &root, const std::string &path)
+    std::vector<IncludeRequirement> include_requirements(const Table &root, const std::string &path, bool system = false)
     {
-      const auto *node = root.get("includes");
+      const auto field = path + (system ? ".system-includes" : ".includes");
+      const auto *node = root.get(system ? "system-includes" : "includes");
       if (!node)
         return {};
-      const auto &table = as_table(*node, path + ".includes");
-      strict_keys(table, {"private", "public", "interface"}, path + ".includes");
+      const auto &table = as_table(*node, field);
+      strict_keys(table, {"private", "public", "interface"}, field);
       std::vector<IncludeRequirement> result;
       for (const auto &[key, visibility] : {std::pair{"private"sv, UsageVisibility::private_},
                                             std::pair{"public"sv, UsageVisibility::public_},
                                             std::pair{"interface"sv, UsageVisibility::interface_}})
       {
-        auto values = visibility_array(table, key, path + ".includes");
+        auto values = visibility_array(table, key, field);
         if (!values.empty() || table.contains(key))
-          result.push_back({visibility, std::move(values)});
+          result.push_back({visibility, std::move(values), system});
       }
       return result;
     }
@@ -109,7 +111,7 @@ namespace vix::engine::native
         {
           const auto field = path + ".compile." + std::string{key};
           const auto &values = as_table(*group, field);
-          strict_keys(values, {"exceptions", "rtti", "pic", "warnings", "warnings-as-errors", "assertions", "msvc-runtime"}, field);
+          strict_keys(values, {"exceptions", "rtti", "pic", "warnings", "warnings-as-errors", "warning-options", "assertions", "msvc-runtime"}, field);
           NativeCompileOptions options;
           const auto boolean = [&](std::string_view name) -> std::optional<bool> {
             const auto *value = values.get(name);
@@ -119,6 +121,21 @@ namespace vix::engine::native
           };
           options.exceptions = boolean("exceptions"); options.rtti = boolean("rtti"); options.pic = boolean("pic");
           options.warningsAsErrors = boolean("warnings-as-errors"); options.assertions = boolean("assertions");
+          if (const auto *extra = values.get("warning-options"))
+          {
+            const auto extraField = field + ".warning-options";
+            const auto &dialects = as_table(*extra, extraField);
+            strict_keys(dialects, {"gnu", "msvc"}, extraField);
+            if (dialects.empty()) fail(ParseErrorCode::invalid_value, extraField, "expected an explicit compiler dialect", extra);
+            for (const auto &[name, destination] : {std::pair{"gnu", &options.gnuWarningOptions}, std::pair{"msvc", &options.msvcWarningOptions}})
+              if (const auto *optionNode = dialects.get(name))
+              {
+                *destination = string_array(*optionNode, extraField + "." + name);
+                if (!detail::valid_native_warning_options(*destination, std::string_view{name} == "msvc"))
+                  fail(ParseErrorCode::invalid_value, extraField + "." + name,
+                      "expected at most 64 distinct enabling warning options; inputs, suppression and driver controls are not permitted", optionNode);
+              }
+          }
           if (const auto warnings = optional_string(values, "warnings", field))
           {
             if (*warnings == "default") options.warnings = NativeWarningMode::default_;
@@ -317,7 +334,7 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "system-includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
       if (const auto *runtime = table.get("runtime"))
@@ -442,10 +459,11 @@ namespace vix::engine::native
           fail(ParseErrorCode::invalid_value, path + ".platform-requirements", "a target supports at most 256 platform requirement groups", groups);
       target.platformRequirements = table_array<NativePlatformRequirements>(table, "platform-requirements", path, false,
           [&](const Table &group, const std::string &field) {
-            strict_keys(group, {"when", "includes", "definitions", "system", "compile"}, field);
+            strict_keys(group, {"when", "includes", "system-includes", "definitions", "system", "compile"}, field);
             NativePlatformRequirements requirements;
             parse_platform_condition(required(group, "when", field), field, requirements.operatingSystems, requirements.architectures, &requirements.compilerTargets, &requirements.minimumAndroidApi);
             requirements.includes = include_requirements(group, field);
+            for (auto &include : include_requirements(group, field, true)) requirements.includes.push_back(std::move(include));
             requirements.definitions = definitions(group, field);
             requirements.systemRequirements = system_requirements(group, field);
             requirements.compileRequirements = compile_requirements(group, field);
@@ -490,6 +508,7 @@ namespace vix::engine::native
       if (const auto standard = optional_string(table, "cxx-standard", path))
         target.cxxStandard = standard_value(*standard, path + ".cxx-standard", table.get("cxx-standard"));
       target.includes = include_requirements(table, path);
+      for (auto &include : include_requirements(table, path, true)) target.includes.push_back(std::move(include));
       target.uses = internal_uses(table, path);
       target.definitions = definitions(table, path);
       target.compileRequirements = compile_requirements(table, path);

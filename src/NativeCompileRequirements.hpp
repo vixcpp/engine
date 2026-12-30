@@ -11,6 +11,40 @@
 
 namespace vix::engine::native::detail
 {
+  inline bool valid_native_warning_options(const std::vector<std::string> &values, bool msvc)
+  {
+    if (values.size() > 64) return false;
+    for (std::size_t index = 0; index < values.size(); ++index)
+    {
+      const std::string_view value = values[index];
+      if (std::find(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(index), value) !=
+          values.begin() + static_cast<std::ptrdiff_t>(index)) return false;
+      if (msvc)
+      {
+        if (value == "/Wall") continue;
+        if (value.size() != 7 || !value.starts_with("/w") ||
+            ((value[2] < '1' || value[2] > '4') && value[2] != 'e') ||
+            !std::all_of(value.begin() + 3, value.end(), [](char c) { return c >= '0' && c <= '9'; })) return false;
+      }
+      else if (value.size() <= 2 || value.size() > 128 || !value.starts_with("-W") ||
+          value.starts_with("-Wno-") || value == "-Wno" || value.starts_with("-Werror") || value == "-Wfatal-errors" ||
+          !std::all_of(value.begin() + 2, value.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '=';
+          })) return false;
+    }
+    return true;
+  }
+
+  inline void append_native_warning_options(const NativeCompileOptions &from, NativeCompileOptions &into)
+  {
+    const auto append = [](const auto &source, auto &destination) {
+      for (const auto &value : source)
+        if (std::find(destination.begin(), destination.end(), value) == destination.end()) destination.push_back(value);
+    };
+    append(from.gnuWarningOptions, into.gnuWarningOptions);
+    append(from.msvcWarningOptions, into.msvcWarningOptions);
+  }
   template <typename T>
   bool merge_compile_value(const std::optional<T> &from, std::optional<T> &into)
   {
@@ -31,6 +65,7 @@ namespace vix::engine::native::detail
     if (!merge_compile_value(from.msvcRuntime, into.msvcRuntime)) return "msvc-runtime";
     if (policies && !merge_compile_value(from.warnings, into.warnings)) return "warnings";
     if (policies && !merge_compile_value(from.warningsAsErrors, into.warningsAsErrors)) return "warnings-as-errors";
+    if (policies) append_native_warning_options(from, into);
     return std::nullopt;
   }
 
@@ -41,12 +76,14 @@ namespace vix::engine::native::detail
     };
     if (from.warnings && (!into.warnings || rank(*from.warnings) > rank(*into.warnings))) into.warnings = from.warnings;
     if (from.warningsAsErrors) into.warningsAsErrors = into.warningsAsErrors.value_or(false) || *from.warningsAsErrors;
+    append_native_warning_options(from, into);
   }
 
   inline void override_compile_policy(const NativeCompileOptions &from, NativeCompileOptions &into)
   {
     if (from.warnings) into.warnings = from.warnings;
     if (from.warningsAsErrors) into.warningsAsErrors = from.warningsAsErrors;
+    append_native_warning_options(from, into);
   }
 
   inline std::optional<std::size_t> untracked_compile_option(const std::vector<std::string> &options)

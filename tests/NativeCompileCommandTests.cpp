@@ -40,7 +40,7 @@ int main()
       "-DVALUE=41", "-DTEXT=\"literal;$<CONFIG>\"", "-pthread",
       "-fno-exceptions", "-fno-rtti", "-fno-strict-aliasing", "-fno-exceptions", "-fno-rtti",
       "-Wconversion", "-Wsign-conversion", "-Wfloat-conversion", "-Wshadow", "-Wunused-parameter",
-      "-Wnon-virtual-dtor", "-Wpedantic", "-Wno-error", "-MD", "-MP", "-MF", text(depfile),
+      "-Wnon-virtual-dtor", "-Wpedantic", "-Wformat=2", "-Wno-error", "-MD", "-MP", "-MF", text(depfile),
       "-MQ", text(object), "-c", text(source), "-o", text(object)};
   require(command.arguments == expected, "GNU object command changed its ordered argument contract");
   require(command.includeDirectories == std::vector<fs::path>{source.parent_path(), root / "include", root / "sdk with spaces", root / unicodeInclude},

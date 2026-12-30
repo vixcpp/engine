@@ -10,6 +10,9 @@ namespace vix::engine::native::detail
   inline NativeCompileCommand make_msvc_native_compile_command(const NativeCompileCommandInput &input)
   {
     NativeCompileCommand result;
+    if (!valid_native_warning_options(input.options.gnuWarningOptions, false) ||
+        !valid_native_warning_options(input.options.msvcWarningOptions, true))
+    { result.issue = "invalid or excessive native warning-options"; return result; }
     if (!input.sysroot.empty())
     { result.issue = "MSVC SDK selection requires its native environment, not a GNU sysroot option"; return result; }
     if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
@@ -67,11 +70,18 @@ namespace vix::engine::native::detail
       result.includeDirectories.insert(result.includeDirectories.end(), input.msvcEnvironment->prependIncludes.begin(),
           input.msvcEnvironment->prependIncludes.end());
     std::set<std::filesystem::path> seen;
-    const auto include = [&](const std::filesystem::path &directory) {
+    const auto include = [&](const std::filesystem::path &directory, bool system = false) {
       if (seen.insert(directory).second)
-      { arguments.push_back("/I" + native_command_path(directory)); result.includeDirectories.push_back(directory); }
+      { arguments.push_back((system ? "/external:I" : "/I") + native_command_path(directory)); result.includeDirectories.push_back(directory); }
     };
-    for (const auto &directory : input.includes) include(input.projectRoot / std::filesystem::path{std::u8string{directory.begin(), directory.end()}});
+    bool external = false;
+    for (const auto &directory : input.includes)
+    {
+      const bool system = input.systemIncludePaths && input.systemIncludePaths->contains(directory);
+      include(input.projectRoot / std::filesystem::path{std::u8string{directory.begin(), directory.end()}}, system);
+      external = external || system;
+    }
+    if (external) arguments.push_back("/external:W0");
     if (input.sdkInclude) include(*input.sdkInclude);
     for (const auto &definition : input.definitions) arguments.push_back("/D" + definition);
     arguments.insert(arguments.end(), sdk.arguments.begin(), sdk.arguments.end());
@@ -83,6 +93,7 @@ namespace vix::engine::native::detail
     }
     if (input.options.warnings == NativeWarningMode::strict) arguments.push_back("/Wall");
     if (input.options.warningsAsErrors) arguments.push_back(*input.options.warningsAsErrors ? "/WX" : "/WX-");
+    arguments.insert(arguments.end(), input.options.msvcWarningOptions.begin(), input.options.msvcWarningOptions.end());
     if (input.options.assertions) arguments.push_back(*input.options.assertions ? "/UNDEBUG" : "/DNDEBUG");
     if (input.options.msvcRuntime)
     {
