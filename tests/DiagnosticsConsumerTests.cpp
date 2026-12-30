@@ -54,6 +54,15 @@ int main(int argc, char **argv)
   check(msvc.batch.findings.size() == 1 &&
         msvc.batch.findings[0].identity == "compiler.undeclared_name" &&
         msvc.batch.findings[0].primary->line == 12);
+  const auto clangCl = d::analyze_compiler_output(
+    "C:\\project dir\\main.cpp(1,2): error: intentional toolchain check\r\n"
+    "C:\\project dir\\decl.hpp(7,3): note: candidate declared here\r\n"
+    "C:\\project dir\\main.cpp(4): warning: unused variable 'x' [-Wunused-variable]\r\n");
+  check(clangCl.batch.complete && clangCl.batch.findings.size() == 2);
+  check(clangCl.batch.findings[0].title == "intentional toolchain check" &&
+        clangCl.batch.findings[0].primary->line == 1 && clangCl.batch.findings[0].primary->column == 2);
+  check(clangCl.batch.findings[0].related.size() == 1 && clangCl.batch.findings[0].related[0].location.line == 7);
+  check(clangCl.batch.findings[1].severity == d::Severity::warning && !clangCl.batch.findings[1].primary->column);
   const auto appleClang = d::analyze_compiler_output(
     "/project with spaces/main.cpp:5:3: error: use of undeclared identifier 'missing'\n");
   check(appleClang.batch.findings.size() == 1 &&
@@ -75,15 +84,15 @@ int main(int argc, char **argv)
          remapped.original->line == 24);
   check(compiler.batch.findings[0].related[0].location.line == 2);
   check(d::remap_diagnostic(compiler.batch.findings[0], mappings) == 0);
-  d::SourceLocation invalid{"temporary.cpp", 0};
+  d::SourceLocation invalid{}; invalid.file = "temporary.cpp"; invalid.line = 0;
   check(!d::remap_location(invalid, mappings));
-  d::SourceLocation windows{"C:\\scratch dir\\generated.cpp", 2, 6};
+  d::SourceLocation windows{}; windows.file = "C:\\scratch dir\\generated.cpp"; windows.line = 2; windows.column = 6;
   check(d::remap_location(windows, {{"C:\\scratch dir\\generated.cpp",
     "mémoire:cell-1", 2, 3, 1, 4, 2}}));
   check(windows.file == "mémoire:cell-1" && windows.line == 3 &&
         windows.column == 4 && windows.original &&
         windows.original->column == 6);
-  d::SourceLocation outside{"C:\\scratch dir\\generated.cpp", 3, 6};
+  d::SourceLocation outside{}; outside.file = "C:\\scratch dir\\generated.cpp"; outside.line = 3; outside.column = 6;
   check(!d::remap_location(outside, {{"C:\\scratch dir\\generated.cpp",
     "memory", 2, 3, 1, 1, 1}}));
 

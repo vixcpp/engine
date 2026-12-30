@@ -139,7 +139,7 @@ namespace vix::diagnostics
     const std::regex &re_msvc_diag()
     {
       static const std::regex r(
-          R"(^(.*)\(([0-9]+)(?:,([0-9]+))?\):\s*(fatal error|error|warning)\s+([A-Z][0-9]+):\s*(.+)$)");
+          R"(^(.*)\(([0-9]+)(?:,([0-9]+))?\):\s*(fatal error|error|warning|note)(?:\s+([A-Z][0-9]+))?:\s*(.+)$)");
       return r;
     }
 
@@ -715,6 +715,18 @@ namespace vix::diagnostics
       return true;
     };
 
+    const auto retain_note = [&](const std::string &file, int lineNumber, int columnNumber,
+        const std::string &message, const std::string &rawLine) {
+      if (limits && limits->includeRelatedNotes && !out.empty() && is_real_file_location(file))
+      {
+        if (out.back().relatedNotes.size() < limits->relatedNotes && message.size() <= limits->messageBytes)
+          out.back().relatedNotes.push_back({file, lineNumber, columnNumber, message});
+        else result.complete = false;
+      }
+      if (!out.empty() && (looks_like_template_or_instantiation_note(message) || looks_like_macro_note(message)))
+        out.back().raw += "\n" + rawLine;
+    };
+
     const std::size_t inputSize = limits ? std::min(buildLog.size(), limits->inputBytes) : buildLog.size();
     if (limits && inputSize != buildLog.size()) result.complete = false;
     std::istringstream input(buildLog.substr(0, inputSize));
@@ -854,13 +866,20 @@ namespace vix::diagnostics
         if (lineNumber == 0 || (match[3].matched && columnNumber == 0))
         { if (limits) result.complete = false; continue; }
         const std::string severity = match[4].str();
+        const std::string message = (match[5].matched ? match[5].str() + ": " : std::string{}) + trim_copy(match[6].str());
+        if (is_note_severity(severity))
+        {
+          if (!resolve_pending_with_note(file, lineNumber, columnNumber, message, line))
+            retain_note(file, lineNumber, columnNumber, message, line);
+          continue;
+        }
         if (!is_error_severity(severity) &&
             !(limits && limits->includeWarnings && severity == "warning"))
           continue;
         discard_pending();
         if (!is_real_file_location(file)) continue;
         out.push_back(make_error(file, lineNumber, columnNumber, severity,
-          match[5].str() + ": " + trim_copy(match[6].str()),
+          message,
           join_recent_lines(recentLines), includeStack));
         out.back().relatedNotes = std::move(templateContext);
         templateContext.clear();
@@ -893,20 +912,7 @@ namespace vix::diagnostics
 
         if (is_note_severity(severity))
         {
-          if (limits && limits->includeRelatedNotes && !out.empty() &&
-              is_real_file_location(file))
-          {
-            if (out.back().relatedNotes.size() < limits->relatedNotes &&
-                message.size() <= limits->messageBytes)
-              out.back().relatedNotes.push_back({file, lineNumber, columnNumber, message});
-            else result.complete = false;
-          }
-          if (!out.empty() &&
-              (looks_like_template_or_instantiation_note(message) ||
-               looks_like_macro_note(message)))
-          {
-            out.back().raw += "\n" + line;
-          }
+          retain_note(file, lineNumber, columnNumber, message, line);
 
           continue;
         }
@@ -964,20 +970,7 @@ namespace vix::diagnostics
 
         if (is_note_severity(severity))
         {
-          if (limits && limits->includeRelatedNotes && !out.empty() &&
-              is_real_file_location(file))
-          {
-            if (out.back().relatedNotes.size() < limits->relatedNotes &&
-                message.size() <= limits->messageBytes)
-              out.back().relatedNotes.push_back({file, lineNumber, 0, message});
-            else result.complete = false;
-          }
-          if (!out.empty() &&
-              (looks_like_template_or_instantiation_note(message) ||
-               looks_like_macro_note(message)))
-          {
-            out.back().raw += "\n" + line;
-          }
+          retain_note(file, lineNumber, 0, message, line);
 
           continue;
         }
