@@ -18,6 +18,8 @@ int main()
 {
   using namespace vix::engine;
 
+  assert(std::find(gnu_strict_warning_options.begin(), gnu_strict_warning_options.end(), "-Wformat=2") != gnu_strict_warning_options.end());
+
   const auto debug = resolve_gnu_compilation_policy("debug", SanitizerMode::None);
   assert(contains(debug.compileOptions, "-O0"));
   assert(contains(debug.compileOptions, "-g"));

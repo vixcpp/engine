@@ -97,9 +97,9 @@ namespace vix::engine
   inline constexpr std::array<std::string_view, 2> msvc_default_warning_options{
       "/W4", "/wd4100"};
 
-  inline constexpr std::array<std::string_view, 7> gnu_strict_warning_options{
+  inline constexpr std::array<std::string_view, 8> gnu_strict_warning_options{
       "-Wconversion", "-Wsign-conversion", "-Wfloat-conversion", "-Wshadow",
-      "-Wunused-parameter", "-Wnon-virtual-dtor", "-Wpedantic"};
+      "-Wunused-parameter", "-Wnon-virtual-dtor", "-Wpedantic", "-Wformat=2"};
 
   enum class DefaultWarningMode { Enabled, Omitted };
   enum class CompilationLanguage { Cxx, C };
