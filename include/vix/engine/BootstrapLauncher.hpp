@@ -27,6 +27,8 @@ namespace vix::engine::bootstrap
   // A failed/interrupted operation has no completion receipt. Repeating the
   // operation never consumes its incomplete files. Tool processes are trusted,
   // as with ordinary compilation; this is not an execution sandbox.
+  // Native input witnesses span execution, supplementing byte verification so
+  // metadata-visible source/tool changes cannot be hidden by restored bytes.
   [[nodiscard]] LaunchResult launch(const Plan &plan,
       const std::filesystem::path &sourceRoot, const std::filesystem::path &stateRoot,
       const LaunchOptions &options = {});

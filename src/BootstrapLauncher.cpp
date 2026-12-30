@@ -5,6 +5,7 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include "MsvcArgumentFile.hpp"
 #include "NativeEnvironmentValue.hpp"
+#include "NativeInputObservation.hpp"
 #include "PhysicalPath.hpp"
 
 #include <chrono>
@@ -34,7 +35,21 @@ namespace vix::engine::bootstrap
       return detail::physical_relative_locator(path, root, 256).has_value();
     }
 
-    void verify(const Plan &plan, const fs::path &source, const fs::path &operation, const StopState &stop)
+    struct InputObservations
+    {
+      std::map<fs::path, std::string> records;
+      void check(const fs::path &path)
+      {
+        const auto current = detail::native_file_observation_identity(path);
+        if (!current) throw std::runtime_error("bootstrap native input observation is unavailable");
+        const auto [previous, inserted] = records.emplace(path, *current);
+        if (!inserted && previous->second != *current)
+          throw std::runtime_error("bootstrap input observation changed: " + path_to_utf8(path));
+      }
+    };
+
+    void verify(const Plan &plan, const fs::path &source, const fs::path &operation, const StopState &stop,
+        InputObservations &observations)
     {
       std::uintmax_t total = 0;
       for (const auto &input : plan.inputs)
@@ -43,11 +58,13 @@ namespace vix::engine::bootstrap
         const auto path = path_from_utf8(expand(input.path, source, operation));
         if (input.path.starts_with("@source@/") && !inside(fs::canonical(path), source))
           throw std::runtime_error("bootstrap source input escapes its declared root");
+        observations.check(path);
         const auto size = fs::file_size(path);
         if (size > maximumFileBytes || size > maximumInputBytes - total)
           throw std::runtime_error("bootstrap input exceeds its byte budget");
         total += size;
         const auto hash = sha256_file_bounded(path, maximumFileBytes);
+        observations.check(path);
         stop.check();
         if (!hash || *hash != input.sha256) throw std::runtime_error("bootstrap input identity mismatch: " + input.path);
       }
@@ -58,7 +75,9 @@ namespace vix::engine::bootstrap
         const auto path = path_from_utf8(expand(directory.path, source, operation));
         if (directory.path.starts_with("@source@") && !inside(fs::canonical(path), source))
           throw std::runtime_error("bootstrap namespace escapes its declared source root");
+        observations.check(path);
         const auto hash = directory_identity(path, &budget);
+        observations.check(path);
         if (!hash || *hash != directory.sha256) throw std::runtime_error("bootstrap include namespace changed: " + directory.path);
       }
       for (const auto &variable : plan.environment)
@@ -91,7 +110,8 @@ namespace vix::engine::bootstrap
       }
       if (result.operation.empty()) return fail("cannot create private bootstrap operation");
       fs::permissions(result.operation, fs::perms::owner_all, fs::perm_options::replace);
-      verify(plan, source, result.operation, stop);
+      InputObservations observations;
+      verify(plan, source, result.operation, stop, observations);
       std::map<std::string, std::string> produced;
       for (const auto &step : plan.steps)
       {
@@ -148,7 +168,7 @@ namespace vix::engine::bootstrap
             return fail("bootstrap machine output changed during format inspection");
         }
       }
-      verify(plan, source, result.operation, stop);
+      verify(plan, source, result.operation, stop, observations);
       stop.check();
       std::string issue;
       const auto encoded = encode(plan, issue);
