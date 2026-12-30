@@ -105,6 +105,18 @@ namespace vix::engine::native::detail
         begin = end + 1;
       }
       if (!searchComplete || includes) return false;
+      return capture_dependencies(parsed->dependencies, roots, workingDirectory, inputs);
+    }
+
+    // The same finite content/binding contract serves GNU dependency evidence
+    // and MSVC sourceDependencies. Dialect-specific discovery supplies roots;
+    // neither path recursively scans an SDK.
+    bool capture_dependencies(const std::vector<std::filesystem::path> &dependencies,
+        const std::vector<std::filesystem::path> &roots,
+        const std::filesystem::path &workingDirectory, InputFingerprintSession &inputs)
+    {
+      namespace fs = std::filesystem;
+      if (dependencies.size() > fileLimit || roots.empty() || roots.size() > 64) return false;
       std::size_t visits = 0;
       const auto visit = [&] { return ++visits <= 131072; };
       const auto observe = [&](const fs::path &path, bool follow = true) {
@@ -147,7 +159,7 @@ namespace vix::engine::native::detail
       };
       for (const auto &root : roots) if (!bindings(root) || !observeDirectory(root)) return false;
       std::uintmax_t bytes = 0;
-      for (const auto &dependency : parsed->dependencies)
+      for (const auto &dependency : dependencies)
       {
         const auto file = normalize_dependency_path(dependency.is_absolute() ? dependency : workingDirectory / dependency);
         std::error_code error;

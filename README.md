@@ -518,6 +518,18 @@ impersonation and AppContainer execution are explicitly unsupported for this
 observation backend; a child compiler uses the primary process token. Unknown
 or inaccessible security metadata fails observation instead of implying trust.
 
+On Windows, the compiler identity observer uses an owned metadata translation
+unit, `sourceDependencies` 1.2 and a produced COFF object. Two successful
+observations must agree on compiler facts, header bytes and lookup bindings;
+temporary source/output locators are excluded from the retained record.
+The finite dependency collector is shared with GNU-compatible probes. It also
+binds conventional adjacent MSVC frontend/backend/runtime DLL candidates,
+including their absence, without claiming a hermetic Windows loader closure.
+The current observer requires a configured developer environment for SDK
+headers and rejects opaque `CL`/`_CL_` arguments. Compiler-only observation
+does not establish an available SDK or runtime. These identity facilities do
+not yet enable the protected Windows final-artifact planner.
+
 Native final-artifact planning also fingerprints the actual archive tool and
 compiler-resolved linker. `NativeBuildInputSnapshot` retains the driver's
 ordered linker selection; full validation rechecks it at execution and

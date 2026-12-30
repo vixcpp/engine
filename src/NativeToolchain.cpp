@@ -6,6 +6,8 @@
 #include "NativePlatformEnvironment.hpp"
 #include "NativeLtoTools.hpp"
 #include "CompilerToolQueryDirectory.hpp"
+#include "MsvcCompilerProbe.hpp"
+#include "NativeEnvironmentValue.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -29,6 +31,15 @@ namespace vix::engine::native
   namespace
   {
     constexpr std::size_t identityCacheLimit = 1024 * 1024;
+    std::string path_text(const fs::path &path)
+    {
+#ifdef _WIN32
+      const auto bytes = path.u8string(); // Preserve native extended-length prefixes.
+#else
+      const auto bytes = path.generic_u8string();
+#endif
+      return {bytes.begin(), bytes.end()};
+    }
     std::optional<std::string> read_identity_cache(const fs::path &path)
     {
       std::error_code error;
@@ -395,9 +406,6 @@ namespace vix::engine::native
         NativeLanguage language, const NativeToolchainEnvironment *environment,
         const fs::path &stateDirectory, InputFingerprintSession *fingerprints, NativeToolchainProbeMode mode, const fs::path &sysroot)
     {
-#ifdef _WIN32
-      (void)observation;
-#endif
       const std::string configured = selectedCompiler.empty()
           ? native_environment_value(environment, language == NativeLanguage::c ? "CC" : "CXX").value_or("") : std::string{selectedCompiler};
 #ifdef _WIN32
@@ -424,17 +432,17 @@ namespace vix::engine::native
       auto &inputs = fingerprints ? *fingerprints : ownedInputs;
       detail::CompilerProbeInputs probeInputs;
       const auto resolved = selectedCompiler.empty()
-          ? resolve_native_environment_tool(language == NativeLanguage::c ? "CC" : "CXX", fs::path{command}, projectRoot, environment)
-          : resolve_native_executable(fs::path{command}, projectRoot, environment);
+          ? resolve_native_environment_tool(language == NativeLanguage::c ? "CC" : "CXX", detail::native_environment_path(command), projectRoot, environment)
+          : resolve_native_executable(detail::native_environment_path(command), projectRoot, environment);
       if (resolved)
-        identity.compilerPath = resolved->string();
+        identity.compilerPath = path_text(*resolved);
       if (identity.compilerPath.empty())
         identity.compilerPath = "unresolved-sha256:" + sha256_hex(command);
 
       bool scriptCompiler = false;
       if (!identity.compilerPath.starts_with("unresolved-sha256:"))
       {
-        const fs::path executable{identity.compilerPath};
+        const auto executable = detail::native_environment_path(identity.compilerPath);
         std::ifstream compilerInput(executable, std::ios::binary);
         char magic[2]{};
         if (compilerInput.read(magic, sizeof(magic)))
@@ -456,8 +464,8 @@ namespace vix::engine::native
       std::optional<std::string> compilerObservation;
       if (!identity.compilerPath.starts_with("unresolved-sha256:"))
       {
-        compilerObservation = inputs.file_observation_identity(identity.compilerPath);
-        const auto canonicalCompiler = fs::canonical(identity.compilerPath, ec);
+        compilerObservation = inputs.file_observation_identity(detail::native_environment_path(identity.compilerPath));
+        const auto canonicalCompiler = fs::canonical(detail::native_environment_path(identity.compilerPath), ec);
         const auto content = ec ? std::optional<std::string>{} : inputs.file_content_identity(canonicalCompiler);
         if (!content || !inputs.valid())
         { identity.compilerFamily = "unknown"; return identity; }
@@ -467,9 +475,12 @@ namespace vix::engine::native
       if (mode != NativeToolchainProbeMode::standard_library && mode != NativeToolchainProbeMode::compiler_only)
       { identity.compilerFamily = "unknown"; return identity; }
       auto identityCache = native_toolchain_identity_cache_path(stateDirectory.empty() ? projectRoot : stateDirectory);
+#ifdef _WIN32
+      identityCache += ".msvc-probe-v1";
+#endif
       if (mode == NativeToolchainProbeMode::compiler_only) identityCache += ".compiler-only";
       if (language == NativeLanguage::c) identityCache += ".c";
-      if (!identity.sysroot.empty()) identityCache += ".sysroot-" + sha256_hex(identity.sysroot.generic_string());
+      if (!identity.sysroot.empty()) identityCache += ".sysroot-" + sha256_hex(path_text(identity.sysroot));
       if (environment)
       {
         if (!environment->issue().empty()) { identity.compilerFamily = "unknown"; return identity; }
@@ -495,7 +506,18 @@ namespace vix::engine::native
         if (name != "SDKROOT" && name != "MACOSX_DEPLOYMENT_TARGET") appendProbeEnvironment(name);
       for (const auto name : detail::windows_tool_environment) appendProbeEnvironment(name);
       detail::NativeLtoTools compilerPrograms;
-#ifndef _WIN32
+#ifdef _WIN32
+      if (!identity.compilerPath.starts_with("unresolved-sha256:"))
+      {
+        const auto access = inputs.namespace_access_identity();
+        if (!access) { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = "MSVC requires reliable primary-token access observations"; return identity; }
+        probeEnvironment += "access:" + *access + '\n';
+        compilerPrograms = detail::observe_msvc_compiler_programs(detail::native_environment_path(identity.compilerPath), inputs, language);
+        if (!compilerPrograms.valid()) { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = compilerPrograms.issue; return identity; }
+        identity.compilerProgramsIdentity = compilerPrograms.identity;
+        probeEnvironment += "compiler-programs-v1:" + compilerPrograms.identity + '\n';
+      }
+#else
       compilerPrograms = detail::observe_native_driver_tools(identity.compilerPath, language, workingRoot, {}, false, false,
           {}, {}, observation, &inputs, environment, identity.sysroot, NativeArtifactKind::preprocessed);
       if (!compilerPrograms.valid()) { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = compilerPrograms.issue; return identity; }
@@ -517,7 +539,7 @@ namespace vix::engine::native
             if (cached.is_object() && !cached.is_discarded() &&
                 cached.value("schema", std::string{}) == "native-toolchain-identity-v8" &&
                 cached.value("probe_environment", std::string{}) == probeEnvironmentIdentity &&
-                cached.value("working_directory", std::string{}) == workingRoot.generic_string() &&
+                cached.value("working_directory", std::string{}) == path_text(workingRoot) &&
                 cached.value("compiler_path", std::string{}) == identity.compilerPath &&
                 cached.value("executable_size", std::uintmax_t{}) == identity.executableSize &&
                 cached.value("executable_mtime_ticks", std::int64_t{}) == identity.executableMtimeTicks &&
@@ -737,13 +759,23 @@ namespace vix::engine::native
             identity.cxxStandardLibrary = "libc++";
         }
       }
+#else
+      if (identity.compilerFamily.empty() && !identity.compilerPath.starts_with("unresolved-sha256:"))
+      {
+        const auto facts = detail::observe_msvc_compiler_facts(identity.compilerPath, workingRoot, language, mode, observation,
+            environment, probeInputs, identity.compilerProgramsIssue);
+        if (!facts) { identity.compilerFamily = "unknown"; return identity; }
+        identity.compilerFamily = "msvc"; identity.compilerVersion = facts->version; identity.compilerTarget = facts->target;
+        identity.cxxStandardLibrary = facts->standardLibrary; identity.dataLayout = facts->layout;
+        identity.predefinedMacrosIdentity = sha256_hex(facts->material + detail::msvc_compiler_probe_source(language, mode));
+      }
 #endif
       if (!identity.executableContentIdentity.empty())
       {
         InputFingerprintSession current;
         const bool unchanged = compilerObservation
-            ? current.file_observation_identity(identity.compilerPath) == compilerObservation
-            : current.file_content_identity(identity.compilerPath) == identity.executableContentIdentity;
+            ? current.file_observation_identity(detail::native_environment_path(identity.compilerPath)) == compilerObservation
+            : current.file_content_identity(detail::native_environment_path(identity.compilerPath)) == identity.executableContentIdentity;
         if (!unchanged)
         {
           identity.compilerFamily = "unknown"; identity.compilerVersion = "unknown";
@@ -770,8 +802,10 @@ namespace vix::engine::native
           { identity.compilerFamily = "unknown"; return identity; }
         if (!compilerPrograms.inputs.empty())
         {
-          const auto verified = detail::observe_native_driver_tools(identity.compilerPath, language, workingRoot, {}, false, false,
-              {}, {}, observation, &inputs, environment, identity.sysroot, NativeArtifactKind::preprocessed);
+          const auto verified = identity.compilerFamily == "msvc"
+              ? detail::observe_msvc_compiler_programs(detail::native_environment_path(identity.compilerPath), inputs, language)
+              : detail::observe_native_driver_tools(identity.compilerPath, language, workingRoot, {}, false, false,
+                  {}, {}, observation, &inputs, environment, identity.sysroot, NativeArtifactKind::preprocessed);
           if (!verified.valid() || verified.identity != compilerPrograms.identity)
           { identity.compilerFamily = "unknown"; return identity; }
           for (const auto &[path, expected] : compilerPrograms.observations)
@@ -794,10 +828,10 @@ namespace vix::engine::native
           nlohmann::json cached{
             {"schema", "native-toolchain-identity-v8"},
             {"probe_environment", probeEnvironmentIdentity},
-            {"working_directory", workingRoot.generic_string()},
-            {"declared_sysroot", identity.sysroot.generic_string()},
-            {"observed_sysroot", identity.observedSysroot ? nlohmann::json(identity.observedSysroot->generic_string()) : nlohmann::json(nullptr)},
-            {"resolved_sysroot", identity.resolvedSysroot ? nlohmann::json(identity.resolvedSysroot->generic_string()) : nlohmann::json(nullptr)},
+            {"working_directory", path_text(workingRoot)},
+            {"declared_sysroot", path_text(identity.sysroot)},
+            {"observed_sysroot", identity.observedSysroot ? nlohmann::json(path_text(*identity.observedSysroot)) : nlohmann::json(nullptr)},
+            {"resolved_sysroot", identity.resolvedSysroot ? nlohmann::json(path_text(*identity.resolvedSysroot)) : nlohmann::json(nullptr)},
             {"compiler_path", identity.compilerPath},
             {"executable_size", identity.executableSize},
             {"executable_mtime_ticks", identity.executableMtimeTicks},
@@ -812,9 +846,9 @@ namespace vix::engine::native
               {"char_bits", identity.dataLayout.charBits}, {"byte_order", identity.dataLayout.byteOrder},
               {"arm_calling_convention", identity.dataLayout.armCallingConvention}}}};
           cached["probe_inputs"] = nlohmann::json::object();
-          for (const auto &[path, hash] : probeInputs.files) cached["probe_inputs"][path.generic_string()] = hash;
+          for (const auto &[path, hash] : probeInputs.files) cached["probe_inputs"][path_text(path)] = hash;
           cached["probe_observations"] = nlohmann::json::object();
-          for (const auto &[path, value] : probeInputs.observations) cached["probe_observations"][path.generic_string()] = value;
+          for (const auto &[path, value] : probeInputs.observations) cached["probe_observations"][path_text(path)] = value;
           bool changed = false;
           (void)write_text_if_changed(
               identityCache, cached.dump(2) + "\n", changed);
@@ -860,11 +894,11 @@ namespace vix::engine::native
     result += "\n" + tool.dataLayout.identity();
     if (!tool.predefinedMacrosIdentity.empty()) result += "\ncompiler-predefines-v1:" + tool.predefinedMacrosIdentity;
     if (!tool.compilerProgramsIdentity.empty()) result += "\ncompiler-programs-v1:" + tool.compilerProgramsIdentity;
-    if (!tool.sysroot.empty()) result += "\nexplicit-sysroot-v1:" + tool.sysroot.generic_string();
-    if (tool.observedSysroot) result += "\nreported-sysroot-v1:" + tool.observedSysroot->generic_string();
-    if (tool.resolvedSysroot) result += "\nobserved-sysroot-v1:" + tool.resolvedSysroot->generic_string();
+    if (!tool.sysroot.empty()) result += "\nexplicit-sysroot-v1:" + path_text(tool.sysroot);
+    if (tool.observedSysroot) result += "\nreported-sysroot-v1:" + path_text(*tool.observedSysroot);
+    if (tool.resolvedSysroot) result += "\nobserved-sysroot-v1:" + path_text(*tool.resolvedSysroot);
     for (const auto &[path, hash] : tool.probeInputHashes)
-      result += "\nprobe-input:" + std::to_string(path.generic_string().size()) + ":" + path.generic_string() + ":" + hash;
+      result += "\nprobe-input:" + std::to_string(path_text(path).size()) + ":" + path_text(path) + ":" + hash;
     return result;
   }
 
