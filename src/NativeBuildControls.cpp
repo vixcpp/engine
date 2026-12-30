@@ -14,6 +14,12 @@ namespace vix::engine::native
         NativeArtifactKind::object, NativeArtifactKind::artifact, NativeArtifactKind::dependencies,
         NativeArtifactKind::disassembly, NativeArtifactKind::link_map};
   }
+  std::string native_final_artifact_toolchain_issue(const NativeSourcePlatform &platform, std::string_view compilerFamily)
+  {
+    if (platform.operatingSystem == NativeOperatingSystem::windows && compilerFamily != "msvc")
+      return "Windows final artifacts require the MSVC command backend; GNU-compatible Windows drivers support intermediate-only emission";
+    return {};
+  }
   std::string_view to_string(NativeArtifactKind kind) noexcept
   {
     switch (kind)

@@ -493,12 +493,30 @@ namespace vix::engine
       const bool runtimeFreeTarget = (sourcePlatform.operatingSystem == native::NativeOperatingSystem::wasi ||
           sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos) && native::native_disables_default_libraries(request.controls,
           split_compile_command(native::native_environment_value(environment, "LDFLAGS").value_or("")));
-      const auto probeMode = foreignIntermediate && (!targetRuntimeLink || runtimeFreeTarget) ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
+      const bool windowsLink = sourcePlatform.operatingSystem == native::NativeOperatingSystem::windows && targetRuntimeLink;
+      auto probeMode = windowsLink || (foreignIntermediate && (!targetRuntimeLink || runtimeFreeTarget)) ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       InputFingerprintSession compilerInputs;
-      const auto tools = native::native_toolchain_identity(root,
+      auto tools = native::native_toolchain_identity(root,
           languages.cxx ? request.compiler : request.cCompiler, &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
       if (cancelled()) return result;
+      if (windowsLink)
+      {
+        // Identify the actual command dialect without requiring headers from
+        // an unsupported backend. Supported MSVC linkage still observes the
+        // selected standard library and SDK before any build task is planned.
+        if (const auto finding = native::native_toolchain_observation_diagnostic(tools, primaryLanguage))
+        { fail(result, finding->title, ExecutionStatus::Unsupported, 2); result.execution.diagnostics.back() = *finding; return result; }
+        if (native::native_toolchain_matches(tools, sourcePlatform))
+        {
+          if (const auto issue = native::native_final_artifact_toolchain_issue(sourcePlatform, tools.compilerFamily); !issue.empty())
+          { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
+          probeMode = native::NativeToolchainProbeMode::standard_library;
+          tools = native::native_toolchain_identity(root, languages.cxx ? request.compiler : request.cCompiler,
+              &observation, primaryLanguage, environment, stateOwner, &compilerInputs, probeMode, request.sysroot);
+          if (cancelled()) return result;
+        }
+      }
       if (tools.compilerPath.starts_with("unresolved-sha256:") || !tools.compilerProgramsIssue.empty())
       {
         const auto finding = native::native_toolchain_observation_diagnostic(tools, primaryLanguage);
@@ -518,6 +536,8 @@ namespace vix::engine
           "Android target SDK headers or compiler facts could not be observed; intermediate-only emission does not establish final-link support" :
           sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos ?
           "macOS target SDK headers or compiler facts could not be observed; compiler-only emission does not establish final-link support" :
+          sourcePlatform.operatingSystem == native::NativeOperatingSystem::windows ?
+          "Windows target SDK headers or compiler facts could not be observed; compiler-only emission does not establish final-link support" :
           "WASI target SDK headers or compiler facts could not be observed; compiler-only emission does not establish final-link support", ExecutionStatus::Unsupported, 2); return result; }
       const auto platform = native::native_host_toolchain_compatible(tools)
           ? native::native_platform_identity() : tools.compilerTarget;

@@ -1213,8 +1213,9 @@ namespace vix::engine::native
     if (foreignIntermediate && produceFinal && !msvc && selectedPlatform.operatingSystem != NativeOperatingSystem::android &&
         selectedPlatform.operatingSystem != NativeOperatingSystem::wasi && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
     {
-      if (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ||
-          std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
+      if (const auto issue = native_final_artifact_toolchain_issue(selectedPlatform, targetToolchain ? targetToolchain->compilerFamily : "gcc"); !issue.empty())
+      { plan.issues.push_back(issue); return plan; }
+      if (std::any_of(selected.begin(), selected.end(), [&](const auto &name) {
             const auto kind = targets.at(name)->kind;
             return kind != TargetKind::static_library && kind != TargetKind::interface_library;
           }))

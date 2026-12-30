@@ -18,6 +18,10 @@ int main()
 {
   try
   {
+    const n::NativeSourcePlatform windows{n::NativeOperatingSystem::windows, n::NativeArchitecture::x86_64};
+    require(n::native_final_artifact_toolchain_issue(windows, "msvc").empty(), "MSVC final-stage dialect was rejected");
+    require(n::native_final_artifact_toolchain_issue(windows, "clang").find("intermediate-only") != std::string::npos,
+        "GNU Windows final-stage limit was misclassified as a different platform SDK failure");
     using vix::engine::validate_msvc_native_link_options;
     for (const auto *value : {"/NOLOGO", "/OPT:REF", "-opt:noref,icf=2", "/OPT:NOICF,LBR,NOLBR", "/INCREMENTAL:NO",
         "/WX", "/wx:no", "/WX:4000,4999", "/DYNAMICBASE", "/DYNAMICBASE:NO", "/NXCOMPAT", "/NXCOMPAT:NO",
