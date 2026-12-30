@@ -227,3 +227,17 @@ visibility = "private"
 name = "system-requirements-test"
 target = "system-requirements-test"
 timeout-ms = 120000
+
+[[targets]]
+name = "feature-model-test"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeFeaturesTests.cpp"]
+uses = { private = ["engine"] }
+system = { private = ["threads"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "feature-model-test"
+target = "feature-model-test"
+timeout-ms = 30000

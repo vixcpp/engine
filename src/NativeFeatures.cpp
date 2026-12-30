@@ -74,7 +74,14 @@ namespace vix::engine::native
       for (const auto &use : target.featureUses)
       {
         references(use.requiresFeatures, target.name + ".feature-uses.requires-features");
-        if (use.requiresFeatures.empty()) issue(target.name + ".feature-uses", "a conditional use needs at least one feature");
+        references(use.excludesFeatures, target.name + ".feature-uses.excludes-features");
+        if (use.requiresFeatures.empty() && use.excludesFeatures.empty())
+          issue(target.name + ".feature-uses", "a conditional use needs at least one required or excluded feature");
+        if (use.requiresFeatures.size() <= featureLimit && use.excludesFeatures.size() <= featureLimit &&
+            std::any_of(use.requiresFeatures.begin(), use.requiresFeatures.end(), [&](const auto &name) {
+              return std::find(use.excludesFeatures.begin(), use.excludesFeatures.end(), name) != use.excludesFeatures.end();
+            }))
+          issue(target.name + ".feature-uses", "a conditional use cannot require and exclude the same feature");
         if (!targets.contains(use.target)) issue(target.name + ".feature-uses.target", "unknown conditional target: " + use.target);
         if (use.visibility != UsageVisibility::private_ && use.visibility != UsageVisibility::public_ && use.visibility != UsageVisibility::interface_)
           issue(target.name + ".feature-uses.visibility", "unknown conditional use visibility");
@@ -131,7 +138,9 @@ namespace vix::engine::native
     {
       available.insert(target.name);
       for (const auto &use : target.featureUses)
-        if (selected(use.requiresFeatures, enabled)) target.uses.push_back({use.visibility, use.target});
+        if (selected(use.requiresFeatures, enabled) && std::none_of(use.excludesFeatures.begin(), use.excludesFeatures.end(),
+              [&](const auto &name) { return enabled.contains(name); }))
+          target.uses.push_back({use.visibility, use.target});
       std::erase_if(target.localUses, [&](const auto &use) { return !selected(use.requiresFeatures, enabled); });
       for (auto &use : target.localUses) use.requiresFeatures.clear();
       target.requiresFeatures.clear();

@@ -253,6 +253,7 @@ namespace vix::engine::native
     UsageVisibility visibility{UsageVisibility::private_};
     std::string target;
     std::vector<std::string> requiresFeatures;
+    std::vector<std::string> excludesFeatures{};
   };
 
   struct NativeGeneratedSource

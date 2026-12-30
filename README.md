@@ -1048,6 +1048,15 @@ and participate in the existing visibility, cycle, toolchain, cache, and
 successful-link contracts. No expression language or process runs during this
 configuration.
 
+A `targets.feature-uses` entry can also declare `excludes-features = ["tls"]`.
+It is selected only when none of those features are enabled, including features
+enabled transitively by `requires`. When both lists are supplied, all required
+features must be enabled and all excluded features must be disabled. At least
+one list must be nonempty; unknown, duplicate, contradictory or oversized lists
+are rejected. This permits complementary interface usage policies, such as an
+explicit `HAS_TLS=1` or `HAS_TLS=0`, without redefining macros or linking a
+disabled backend. It does not change package acquisition or dependency trust.
+
 `NativeFeatures.hpp` exposes owned, independent configuration results and pure
 validation. Keep the parsed declarations if another selection will be configured
 later; returned projects are projections, not replacements for the source

@@ -399,9 +399,10 @@ namespace vix::engine::native
           fail(ParseErrorCode::invalid_value, path + ".feature-uses", "a target supports at most 256 conditional uses", uses);
       target.featureUses = table_array<NativeFeatureTargetUse>(table, "feature-uses", path, false,
           [&](const Table &use, const std::string &field) {
-            strict_keys(use, {"target", "visibility", "requires-features"}, field);
+            strict_keys(use, {"target", "visibility", "requires-features", "excludes-features"}, field);
             return NativeFeatureTargetUse{visibility_value(required_string(use, "visibility", field), field + ".visibility", use.get("visibility")),
-                required_string(use, "target", field), feature_names(use, "requires-features", field, true)};
+                required_string(use, "target", field), feature_names(use, "requires-features", field),
+                feature_names(use, "excludes-features", field)};
           });
       if (const auto *selected = table.get("default-build"))
       {

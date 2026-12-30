@@ -135,6 +135,52 @@ target="unavailable"
     require(!n::configure_native_features(invalid).valid(), "unknown feature prerequisite accepted");
     invalid = raw; invalid.targets.back().featureUses.front().requiresFeatures.clear();
     require(!n::configure_native_features(invalid).valid(), "unconditional use disguised as a feature condition");
+    auto negative = raw;
+    n::NativeTarget fallback; fallback.name = "fallback"; fallback.kind = n::TargetKind::interface_library;
+    negative.targets.back().featureUses.push_back({n::UsageVisibility::private_, "fallback", {}, {"extra"}});
+    negative.targets.push_back(fallback);
+    const auto checkFallback = [&](const n::NativeFeatureConfiguration &configuration, bool expected) {
+      require(configuration.valid(), "negative feature predicate rejected valid configuration");
+      const auto app = std::find_if(configuration.project->targets.begin(), configuration.project->targets.end(),
+          [](const auto &target) { return target.name == "app"; });
+      require(app != configuration.project->targets.end(), "feature projection lost consumer");
+      require(std::any_of(app->uses.begin(), app->uses.end(), [](const auto &use) { return use.target == "fallback"; }) == expected,
+          "negative feature condition did not use the enabled prerequisite closure");
+    };
+    checkFallback(n::configure_native_features(negative), false);
+    negative.enabledFeatures.clear();
+    checkFallback(n::configure_native_features(negative), true);
+    auto combined = negative;
+    combined.targets[2].featureUses.back().requiresFeatures = {"base"};
+    checkFallback(n::configure_native_features(combined), false);
+    combined.enabledFeatures = {"base"};
+    checkFallback(n::configure_native_features(combined), true);
+    combined.enabledFeatures = {"extra"};
+    checkFallback(n::configure_native_features(combined), false);
+    combined.targets[2].featureUses.back().requiresFeatures.clear();
+    combined.targets[2].featureUses.back().excludesFeatures = {"base"};
+    checkFallback(n::configure_native_features(combined), false);
+    auto invalidNegative = negative;
+    invalidNegative.targets[2].featureUses.back().excludesFeatures = {"unknown"};
+    require(!n::configure_native_features(invalidNegative).valid(), "unknown excluded feature accepted");
+    invalidNegative = negative;
+    invalidNegative.targets[2].featureUses.back().excludesFeatures = {"extra", "extra"};
+    require(!n::configure_native_features(invalidNegative).valid(), "duplicate excluded feature accepted");
+    invalidNegative = negative;
+    invalidNegative.targets[2].featureUses.back().requiresFeatures = {"extra"};
+    require(!n::configure_native_features(invalidNegative).valid(), "impossible required/excluded predicate accepted");
+    invalidNegative = negative;
+    invalidNegative.targets[2].featureUses.back().excludesFeatures.resize(257, "extra");
+    invalidNegative.targets[2].featureUses.back().requiresFeatures.resize(257, "base");
+    require(!n::configure_native_features(invalidNegative).valid(), "excluded feature budget ignored");
+    for (const auto value : {"42", "'extra'", "[1]"})
+    {
+      const auto rejected = n::parse_native_manifest_text(std::string{"format=2\n[project]\nname='negative-types'\n"
+          "[[features]]\nname='extra'\n[[targets]]\nname='app'\nkind='interface'\n"
+          "feature-uses=[{target='app',visibility='interface',excludes-features="} + value + "}]\n");
+      require(!rejected.valid() && rejected.issues.front().fieldPath.find("excludes-features") != std::string::npos,
+          "malformed excluded feature lost its field diagnostic");
+    }
     invalid = raw; invalid.targets.back().uses.push_back({n::UsageVisibility::private_, "unavailable"});
     const auto unavailable = n::configure_native_features(invalid);
     require(!unavailable.valid() && std::any_of(unavailable.validation.issues.begin(), unavailable.validation.issues.end(), [](const auto &issue) {
@@ -208,7 +254,7 @@ target="unavailable"
     write(root / "member/optional.cpp", "int local_value(){return 41;}\n");
     write(root / "main.cpp", "#ifdef HAS_LOCAL\nint local_value();int main(){return local_value();}\n"
         "#else\nint main(){return 0;}\n#endif\n");
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release"; request.jobs = 1;
     unsigned step = 0;
     for (const bool enabled : {false, true, false, true})
     {
@@ -271,7 +317,7 @@ uses={private=["config"]}
       write(root / "vix.toml", "format=2\n[project]\nname=\"workspace-options\"\nfeatures=[\"root-only\"]\n"
           "[[features]]\nname=\"root-only\"\n[[workspace.members]]\nname=\"member\"\npath=\"member\"\n" + std::string{field});
     };
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release"; request.jobs = 1;
     unsigned step = 0;
     for (const auto &[field, expected] : {std::pair{"", "42\n"}, std::pair{"features=[\"fast\"]\n", "41\n"},
         std::pair{"features=[]\n", "0\n"}, std::pair{"features=[\"fast\"]\n", "41\n"}})
@@ -333,7 +379,7 @@ uses={private=["config"]}
     require(configured.valid() && configured.project->members.empty() && parsed.value->members.size() == 1,
         "member feature projection changed original declarations or retained a disabled member");
     NativeBuildRequest request; request.projectRoot = root; request.compiler = "/missing-unused-cxx";
-    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.profile = "release";
+    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.profile = "release"; request.jobs = 1;
     const auto absent = Engine{}.build(request); check(absent); run(absent, "app", 0);
     require(absent.plan.configurationInputs.size() == 1, "disabled member entered configuration observations");
     write(root / "vix.toml", manifest(true));
@@ -405,7 +451,7 @@ uses={private=["config"]}
   void live(const fs::path &root)
   {
     write(root / "main.cpp", "#ifdef HAS_EXTRA\nint optional_value();int main(){return optional_value();}\n#else\nint main(){return 0;}\n#endif\n");
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release"; request.jobs = 1;
     write(root / "vix.toml", manifest(false));
     const auto coldOff = Engine{}.build(request); check(coldOff); run(coldOff, "app", 0);
     require(coldOff.project.targets.size() == 1 && coldOff.plan.configuredHeaders.empty(), "disabled inputs entered preparation");
@@ -436,6 +482,62 @@ uses={private=["config"]}
     const auto workspace = Engine{}.build(request); check(workspace); run(workspace, "member::app", 0);
     require(workspace.plan.artifacts.size() == 1, "root feature selection leaked into its member");
   }
+  void excluded_uses(const fs::path &root)
+  {
+    const std::string body = R"([[features]]
+name="backend"
+[[targets]]
+name="optional"
+kind="static"
+requires-features=["backend"]
+sources=["optional.cpp"]
+definitions={public=["HAS_BACKEND=1"]}
+[[targets]]
+name="fallback"
+kind="interface"
+definitions={interface=["HAS_BACKEND=0"]}
+[[targets]]
+name="facade"
+kind="interface"
+[[targets.feature-uses]]
+target="optional"
+visibility="interface"
+requires-features=["backend"]
+[[targets.feature-uses]]
+target="fallback"
+visibility="interface"
+excludes-features=["backend"]
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.cpp"]
+uses={private=["facade"]}
+)";
+    write(root / "main.cpp", "#ifndef HAS_BACKEND\n#error missing explicit backend policy\n#endif\n"
+        "#if HAS_BACKEND\nint provided();int main(){return provided();}\n#else\nint main(){return 0;}\n#endif\n");
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    request.profile = "release"; request.target = "app"; request.jobs = 1;
+    Engine engine;
+    const auto select = [&](bool enabled) {
+      write(root / "vix.toml", "format=2\n[project]\nname='negative-features'\nfeatures=" +
+          std::string{enabled ? "['backend']\n" : "[]\n"} + body);
+    };
+    select(false);
+    const auto unavailable = engine.build(request); check(unavailable); run(unavailable, "app", 0);
+    require(unavailable.plan.artifacts.size() == 1, "disabled backend entered the native graph");
+    write(root / "optional.cpp", "int provided(){return 41;}\n");
+    check(engine.build(request));
+    for (const bool enabled : {true, false, true})
+    {
+      select(enabled);
+      const auto built = engine.build(request); check(built); run(built, "app", enabled ? 41 : 0);
+      require(built.plan.artifacts.size() == (enabled ? 2u : 1u), "excluded backend artifact leaked or disappeared");
+      const auto warm = engine.build(request); check(warm);
+      require(warm.plan.tasks.empty(), "negative feature predicate repeated unchanged work");
+    }
+    select(false); fs::remove(root / "optional.cpp");
+    const auto disabled = engine.build(request); check(disabled); run(disabled, "app", 0);
+  }
 #endif
 }
 int main()
@@ -444,5 +546,6 @@ int main()
 #ifdef VIX_ENGINE_TEST_COMPILER
   Root root; live(root.path); conditional_local_edges(root.path / "conditional-local"); member_overrides(root.path / "member-options");
   conditional_members(root.path / "conditional-members");
+  excluded_uses(root.path / "excluded-uses");
 #endif
 }
