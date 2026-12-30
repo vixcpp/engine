@@ -62,6 +62,7 @@ namespace vix::engine::native
       std::uint64_t size{0};
       std::size_t budget{16 * 1024 * 1024};
       std::size_t members{0};
+      std::size_t coffSections{0}, coffDirectiveBytes{0};
       NativeArtifactInfo result;
       explicit Reader(const std::filesystem::path &path)
       {
@@ -101,6 +102,60 @@ namespace vix::engine::native
         {
           if (result.machines.size() >= 256) return fail("native artifact exceeds its machine-variant inspection limit");
           result.machines.push_back(std::move(entry));
+        }
+        return true;
+      }
+      bool coff_sections(std::uint64_t base, std::uint64_t length, Bytes header, bool big)
+      {
+        const auto count = integer(header, big ? 44u : 2u, big ? 4u : 2u);
+        const auto table = big ? std::uint64_t{56} : 20 + integer(header, 16, 2);
+        if (count > 65536 - coffSections) return fail("native COFF exceeds 65536 section headers");
+        coffSections += static_cast<std::size_t>(count);
+        if (table > length || count > (length - table) / 40)
+          return fail("native COFF section table is truncated");
+        const auto tableEnd = table + count * 40;
+        std::optional<std::pair<std::uint64_t, std::uint64_t>> strings;
+        for (std::uint64_t index = 0; index < count; ++index)
+        {
+          std::array<unsigned char, 40> section{};
+          if (!read(base + table + index * 40, section)) return false;
+          auto end = std::find(section.begin(), section.begin() + 8, 0);
+          std::string name(reinterpret_cast<const char *>(section.data()), static_cast<std::size_t>(end - section.begin()));
+          if (name.starts_with('/'))
+          {
+            const auto offset = decimal(std::string_view{name}.substr(1));
+            if (!offset || *offset < 4) return fail("native COFF indirect section name is invalid");
+            if (!strings)
+            {
+              const auto symbols = integer(header, big ? 48u : 8u, 4);
+              const auto symbolCount = integer(header, big ? 52u : 12u, 4);
+              const auto position = symbols + symbolCount * (big ? 20u : 18u);
+              std::array<unsigned char, 4> sizeBytes{};
+              if (!symbols || position < tableEnd || position > length || 4 > length - position ||
+                  !read(base + position, sizeBytes)) return fail("native COFF string table is missing or truncated");
+              const auto sizeBytesCount = integer(sizeBytes, 0, 4);
+              if (sizeBytesCount < 4 || sizeBytesCount > length - position) return fail("native COFF string table extent is invalid");
+              strings = std::pair{position, sizeBytesCount};
+            }
+            if (*offset >= strings->second) return fail("native COFF indirect section name offset is invalid");
+            const auto nameBytes = std::min<std::uint64_t>(4097, strings->second - *offset);
+            std::vector<unsigned char> text(static_cast<std::size_t>(nameBytes));
+            if (!read(base + strings->first + *offset, text)) return false;
+            const auto terminator = std::find(text.begin(), text.end(), 0);
+            if (terminator == text.begin() || terminator == text.end()) return fail("native COFF indirect section name is empty, excessive or unterminated");
+            name.assign(reinterpret_cast<const char *>(text.data()), static_cast<std::size_t>(terminator - text.begin()));
+          }
+          if (name != ".drectve") continue;
+          const auto bytes = integer(section, 16, 4), position = integer(section, 20, 4);
+          if (bytes > 1024 * 1024 - coffDirectiveBytes || result.coffLinkerDirectives.size() >= 4096)
+            return fail("native COFF directive evidence exceeds its inspection limit");
+          if (position > length || bytes > length - position || (bytes && position < tableEnd))
+            return fail("native COFF directive section extent is invalid");
+          coffDirectiveBytes += static_cast<std::size_t>(bytes);
+          std::string text(static_cast<std::size_t>(bytes), '\0');
+          if (!read(base + position, {reinterpret_cast<unsigned char *>(text.data()), text.size()})) return false;
+          while (!text.empty() && text.back() == '\0') text.pop_back();
+          result.coffLinkerDirectives.push_back(std::move(text));
         }
         return true;
       }
@@ -428,6 +483,7 @@ namespace vix::engine::native
                 0xc7, 0xa1, 0xba, 0xd1, 0xee, 0xba, 0xa9, 0x4b, 0xaf, 0x20, 0xfa, 0xf6, 0x6a, 0xa4, 0xdc, 0xb8};
             if (!std::equal(identifier.begin(), identifier.end(), data.begin() + 12))
               return fail("native COFF bigobj identifier is invalid");
+            if (!coff_sections(base, length, bytes, true)) return false;
           }
           else
           {
@@ -462,7 +518,8 @@ namespace vix::engine::native
         }
         const auto architecture = coff_arch(integer(bytes, 0, 2));
         if (architecture && length >= 20 && integer(bytes, 2, 2) != 0)
-          return machine(NativeObjectFormat::coff, architecture, machine_width(*architecture), "little");
+          return coff_sections(base, length, bytes, false) &&
+              machine(NativeObjectFormat::coff, architecture, machine_width(*architecture), "little");
         return fail("native artifact has an unrecognized machine format");
       }
     };

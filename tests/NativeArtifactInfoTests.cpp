@@ -128,7 +128,8 @@ int main(int argc, char **argv)
   require(n::native_artifact_target_issue(contradictory, {O::linux_, A::x86_64}).find("width") != std::string::npos, "ELF class did not constrain target machine width");
   for (const auto &[machine, architecture] : {std::pair{0x14cu, A::x86_32}, {0x8664u, A::x86_64}, {0xaa64u, A::aarch64}})
   {
-    std::string bytes(20, '\0'); number(bytes, 0, machine, 2); number(bytes, 2, 1, 2);
+    std::string bytes(60, '\0'); number(bytes, 0, machine, 2); number(bytes, 2, 1, 2);
+    bytes.replace(20, 5, ".text");
     const auto info = inspect(bytes);
     require(info.valid() && info.machines.front().format == F::coff && info.machines.front().architecture == architecture, "COFF machine facts were lost");
     require(n::native_artifact_target_issue(info, {O::windows, architecture}).empty(), "matching COFF target was rejected");

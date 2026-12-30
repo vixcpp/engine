@@ -50,6 +50,11 @@ namespace vix::engine::native
     // never filesystem paths to open. Traditional .idata objects and PE import
     // tables require separate runtime analysis; this is not a complete closure.
     std::vector<std::string> coffImportLibraries{};
+    // Raw .drectve sections, in object/archive-member order. These are owned
+    // linker evidence, not commands to execute or an assertion that every
+    // archive member will be selected. Preserve duplicates and original bytes;
+    // only trailing NUL padding is removed. Consumers authorize interpretation.
+    std::vector<std::string> coffLinkerDirectives{};
     [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
   };
   // Reads bounded format headers, never executes a tool or maps a whole file.
@@ -57,6 +62,8 @@ namespace vix::engine::native
   // 256 distinct machine variants, 32 Apple platform facts, 16 MiB read.
   // WebAssembly: 65,536 sections/imports/memories, 4,096 bytes/import name.
   // COFF short imports: 4,096 bytes/string, 256 distinct DLL names.
+  // COFF: 65,536 section headers, 4,096 directive sections / 1 MiB combined
+  // directive bytes, 4,096 bytes per indirect section name.
   // Mach-O: 256 library/path commands per variant, 4,096 bytes/string.
   // The caller binds these observations to its existing content fingerprint.
   [[nodiscard]] NativeArtifactInfo inspect_native_artifact(const std::filesystem::path &path);

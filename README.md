@@ -201,6 +201,14 @@ and runtime contract. DLL names remain evidence and are never opened during
 inspection. Names are bounded to 4,096 bytes each and 256 distinct DLLs. This
 does not enumerate legacy `.idata` objects or PE import tables and does not
 prove a complete runtime closure or the availability of a Windows SDK.
+COFF objects and archive members also retain their raw `.drectve` sections in
+`coffLinkerDirectives`, including ordinary/bigobj and indirect section names.
+Evidence preserves member order and duplicate directives; only trailing NUL
+padding is removed. No directive is executed or treated as an authorized file
+path. A linker-input resolver must interpret library requests and account for
+archive-member selection before claiming a runtime closure. The reader checks
+section/string extents and bounds this evidence to 65,536 section headers,
+4,096 directive sections and 1 MiB of combined directive bytes.
 Mach-O inspection also retains reported Apple platform IDs, minimum deployment
 versions and SDK versions from modern and legacy load commands. These are
 artifact-reported facts, not identification of an installed SDK or proof of ABI
