@@ -33,6 +33,39 @@ int main()
         "absent compiler environment changed existing toolchain identity material");
   }
   {
+    for (const auto &[triple, architecture] : {std::pair{"i686-pc-windows-msvc", A::x86_32},
+        {"x86_64-pc-windows-msvc", A::x86_64}, {"aarch64-pc-windows-msvc", A::aarch64}})
+    {
+      n::NativeToolchainIdentity tool;
+      tool.compilerFamily = "msvc"; tool.compilerTarget = triple;
+      tool.dataLayout = {architecture == A::x86_32 ? 4u : 8u, 4, 8, "little", "unknown"};
+      const n::NativeSourcePlatform platform{O::windows, architecture};
+      require(n::native_msvc_toolchain_matches(tool, platform) && n::native_toolchain_matches(tool, platform) &&
+          !n::native_gnu_toolchain_matches(tool, platform), "MSVC metadata admission lost its command dialect or conventional data model");
+      require(!n::native_toolchain_matches(tool, {O::linux_, architecture}) &&
+          !n::native_toolchain_matches(tool, {O::windows, architecture == A::aarch64 ? A::x86_64 : A::aarch64}),
+          "MSVC facts admitted a contradictory platform or architecture");
+      auto changed = tool; changed.dataLayout.longBytes = 8;
+      require(!n::native_toolchain_matches(changed, platform), "MSVC metadata silently selected the host LP64 data model");
+      changed = tool; changed.dataLayout.pointerBytes = architecture == A::x86_32 ? 8u : 4u;
+      require(!n::native_toolchain_matches(changed, platform), "MSVC metadata ignored contradictory pointer width");
+      changed = tool; changed.dataLayout.byteOrder = "big";
+      require(!n::native_toolchain_matches(changed, platform), "MSVC metadata ignored contradictory byte order");
+      changed = tool; changed.compilerFamily = "unknown";
+      require(!n::native_toolchain_matches(changed, platform), "unknown driver dialect was admitted as MSVC");
+      for (const auto suffix : {"msvc19.42.34433", "msvc19"})
+      {
+        changed = tool; changed.compilerTarget = std::string{triple}.substr(0, std::string_view{triple}.rfind('-') + 1) + suffix;
+        require(n::native_msvc_toolchain_matches(changed, platform), "versioned conventional MSVC ABI was rejected");
+      }
+      for (const auto suffix : {"gnu", "msvc.", "msvc19.", "msvc19..42", "msvc19bad", "msvcx"})
+      {
+        changed = tool; changed.compilerTarget = std::string{triple}.substr(0, std::string_view{triple}.rfind('-') + 1) + suffix;
+        require(!n::native_toolchain_matches(changed, platform), "MSVC driver facts admitted a different or malformed ABI");
+      }
+    }
+  }
+  {
     n::NativeToolchainIdentity missing;
     auto finding = n::native_toolchain_observation_diagnostic(missing, n::NativeLanguage::c);
     require(finding && finding->domainCode == "compiler_missing" && finding->category == vix::diagnostics::Category::toolchain &&

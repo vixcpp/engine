@@ -104,6 +104,10 @@ int engine_test_main(int argc, char **argv)
               !evidence.interrupted && !evidence.timedOut, "real Clang COFF probe failed: " + evidence.stderrEvidence);
           const auto actual = d::parse_msvc_compiler_facts(evidence.stdoutEvidence + evidence.stderrEvidence, language, n::NativeToolchainProbeMode::compiler_only);
           require(actual && actual->vendor == "clang" && actual->target == target && actual->standardLibrary == "unknown", "real compiler facts failed or invented an available Windows SDK");
+          n::NativeToolchainIdentity observed;
+          observed.compilerFamily = "msvc"; observed.compilerTarget = actual->target; observed.dataLayout = actual->layout;
+          require(n::native_toolchain_matches(observed, n::native_source_platform_from_compiler_target(target)),
+              "common metadata admission rejected actual MSVC-compatible compiler facts");
           const auto machine = n::inspect_native_artifact(output);
           require(machine.valid() && machine.machineEvidenceComplete && !machine.archive && machine.machines.size() == 1 &&
               machine.machines.front().format == n::NativeObjectFormat::coff &&

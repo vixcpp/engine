@@ -220,10 +220,9 @@ namespace vix::engine::native
       return normalized(declared) == normalized(observed);
     }
 
-    bool native_gnu_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
+    static bool native_data_layout_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
     {
-      if (!platform.operatingSystem || !platform.architecture ||
-          (identity.compilerFamily != "gcc" && identity.compilerFamily != "clang")) return false;
+      if (!platform.operatingSystem || !platform.architecture) return false;
       const auto actual = native_source_platform_from_compiler_target(identity.compilerTarget);
       if (actual.operatingSystem != platform.operatingSystem || actual.architecture != platform.architecture ||
           !identity.dataLayout.valid() || identity.dataLayout.charBits != 8 ||
@@ -248,6 +247,40 @@ namespace vix::engine::native
           *actual.architecture == NativeArchitecture::wasm32 || *actual.architecture == NativeArchitecture::wasm64) &&
           identity.dataLayout.byteOrder != "little") return false;
       return true;
+    }
+
+    bool native_gnu_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
+    {
+      return (identity.compilerFamily == "gcc" || identity.compilerFamily == "clang") &&
+          native_data_layout_matches(identity, platform);
+    }
+
+    bool native_msvc_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
+    {
+      if (identity.compilerFamily != "msvc" || platform.operatingSystem != NativeOperatingSystem::windows ||
+          (platform.architecture != NativeArchitecture::x86_32 && platform.architecture != NativeArchitecture::x86_64 &&
+           platform.architecture != NativeArchitecture::aarch64) || identity.dataLayout.byteOrder != "little") return false;
+      const auto separator = identity.compilerTarget.rfind('-');
+      if (separator == std::string::npos) return false;
+      const auto abi = std::string_view{identity.compilerTarget}.substr(separator + 1);
+      if (!abi.starts_with("msvc")) return false;
+      auto version = abi.substr(4);
+      if (!version.empty())
+      {
+        bool digit = false;
+        for (const char value : version)
+          if (value >= '0' && value <= '9') digit = true;
+          else if (value == '.' && digit) digit = false;
+          else return false;
+        if (!digit) return false;
+      }
+      return native_data_layout_matches(identity, platform);
+    }
+
+    bool native_toolchain_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)
+    {
+      return identity.compilerFamily == "msvc" ? native_msvc_toolchain_matches(identity, platform) :
+          native_gnu_toolchain_matches(identity, platform);
     }
 
     std::string native_toolchain_instrumentation_issue(const NativeToolchainIdentity &identity, SanitizerMode mode)
@@ -283,11 +316,13 @@ namespace vix::engine::native
     bool native_host_toolchain_compatible(const NativeToolchainIdentity &identity)
     {
       const auto host = native_source_platform_from_identity(native_platform_identity());
-      if (host.operatingSystem != NativeOperatingSystem::linux_ && host.operatingSystem != NativeOperatingSystem::macos) return false;
+      if (host.operatingSystem != NativeOperatingSystem::linux_ && host.operatingSystem != NativeOperatingSystem::macos &&
+          host.operatingSystem != NativeOperatingSystem::windows) return false;
       const auto &layout = identity.dataLayout;
       const auto hostOrder = std::endian::native == std::endian::little ? "little" :
           std::endian::native == std::endian::big ? "big" : "unknown";
-      if (!native_gnu_toolchain_matches(identity, host) ||
+      if (!(host.operatingSystem == NativeOperatingSystem::windows ? native_msvc_toolchain_matches(identity, host) :
+            native_gnu_toolchain_matches(identity, host)) ||
           identity.compilerTarget.find("gnux32") != std::string::npos || !layout.valid() ||
           layout.pointerBytes != sizeof(void *) || layout.longBytes != sizeof(long) || layout.charBits != CHAR_BIT || layout.byteOrder != hostOrder)
         return false;

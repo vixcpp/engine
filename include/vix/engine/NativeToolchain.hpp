@@ -24,6 +24,14 @@ namespace vix::engine::native
   // target data model, not runtime/SDK availability or complete ABI compatibility.
   [[nodiscard]] bool native_gnu_toolchain_matches(const NativeToolchainIdentity &identity,
       const NativeSourcePlatform &platform);
+  // MSVC-compatible driver facts and the conventional Windows data model.
+  // Matching does not establish SDK/runtime availability or backend admission.
+  [[nodiscard]] bool native_msvc_toolchain_matches(const NativeToolchainIdentity &identity,
+      const NativeSourcePlatform &platform);
+  // Dispatch the observed command dialect without changing either dialect's
+  // admission contract. This is a fact comparison, not a build capability probe.
+  [[nodiscard]] bool native_toolchain_matches(const NativeToolchainIdentity &identity,
+      const NativeSourcePlatform &platform);
   [[nodiscard]] std::string native_platform_identity();
   // Compiler triples are distinct from Engine's architecture-OS platform IDs.
   [[nodiscard]] NativeSourcePlatform native_source_platform_from_compiler_target(std::string_view triple);
@@ -35,7 +43,7 @@ namespace vix::engine::native
       const NativeSourcePlatform &platform);
   // One compiler identity representation for native planners and frontends.
   [[nodiscard]] std::string native_toolchain_identity_material(const NativeToolchainIdentity &identity);
-  // GNU-compatible Linux/macOS host execution gate. Matching the observed
+  // GNU-compatible Linux/macOS and MSVC Windows host execution gate. Matching the observed
   // host data model does not establish SDK or runtime availability.
   [[nodiscard]] bool native_host_toolchain_compatible(const NativeToolchainIdentity &identity);
   // Compatibility entry point retaining its Linux-only contract.
