@@ -633,22 +633,22 @@ namespace vix::engine
     static bool reusable_input_observation(const NativeFileObservation &previous, const NativeFileObservation &current)
     {
 #ifdef _WIN32
-      // Acquisition of the current read lease refuses an active writer. Only
-      // a journal-backed observation can reuse bytes after the preceding
-      // lease ended; size/time/file-ID alone cannot certify that interval.
-      if (!previous.target.usn || !*previous.target.usn || !current.target.usn || !*current.target.usn) return false;
-#endif
+      // Existing writable mapped views can outlive their original file handle;
+      // their stores do not establish a metadata/journal change per read.
+      // Share modes protect ordinary writers during the read, not that entire
+      // interval. Preserve Windows' content-read fallback between operations.
+      (void)previous; (void)current;
+      return false;
+#else
       return same_input_observation(previous, current);
+#endif
     }
+#ifndef _WIN32
     static NativeFileObservation retain_input_observation(NativeFileObservation observation)
     {
-#ifdef _WIN32
-      // Keep metadata, not a long-lived write exclusion on the user's files.
-      // Each future lookup must acquire and validate its own read lease.
-      observation.lease.reset();
-#endif
       return observation;
     }
+#endif
     static std::optional<std::uintmax_t> observed_file_size(const NativeFileObservation &observation)
     {
 #ifdef _WIN32
@@ -725,8 +725,10 @@ namespace vix::engine
       const auto after = observe_input_file(absolute, true);
       if (!digest || !after || !same_input_observation(*before, *after))
       { failed = true; return std::nullopt; }
+#ifndef _WIN32
       if (previous != retainedSha256.end() || retained.size() + retainedSha256.size() < maxRetainedPaths)
         retainedSha256.insert_or_assign(key, RetainedSha256{retain_input_observation(*after), *digest});
+#endif
       return digest;
 #else
       // A size/time observation cannot authorize reuse. Other platforms read
@@ -791,8 +793,10 @@ namespace vix::engine
       const InputFileFingerprint fingerprint{
           true, *contentHash,
           static_cast<std::uint64_t>(*size)};
+#ifndef _WIN32
       if (retainedFile != retained.end() || retained.size() + retainedSha256.size() < maxRetainedPaths)
         retained.insert_or_assign(key, RetainedFingerprint{retain_input_observation(*after), fingerprint});
+#endif
       return fingerprint;
 #else
       if (!file_exists(path))

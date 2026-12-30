@@ -25,6 +25,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -112,7 +113,7 @@ namespace
     require(fs::is_directory(cache.root()), "layout exists");
 
     const ObjectCache defaultCache(temp.path / "build");
-    require(defaultCache.root().generic_string().find(".vix/cache/objects") != std::string::npos,
+    require(defaultCache.root().generic_u8string().find(u8".vix/cache/objects") != std::u8string::npos,
             "default root structure");
   }
 
@@ -443,11 +444,11 @@ namespace
   static void test_utf8_cache_manifest()
   {
     TempDir temp;
-    const ObjectCache cache(temp.path / fs::path{u8"build é 空"},
-                            temp.path / fs::path{u8"cache é 空"});
-    const auto source = temp.path / fs::path{u8"source é 空.cpp"};
-    const auto object = temp.path / fs::path{u8"object é 空.o"};
-    const auto dependency = temp.path / fs::path{u8"dependency é 空.d"};
+    const ObjectCache cache(temp.path / fs::path{u8"build \u00e9 \u7a7a"},
+                            temp.path / fs::path{u8"cache \u00e9 \u7a7a"});
+    const auto source = temp.path / fs::path{u8"source \u00e9 \u7a7a.cpp"};
+    const auto object = temp.path / fs::path{u8"object \u00e9 \u7a7a.o"};
+    const auto dependency = temp.path / fs::path{u8"dependency \u00e9 \u7a7a.d"};
     write_file(source, "int value = 41;\n");
     write_file(object, "object bytes");
     write_file(dependency, "dependency bytes");
@@ -470,20 +471,17 @@ namespace
     write_file(object, "fixture-object");
     write_file(dep, "fixture.o: fixture.cpp\n");
 
-    std::ostringstream manifest;
-    manifest << "{\n";
-    manifest << "  \"key\": \"fixture\",\n";
-    manifest << "  \"source\": \"src/fixture.cpp\",\n";
-    manifest << "  \"object\": \"" << object.string() << "\",\n";
-    manifest << "  \"dependency_file\": \"" << dep.string() << "\",\n";
-    manifest << "  \"command_hash\": \"cmd\",\n";
-    manifest << "  \"input_hash\": \"input\",\n";
-    manifest << "  \"final_hash\": \"fixture\",\n";
-    manifest << "  \"object_size\": \"14\",\n";
-    manifest << "  \"updated_unix_ms\": \"12345\"\n";
-    manifest << "}\n";
-
-    write_file(cache.root() / "fixture" / "manifest.json", manifest.str());
+    require(cache.store("fixture", "src/fixture.cpp", object, dep, "input", "cmd") && cache.read_entry("fixture"),
+            "legacy fixture must start from valid content-bound metadata");
+    const auto manifestPath = cache.root() / "fixture" / "manifest.json";
+    std::istringstream manifest{read_file(manifestPath)};
+    std::string legacy, line;
+    while (std::getline(manifest, line))
+      if (line.find("\"object_content_hash\"") == line.npos && line.find("\"dependency_content_hash\"") == line.npos)
+        legacy += line + '\n';
+    // Preserve the writer's valid UTF-8/escaped paths, including Windows
+    // backslashes. This must test missing evidence, not malformed JSON.
+    write_file(manifestPath, legacy);
 
     require(!cache.read_entry("fixture"), "legacy metadata cannot attest cached output bytes");
     const auto restored = temp.path / "restored.o";

@@ -5,6 +5,7 @@
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -127,6 +128,34 @@ int main()
       require(!recovered.namespace_access_identity(), "thread impersonation certified a different subprocess primary principal");
     }
     require(recovered.namespace_access_identity() == principal, "primary security observation failed to recover after impersonation");
+    write(path, a);
+    InputFingerprintSession mappedSession;
+    require(mappedSession.sha256_file_identity(path) == sha256_hex(a), "cannot observe bytes before the mapped-write fixture");
+    {
+      const auto file = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      require(file != INVALID_HANDLE_VALUE, "cannot open fixture file for mapping");
+      d::WindowsInputHandle fileOwner{file};
+      const auto mapping = CreateFileMappingW(file, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+      require(mapping != nullptr, "cannot create fixture writable mapping");
+      d::WindowsInputHandle mappingOwner{mapping};
+      const auto view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, a.size());
+      require(view != nullptr, "cannot open fixture writable mapped view");
+      struct View { void *value; ~View() { UnmapViewOfFile(value); } } viewOwner{view};
+      CloseHandle(fileOwner.value); fileOwner.value = INVALID_HANDLE_VALUE;
+      // The section/view remain alive after the original writer handle closes.
+      // FlushViewOfFile does not guarantee a corresponding metadata update.
+      for (const auto &bytes : {b, a})
+      {
+        std::memcpy(view, bytes.data(), bytes.size());
+        require(FlushViewOfFile(view, bytes.size()), "cannot flush fixture mapped bytes");
+        const auto observed = mappedSession.sha256_file_identity(path);
+        require(!observed || *observed == sha256_hex(bytes),
+            "a mapped same-size A-B-A write reused stale Windows content from metadata");
+      }
+    }
+    InputFingerprintSession afterMapping;
+    require(afterMapping.sha256_file_identity(path) == sha256_hex(a), "Windows input did not recover after mapped views closed");
     require(!recovered.sha256_file_identity_bounded(path, a.size() - 1), "Windows leased hashing ignored its input size limit");
     std::cout << checks << " Windows handle/input identity checks passed\n";
   }
