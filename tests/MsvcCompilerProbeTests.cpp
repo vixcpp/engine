@@ -107,6 +107,12 @@ int engine_test_main(int argc, char **argv)
     require(!inputs.matches(changed), "MSVC header bytes with restored timestamp reused stale metadata");
     const auto second = observe(); require(second && inputs.files != firstHashes,
         "new MSVC observation retained the preceding SDK header content identity");
+    const auto extraInclude = project / "extra include";
+    fs::create_directory(extraInclude);
+    environment.variables[environment.variables.size() - 2].second = "/I\"extra include\" /DNATIVE_VALUE#41";
+    environment.variables.back().second = "/DNATIVE_VALUE#42";
+    require(observe().has_value() && inputs.observations.contains(extraInclude),
+        "validated CL/_CL_ include roots were not part of MSVC metadata observations: " + issue);
     for (const auto mode : {"missing-object", "wrong-machine", "missing-report", "wrong-source", "truncated-facts", "mutate-header", "failure"})
     {
       write(tools / "mode", mode);

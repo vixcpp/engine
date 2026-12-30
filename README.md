@@ -527,8 +527,15 @@ temporary source/output locators are excluded from the retained record.
 The finite dependency collector is shared with GNU-compatible probes. It also
 binds conventional adjacent MSVC frontend/backend/runtime DLL candidates,
 including their absence, without claiming a hermetic Windows loader closure.
-The current observer requires a configured developer environment for SDK
-headers and rejects opaque `CL`/`_CL_` arguments. Compiler-only observation
+The observer requires configured include roots for SDK headers. `CL`/`_CL_`
+use bounded Windows argument parsing (1,024 UTF-16 units per value), including
+quoted Unicode paths and their first-`#` substitution. Supported compiler
+options retain native prepend/append order and include-root observations;
+opaque inputs, source additions and Engine-owned output controls are rejected.
+Declared compiler environment options bind the existing build-environment
+identity separately from compiler-reported macro facts, including when a
+macro is unused by the metadata source but changes a consumer's translation unit.
+Compiler-only observation
 does not establish an available SDK or runtime. These identity facilities do
 not yet enable the protected Windows final-artifact planner.
 

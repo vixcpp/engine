@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_MSVC_NATIVE_ARGUMENTS_HPP
 #define VIX_ENGINE_MSVC_NATIVE_ARGUMENTS_HPP
 #include "NativeCompilerArguments.hpp"
+#include "WindowsArguments.hpp"
 #include <algorithm>
 
 namespace vix::engine::native::detail
@@ -30,6 +31,9 @@ namespace vix::engine::native::detail
       {
         if (path->empty()) { reject(); return result; }
         const std::filesystem::path selected{std::u8string{path->begin(), path->end()}};
+#ifdef _WIN32
+        if (selected.has_root_name() && !selected.is_absolute()) { reject(); return result; }
+#endif
         const auto absolute = selected.is_absolute() ? selected : owner / selected;
         const auto bytes = absolute.u8string();
         result.arguments.push_back("/I" + std::string{bytes.begin(), bytes.end()}); result.includeDirectories.push_back(absolute);
@@ -68,6 +72,18 @@ namespace vix::engine::native::detail
       }
     }
     return result;
+  }
+
+  inline NativeCompilerArguments resolve_msvc_environment_arguments(std::string_view value, const std::filesystem::path &owner)
+  {
+    auto parsed = vix::engine::detail::parse_windows_arguments(value, 1024, 1024);
+    if (!parsed)
+    { NativeCompilerArguments result; result.issue = "MSVC environment arguments require balanced Windows quoting, valid UTF-8 and at most 1024 UTF-16 units"; return result; }
+    // CL and _CL_ interpret the first '#' in each token as '='. This is an
+    // environment-only rule; explicit compiler arguments keep their bytes.
+    for (auto &argument : *parsed)
+      if (const auto position = argument.find('#'); position != argument.npos) argument[position] = '=';
+    return resolve_msvc_native_compiler_arguments(*parsed, owner);
   }
 }
 #endif

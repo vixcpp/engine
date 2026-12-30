@@ -20,6 +20,19 @@ int main()
 {
   using O = n::NativeOperatingSystem; using A = n::NativeArchitecture;
   {
+    n::NativeToolchainIdentity tool;
+    tool.compilerFamily = "msvc"; tool.compilerTarget = "x86_64-pc-windows-msvc";
+    const auto baseline = n::native_toolchain_identity_material(tool);
+    tool.buildEnvironmentIdentity = "declared-compiler-options-A";
+    const auto configured = n::native_toolchain_identity_material(tool);
+    tool.buildEnvironmentIdentity = "declared-compiler-options-B";
+    require(configured != baseline && n::native_toolchain_identity_material(tool) != configured,
+        "declared compiler environment was lost from independent toolchain identity material");
+    tool.buildEnvironmentIdentity.clear();
+    require(n::native_toolchain_identity_material(tool) == baseline,
+        "absent compiler environment changed existing toolchain identity material");
+  }
+  {
     n::NativeToolchainIdentity missing;
     auto finding = n::native_toolchain_observation_diagnostic(missing, n::NativeLanguage::c);
     require(finding && finding->domainCode == "compiler_missing" && finding->category == vix::diagnostics::Category::toolchain &&

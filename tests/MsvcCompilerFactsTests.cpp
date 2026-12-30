@@ -81,14 +81,19 @@ int engine_test_main(int argc, char **argv)
       {
         const auto source = temporary.path / (language == n::NativeLanguage::c ? "probe.c" : "probe.cpp");
         const auto output = temporary.path / "probe.obj";
-        { std::ofstream file(source); file << d::msvc_compiler_probe_source(language, n::NativeToolchainProbeMode::compiler_only); require(file.good(), "cannot write owned compiler probe"); }
+        {
+          std::ofstream file(source);
+          file << d::msvc_compiler_probe_source(language, n::NativeToolchainProbeMode::compiler_only)
+               << "\n#if VIX_NATIVE_TEST_ENV != 2\n#error MSVC environment argument priority or number-sign interpretation changed\n#endif\n";
+          file.close(); require(file.good(), "cannot write owned compiler probe");
+        }
         for (const auto target : {"x86_64-pc-windows-msvc", "i686-pc-windows-msvc", "aarch64-pc-windows-msvc"})
         {
           vix::engine::process::Command command;
           command.argv = {argv[1], "--driver-mode=cl", "--target=" + std::string{target}, "/nologo", "/c", "/MD", "/utf-8",
               language == n::NativeLanguage::c ? "/std:c17" : "/std:c++20", "/Foprobe.obj", source.filename().string()};
           command.workingDirectory = temporary.path; command.mergeStdErr = false;
-          command.environment = {{"CL", ""}, {"_CL_", ""}};
+          command.environment = {{"CL", "/DVIX_NATIVE_TEST_ENV#1"}, {"_CL_", "/DVIX_NATIVE_TEST_ENV#2"}};
           vix::engine::process::ObservationOptions options;
           options.standardInput = std::string_view{}; options.timeout = std::chrono::seconds{15}; options.retainedBytes = 1024 * 1024;
           options.ownProcessGroup = true; options.retireDescendantsOnExit = true;

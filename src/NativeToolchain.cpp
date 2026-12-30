@@ -7,6 +7,7 @@
 #include "NativeLtoTools.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include "MsvcCompilerProbe.hpp"
+#include "MsvcNativeArguments.hpp"
 #include "NativeEnvironmentValue.hpp"
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -509,6 +510,24 @@ namespace vix::engine::native
 #ifdef _WIN32
       if (!identity.compilerPath.starts_with("unresolved-sha256:"))
       {
+        // Keep declared driver options distinct from compiler-reported macro
+        // facts. Consumers of the identity must not lose an unused probe macro
+        // which still changes compilation of their own sources.
+        std::string compilationEnvironment{"native-msvc-compilation-environment-v1;"};
+        for (const auto *name : {"CL", "_CL_"})
+        {
+          compilationEnvironment += std::string{name} + ':';
+          const auto value = native_environment_value(environment, name).value_or("");
+          const auto arguments = detail::resolve_msvc_environment_arguments(value, workingRoot);
+          if (!arguments.issue.empty())
+          { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = std::string{name} + ": " + arguments.issue; return identity; }
+          for (const auto &argument : arguments.arguments)
+            compilationEnvironment += std::to_string(argument.size()) + ':' + argument;
+          compilationEnvironment += ';';
+        }
+        const auto includes = native_environment_value(environment, "INCLUDE").value_or("");
+        compilationEnvironment += "INCLUDE:" + std::to_string(includes.size()) + ':' + includes;
+        identity.buildEnvironmentIdentity = sha256_hex(compilationEnvironment);
         const auto access = inputs.namespace_access_identity();
         if (!access) { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = "MSVC requires reliable primary-token access observations"; return identity; }
         probeEnvironment += "access:" + *access + '\n';
@@ -894,6 +913,7 @@ namespace vix::engine::native
     result += "\n" + tool.dataLayout.identity();
     if (!tool.predefinedMacrosIdentity.empty()) result += "\ncompiler-predefines-v1:" + tool.predefinedMacrosIdentity;
     if (!tool.compilerProgramsIdentity.empty()) result += "\ncompiler-programs-v1:" + tool.compilerProgramsIdentity;
+    if (!tool.buildEnvironmentIdentity.empty()) result += "\nbuild-environment-v1:" + tool.buildEnvironmentIdentity;
     if (!tool.sysroot.empty()) result += "\nexplicit-sysroot-v1:" + path_text(tool.sysroot);
     if (tool.observedSysroot) result += "\nreported-sysroot-v1:" + path_text(*tool.observedSysroot);
     if (tool.resolvedSysroot) result += "\nobserved-sysroot-v1:" + path_text(*tool.resolvedSysroot);
