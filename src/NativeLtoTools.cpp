@@ -1,4 +1,5 @@
 #include "NativeLtoTools.hpp"
+#include "MsvcCompilerProbe.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include <vix/engine/CompileCommands.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -23,7 +24,7 @@ namespace vix::engine::native::detail
   }
 
   std::optional<NativeConfigurationInput> observe_native_tool_file(
-      const std::filesystem::path &path, InputFingerprintSession &fingerprints)
+      const std::filesystem::path &path, InputFingerprintSession &fingerprints, std::optional<std::uintmax_t> maximumBytes)
   {
     namespace fs = std::filesystem;
     if (path.empty() || path.native().find(fs::path::value_type{}) != fs::path::string_type::npos) return std::nullopt;
@@ -32,10 +33,11 @@ namespace vix::engine::native::detail
     if (error) return std::nullopt;
     const auto resolved = fs::canonical(absolute, error);
     if (error || !fs::is_regular_file(resolved, error) || error) return std::nullopt;
-    const auto digest = fingerprints.sha256_file_identity(resolved);
+    const auto digest = maximumBytes ? fingerprints.sha256_file_identity_bounded(resolved, *maximumBytes) : fingerprints.sha256_file_identity(resolved);
     if (!digest || fs::canonical(absolute, error) != resolved || error) return std::nullopt;
     NativeConfigurationInput input{absolute, *digest};
     input.resolvedPathAtLoad = resolved;
+    input.maximumBytes = maximumBytes;
     return input;
   }
 
@@ -61,6 +63,23 @@ namespace vix::engine::native::detail
     NativeLtoTools result;
     std::optional<InputFingerprintSession> localFingerprints;
     if (!fingerprints) { localFingerprints.emplace(); fingerprints = &*localFingerprints; }
+    if (compilerFamily == "msvc")
+    {
+      if (observation && ((observation->stopRequested && observation->stopRequested->load()) ||
+          (observation->pollStop && observation->pollStop(observation->stopContext))))
+      { result.issue = "MSVC compiler stage observation interrupted"; return result; }
+      if (observation && observation->timeout < std::chrono::milliseconds::zero())
+      { result.issue = "MSVC compiler stage observation requires a nonnegative time limit"; return result; }
+      if (linking || interprocedural || !linkOptions.empty() || !sysroot.empty() ||
+          (emission != NativeArtifactKind::preprocessed && emission != NativeArtifactKind::assembly && emission != NativeArtifactKind::object))
+      { result.issue = "MSVC compiler stage observation does not establish linker, LTCG or GNU sysroot capabilities"; return result; }
+      const auto platform = native_source_platform_from_compiler_target(compilerTarget);
+      if (platform.operatingSystem != NativeOperatingSystem::windows || !platform.architecture)
+      { result.issue = "MSVC compiler stage requires an observed Windows target"; return result; }
+      const auto path = resolve_native_executable(fs::path{std::u8string{compiler.begin(), compiler.end()}}, root, environment);
+      if (!path) { result.issue = "cannot resolve the selected MSVC compiler stage executable"; return result; }
+      return observe_msvc_compiler_programs(*path, *fingerprints, language);
+    }
     auto options = observation ? *observation : process::ObservationOptions{};
     options.retainedBytes = std::min(options.retainedBytes, std::size_t{1024 * 1024});
     const auto timeoutLimit = std::chrono::milliseconds{interprocedural ? 2000 : 15000};
@@ -98,7 +117,8 @@ namespace vix::engine::native::detail
         configurationBytes += size;
       }
       const auto before = interprocedural ? std::optional<std::string>{} : fingerprints->file_observation_identity(path);
-      const auto input = observe_native_tool_file(path, *fingerprints);
+      const auto input = observe_native_tool_file(path, *fingerprints,
+          !interprocedural && !executable ? std::optional<std::uintmax_t>{4 * 1024 * 1024} : std::nullopt);
       if (!input) return false;
       if (!interprocedural && (!before || fingerprints->file_observation_identity(path) != before)) return false;
       if (!interprocedural)

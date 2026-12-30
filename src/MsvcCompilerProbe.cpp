@@ -20,7 +20,12 @@ namespace vix::engine::native::detail
   NativeLtoTools observe_msvc_compiler_programs(const fs::path &compiler, InputFingerprintSession &inputs, NativeLanguage language)
   {
     NativeLtoTools result;
+    if (!compiler.is_absolute() || compiler.native().find(fs::path::value_type{}) != fs::path::string_type::npos ||
+        (language != NativeLanguage::c && language != NativeLanguage::cxx))
+    { result.issue = "MSVC toolset observation requires an absolute compiler path and a known source language"; return result; }
     std::string material{"native-msvc-sibling-tools-v1\n"};
+    constexpr std::uintmax_t fileBytes = 256 * 1024 * 1024, totalBytes = 512 * 1024 * 1024;
+    std::uintmax_t consumed = 0;
     // A finite conventional MSVC toolset closure, not a claim about every DLL
     // a wrapper or the Windows loader might load. PATH/environment remain
     // separate identity inputs. Missing candidates are observed too.
@@ -51,10 +56,19 @@ namespace vix::engine::native::detail
       { if (result.issue.empty()) result.issue = "MSVC toolset binding changed or exceeded its observation limit"; return result; }
       std::error_code error; const auto status = fs::status(path, error);
       if (error == std::errc::no_such_file_or_directory || (!error && !fs::exists(status)))
-      { material += text(path) + ":missing\n"; continue; }
+      {
+        if (path == compiler) { result.issue = "selected MSVC compiler is missing"; return result; }
+        material += text(path) + ":missing\n"; continue;
+      }
       if (error || !fs::is_regular_file(status)) { result.issue = "selected MSVC toolset file is not a readable regular file"; return result; }
-      const auto input = observe_native_tool_file(path, inputs);
+      const auto size = fs::file_size(path, error);
+      if (error || size > fileBytes || size > totalBytes - consumed)
+      { result.issue = "MSVC toolset exceeds its 256 MiB file or 512 MiB total content observation limit"; return result; }
+      const auto input = observe_native_tool_file(path, inputs, std::min(fileBytes, totalBytes - consumed));
       if (!input) { result.issue = "cannot verify selected MSVC toolset bytes"; return result; }
+      if (fs::file_size(path, error) != size || error)
+      { result.issue = "selected MSVC toolset file changed during bounded observation"; return result; }
+      consumed += size;
       material += native_tool_input_identity(*input) + '\n'; result.inputs.push_back(*input);
     }
     result.identity = sha256_hex(material); return result;

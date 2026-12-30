@@ -1577,7 +1577,7 @@ namespace vix::engine::native
       {
         detail::NativeLtoTools tools;
         const auto *known = language == NativeLanguage::c ? cToolchain : targetToolchain;
-        if (emission == NativeArtifactKind::preprocessed && known && known->compilerPath == compilerPath &&
+        if (emission == NativeArtifactKind::preprocessed && known && known->compilerFamily != "msvc" && known->compilerPath == compilerPath &&
             !known->compilerProgramsIdentity.empty())
         {
           tools.identity = known->compilerProgramsIdentity;
@@ -1587,11 +1587,25 @@ namespace vix::engine::native
             known ? known->compilerFamily : "gcc", known ? known->compilerTarget : "",
             observation, &toolFingerprints, environment, known ? known->sysroot : fs::path{}, emission);
         if (!tools.valid()) plan.issues.push_back(tools.issue);
-        else for (const auto &[path, expected] : tools.observations)
+        else
         {
-          const auto [previous, inserted] = compilerObservations->emplace(path, expected);
-          if ((!inserted && previous->second != expected) || compilerObservations->size() > detail::CompilerProbeInputs::observationLimit)
-            plan.issues.push_back("compiler execution tool changed during planning or exceeded its observation limit");
+          if (known && known->compilerFamily == "msvc" && !known->compilerProgramsIdentity.empty() &&
+              tools.identity != known->compilerProgramsIdentity)
+            plan.issues.push_back("MSVC compiler toolset changed after its metadata observation");
+          for (const auto &input : tools.inputs)
+          {
+            const auto previous = std::find_if(plan.toolchainInputs.begin(), plan.toolchainInputs.end(),
+                [&](const auto &entry) { return entry.path == input.path; });
+            if (previous == plan.toolchainInputs.end()) plan.toolchainInputs.push_back(input);
+            else if (previous->sha256 != input.sha256 || (previous->resolvedPathAtLoad && previous->resolvedPathAtLoad != input.resolvedPathAtLoad))
+              plan.issues.push_back("compiler execution input changed during planning");
+          }
+          for (const auto &[path, expected] : tools.observations)
+          {
+            const auto [previous, inserted] = compilerObservations->emplace(path, expected);
+            if ((!inserted && previous->second != expected) || compilerObservations->size() > detail::CompilerProbeInputs::observationLimit)
+              plan.issues.push_back("compiler execution tool changed during planning or exceeded its observation limit");
+          }
         }
         found = compilerStages.emplace(key, std::move(tools)).first;
       }

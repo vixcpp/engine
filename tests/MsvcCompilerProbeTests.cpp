@@ -179,6 +179,46 @@ int engine_test_main(int argc, char **argv)
     vix::engine::InputFingerprintSession unrelatedInputs;
     require(d::observe_msvc_compiler_programs(compiler, unrelatedInputs, n::NativeLanguage::cxx).identity == changedDll.identity,
         "an unrelated directory entry contaminated MSVC tool content identity");
+    const auto countBeforeStages = read(tools / "count");
+    for (const auto stage : {n::NativeArtifactKind::preprocessed, n::NativeArtifactKind::assembly, n::NativeArtifactKind::object})
+    {
+      vix::engine::InputFingerprintSession stageInputs;
+      const auto observed = d::observe_native_driver_tools(text(compiler), n::NativeLanguage::cxx, project,
+          {}, false, false, "msvc", "x86_64-pc-windows-msvc", nullptr, &stageInputs, &environment, {}, stage);
+      require(observed.valid() && observed.identity == changedDll.identity && !observed.inputs.empty() &&
+          std::all_of(observed.inputs.begin(), observed.inputs.end(), [](const auto &entry) {
+            return entry.maximumBytes && entry.resolvedPathAtLoad && !entry.sha256.empty();
+          }), "MSVC compiler-stage observation lost bounded byte inputs for publication validation");
+    }
+    require(read(tools / "count") == countBeforeStages, "MSVC tool observation executed a GNU metadata query through the compiler");
+    for (unsigned unsupported = 0; unsupported < 4; ++unsupported)
+    {
+      vix::engine::InputFingerprintSession stageInputs;
+      const auto observed = d::observe_native_driver_tools(text(compiler), n::NativeLanguage::cxx, project,
+          {}, unsupported == 0, unsupported == 1, "msvc", "x86_64-pc-windows-msvc", nullptr,
+          &stageInputs, &environment, unsupported == 2 ? sdk : fs::path{},
+          unsupported == 3 ? n::NativeArtifactKind::artifact : n::NativeArtifactKind::object);
+      require(!observed.valid() && !observed.issue.empty(), "compiler observation certified an unavailable MSVC linker, LTCG, sysroot or emission capability");
+    }
+    vix::engine::InputFingerprintSession invalidInputs;
+    require(!d::observe_msvc_compiler_programs(tools / "missing compiler.exe", invalidInputs, n::NativeLanguage::cxx).valid() &&
+        !d::observe_msvc_compiler_programs("relative.exe", invalidInputs, n::NativeLanguage::cxx).valid() &&
+        !d::observe_msvc_compiler_programs(compiler, invalidInputs, static_cast<n::NativeLanguage>(999)).valid(),
+        "missing compiler, ambient relative tool or unknown language produced a toolset identity");
+    std::atomic<bool> cancelled{true}; vix::engine::process::ObservationOptions cancelledObservation;
+    cancelledObservation.stopRequested = &cancelled;
+    require(d::observe_native_driver_tools(text(compiler), n::NativeLanguage::cxx, project, {}, false, false, "msvc",
+        "x86_64-pc-windows-msvc", &cancelledObservation, &invalidInputs, &environment).issue.find("interrupted") != std::string::npos,
+        "MSVC compiler-stage observation ignored prior cancellation");
+    // Sparse length mutation must fail before reading hundreds of megabytes.
+    fs::resize_file(dll, 256 * 1024 * 1024 + 1);
+    const auto excessive = d::observe_msvc_compiler_programs(compiler, invalidInputs, n::NativeLanguage::cxx);
+    require(!excessive.valid() && excessive.issue.find("observation limit") != std::string::npos,
+        "MSVC tool content observation ignored its resource bound");
+    write(dll, "frontend-B");
+    vix::engine::InputFingerprintSession recoveredInputs;
+    require(d::observe_msvc_compiler_programs(compiler, recoveredInputs, n::NativeLanguage::cxx).identity == changedDll.identity,
+        "MSVC tool observation did not recover after rejecting an oversized file");
     std::cout << checks << " controlled MSVC observation contracts passed; no real MSVC or Windows SDK was executed\n";
     return 0;
   }

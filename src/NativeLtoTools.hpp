@@ -2,11 +2,14 @@
 #define VIX_ENGINE_NATIVE_LTO_TOOLS_HPP
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include <map>
+#include <optional>
+#include <cstdint>
 namespace vix::engine { class InputFingerprintSession; }
 namespace vix::engine::native::detail
 {
   [[nodiscard]] std::optional<NativeConfigurationInput> observe_native_tool_file(
-      const std::filesystem::path &path, InputFingerprintSession &fingerprints);
+      const std::filesystem::path &path, InputFingerprintSession &fingerprints,
+      std::optional<std::uintmax_t> maximumBytes = {});
   [[nodiscard]] std::string native_tool_input_identity(const NativeConfigurationInput &input);
 
   struct NativeLtoTools

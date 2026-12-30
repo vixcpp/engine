@@ -549,6 +549,12 @@ temporary source/output locators are excluded from the retained record.
 The finite dependency collector is shared with GNU-compatible probes. It also
 binds conventional adjacent MSVC frontend/backend/runtime DLL candidates,
 including their absence, without claiming a hermetic Windows loader closure.
+MSVC compiler-stage observation uses these finite file observations instead of
+GNU driver queries. Content is bounded to 256 MiB per tool file and 512 MiB per
+toolset observation. The native plan retains observed byte identities and read
+limits in its existing toolchain inputs for execution/publication validation;
+metadata equality alone does not certify those files. This does not establish
+MSVC linker/LTCG capabilities or a complete Windows loader/runtime closure.
 The observer requires configured include roots for SDK headers. `CL`/`_CL_`
 use bounded Windows argument parsing (1,024 UTF-16 units per value), including
 quoted Unicode paths and their first-`#` substitution. Supported compiler
