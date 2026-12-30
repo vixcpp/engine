@@ -25,6 +25,12 @@ namespace vix::engine::process
    *
    * argv[0] is the executable. Each argv entry is passed as one process
    * argument and is never shell-split by the engine.
+   * Windows arguments must be valid UTF-8 without embedded NUL. Engine owns
+   * quoting and rejects an encoded command longer than 32766 UTF-16 units
+   * (the operating-system limit excludes one terminating NUL here).
+   * An executable name must not be prequoted. Native absolute executable paths
+   * are supplied explicitly to CreateProcessW; relative calls retain Windows
+   * executable search behavior. POSIX arguments retain their byte semantics.
    */
   struct Command
   {

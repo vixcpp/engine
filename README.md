@@ -449,6 +449,12 @@ invalid encoding or oversized blocks fail before process creation. Closed native
 environments reject Unicode-equivalent duplicate names on Windows. POSIX names
 retain their case-sensitive byte semantics. Unicode key spelling may conservatively
 affect an explicit environment's identity even when Windows considers two keys equal.
+Windows process arguments also require UTF-8 without NUL and use one CRT quoting
+implementation for legacy execution and bounded observation. Invalid encoding,
+prequoted executable names, NUL-containing working directories and commands over
+32,766 UTF-16 units fail before process creation. Empty arguments, Unicode,
+embedded quotes and trailing backslashes remain data. Selected absolute tools
+are supplied explicitly to `CreateProcessW`; relative calls retain native search.
 Compiler selections are resolved from the invocation directory and bound to
 that selected absolute executable before tasks run in the project directory.
 The existing `execution.tasksRun` counter counts successful scheduled tasks;

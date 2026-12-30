@@ -22,38 +22,12 @@
 
 #include "ProcessSignals.hpp"
 #include "WindowsEnvironment.hpp"
+#include "WindowsArguments.hpp"
 
 namespace vix::engine::process
 {
   namespace
   {
-    static std::wstring widen(const std::string &value)
-    {
-      if (value.empty())
-        return {};
-
-      const int size = MultiByteToWideChar(
-          CP_UTF8,
-          0,
-          value.c_str(),
-          static_cast<int>(value.size()),
-          nullptr,
-          0);
-
-      if (size <= 0)
-        return std::wstring(value.begin(), value.end());
-
-      std::wstring out(static_cast<std::size_t>(size), L'\0');
-      MultiByteToWideChar(
-          CP_UTF8,
-          0,
-          value.c_str(),
-          static_cast<int>(value.size()),
-          out.data(),
-          size);
-      return out;
-    }
-
     static std::string narrow(const std::wstring &value)
     {
       if (value.empty())
@@ -85,66 +59,39 @@ namespace vix::engine::process
       return out;
     }
 
-    static std::wstring quote_windows_arg(const std::string &arg)
+    struct NativeArguments
     {
-      if (arg.empty())
-        return L"\"\"";
-
-      bool needsQuotes = false;
-      for (char c : arg)
-      {
-        if (c == ' ' || c == '\t' || c == '"' || c == '\n')
-        {
-          needsQuotes = true;
-          break;
-        }
-      }
-
-      const std::wstring wide = widen(arg);
-      if (!needsQuotes)
-        return wide;
-
-      std::wstring out = L"\"";
-      std::size_t backslashes = 0;
-
-      for (wchar_t c : wide)
-      {
-        if (c == L'\\')
-        {
-          ++backslashes;
-          continue;
-        }
-
-        if (c == L'"')
-        {
-          out.append(backslashes * 2 + 1, L'\\');
-          out.push_back(c);
-          backslashes = 0;
-          continue;
-        }
-
-        out.append(backslashes, L'\\');
-        backslashes = 0;
-        out.push_back(c);
-      }
-
-      out.append(backslashes * 2, L'\\');
-      out.push_back(L'"');
-      return out;
-    }
-
-    static std::wstring command_line(const std::vector<std::string> &argv)
+      std::wstring line, application, directory;
+    };
+    static std::optional<NativeArguments> native_arguments(const Command &command, std::string &issue)
     {
-      std::wstring out;
-
-      for (std::size_t i = 0; i < argv.size(); ++i)
+      NativeArguments result;
+      result.directory = command.workingDirectory.native();
+      if (result.directory.find(L'\0') != result.directory.npos)
+      { issue = "Windows process working directory contains NUL"; return std::nullopt; }
+      for (std::size_t index = 0; index < command.argv.size(); ++index)
       {
-        if (i > 0)
-          out.push_back(L' ');
-        out += quote_windows_arg(argv[i]);
+        const auto decoded = vix::engine::detail::windows_environment_text(command.argv[index]);
+        if (!decoded)
+        { issue = "Windows process arguments require valid UTF-8 without NUL"; return std::nullopt; }
+        if (index == 0)
+        {
+          if (decoded->find(L'"') != decoded->npos || decoded->find_first_of(L"\r\n\t") != decoded->npos)
+          { issue = "Windows process executable must be an unquoted filename"; return std::nullopt; }
+          // Engine resolves native tools before execution. Explicit absolute
+          // selection also avoids CreateProcess's shorter argv[0] search limit
+          // and ambiguous executable search. Relative legacy calls retain it.
+          if (std::filesystem::path{*decoded}.is_absolute()) result.application = *decoded;
+        }
+        const auto quoted = vix::engine::detail::quote_windows_argument<wchar_t>(*decoded);
+        const auto separator = index == 0 ? std::size_t{0} : std::size_t{1};
+        constexpr std::size_t limit = 32766; // CreateProcessW includes the final NUL.
+        if (!quoted || separator > limit - result.line.size() || quoted->size() > limit - result.line.size() - separator)
+        { issue = "Windows process command line exceeds 32766 UTF-16 units"; return std::nullopt; }
+        if (separator) result.line.push_back(L' ');
+        result.line += *quoted;
       }
-
-      return out;
+      return result;
     }
 
     static std::string last_error_message(const char *prefix)
@@ -195,6 +142,9 @@ namespace vix::engine::process
       return result;
     }
 
+    auto arguments = native_arguments(command, result.errorMessage);
+    if (!arguments) { result.exitCode = 127; return result; }
+
     auto environment = vix::engine::detail::make_windows_environment_block(command.environment, command.inheritEnvironment);
     if (!environment.issue.empty())
     {
@@ -216,7 +166,12 @@ namespace vix::engine::process
       return result;
     }
 
-    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0);
+    if (!SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0))
+    {
+      result.exitCode = 127;
+      result.errorMessage = last_error_message("pipe inheritance setup failed");
+      CloseHandle(readPipe); CloseHandle(writePipe); return result;
+    }
 
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
@@ -226,10 +181,8 @@ namespace vix::engine::process
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
 
     PROCESS_INFORMATION info{};
-    std::wstring cmd = command_line(command.argv);
-    std::wstring cwd = command.workingDirectory.empty()
-                           ? std::wstring()
-                           : command.workingDirectory.wstring();
+    std::wstring &cmd = arguments->line;
+    const std::wstring &cwd = arguments->directory;
     std::wstring &envBlock = environment.text;
     const bool customEnvironment = !command.inheritEnvironment || !command.environment.empty();
     // A null environment means inheritance to CreateProcessW. An explicitly
@@ -237,7 +190,7 @@ namespace vix::engine::process
     if (customEnvironment && envBlock.empty()) envBlock.assign(2, L'\0');
 
     const BOOL ok = CreateProcessW(
-        nullptr,
+        arguments->application.empty() ? nullptr : arguments->application.c_str(),
         cmd.data(),
         nullptr,
         nullptr,
@@ -248,11 +201,13 @@ namespace vix::engine::process
         &startup,
         &info);
 
+    const DWORD createError = ok ? 0 : GetLastError();
     CloseHandle(writePipe);
 
     if (!ok)
     {
       result.exitCode = 127;
+      SetLastError(createError);
       result.errorMessage = last_error_message("CreateProcessW failed");
       CloseHandle(readPipe);
       return result;
@@ -302,6 +257,8 @@ namespace vix::engine::process
       result.errorMessage = "Empty process command.";
       return result;
     }
+    auto arguments = native_arguments(command, result.errorMessage);
+    if (!arguments) return result;
     auto environment = vix::engine::detail::make_windows_environment_block(command.environment, command.inheritEnvironment);
     if (!environment.issue.empty())
     {
@@ -392,12 +349,12 @@ namespace vix::engine::process
                                               : errWrite;
     startup.hStdInput = options.standardInput ? inRead : GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION info{};
-    std::wstring line = command_line(command.argv);
-    std::wstring cwd = command.workingDirectory.empty() ? std::wstring() : command.workingDirectory.wstring();
+    std::wstring &line = arguments->line;
+    const std::wstring &cwd = arguments->directory;
     std::wstring &env = environment.text;
     const bool customEnvironment = !command.inheritEnvironment || !command.environment.empty();
     if (customEnvironment && env.empty()) env.assign(2, L'\0');
-    const BOOL started = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE,
+    const BOOL started = CreateProcessW(arguments->application.empty() ? nullptr : arguments->application.c_str(), line.data(), nullptr, nullptr, TRUE,
                                         (customEnvironment ? CREATE_UNICODE_ENVIRONMENT : 0) |
                                             (job.handle ? CREATE_SUSPENDED : 0),
                                         customEnvironment ? env.data() : nullptr,

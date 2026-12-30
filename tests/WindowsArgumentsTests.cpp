@@ -50,6 +50,29 @@ int main()
         "MSVC environment options lost first-number-sign semantics, owner paths or compile requirements");
     input.assign(input.size(), 'x');
     require(environment.definitions.front() == "VALUE=1#2", "MSVC environment interpretation borrows caller text");
+    // The production process encoder and the independent lexer must preserve
+    // empty values, embedded quotes and all runs of trailing backslashes.
+    for (unsigned length = 0; length <= 4; ++length)
+    {
+      unsigned combinations = 1;
+      for (unsigned index = 0; index < length; ++index) combinations *= 5;
+      for (unsigned combination = 0; combination < combinations; ++combination)
+      {
+        std::string value; auto remaining = combination;
+        constexpr char alphabet[]{'a', ' ', '\t', '"', '\\'};
+        for (unsigned index = 0; index < length; ++index)
+        { value.push_back(alphabet[remaining % 5]); remaining /= 5; }
+        const auto quoted = d::quote_windows_argument<char>(value);
+        require(quoted && d::parse_windows_arguments(*quoted) == std::optional{std::vector<std::string>{value}},
+            "Windows process quoting changed an argument's bytes or boundaries");
+      }
+    }
+    require(d::quote_windows_argument<char16_t>(u"space \u00e9\\") == std::optional{std::u16string{u"\"space \u00e9\\\\\""}},
+        "native UTF-16 process quoting changed Unicode or a trailing separator");
+    require(!d::quote_windows_argument<char16_t>(std::u16string(32767, u'x')),
+        "Windows process argument formatter exceeded its native resource limit");
+    require(d::quote_windows_argument<char>("line\r\nnext") == std::optional{std::string{"\"line\r\nnext\""}},
+        "ordinary program argument line breaks were discarded by compiler-environment restrictions");
     for (const auto *unsupported : {"/Foescape.obj", "/Fepayload.exe", "/FIunknown.h", "@opaque.rsp", "/link user.lib", "other.cpp", "\"\""})
       require(!n::resolve_msvc_environment_arguments(unsupported, owner).issue.empty(), "opaque source/output controls bypassed the MSVC environment admission contract");
 #ifdef _WIN32

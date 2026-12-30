@@ -10,6 +10,33 @@
 
 namespace vix::engine::detail
 {
+  // Quote one already decoded argument using the CRT argument convention.
+  // The native process boundary validates encoding and the whole command's
+  // UTF-16 limit. Keeping this formatter shared makes its syntax testable on
+  // other hosts without pretending to execute a Windows process.
+  template<class Character>
+  inline std::optional<std::basic_string<Character>> quote_windows_argument(std::basic_string_view<Character> argument)
+  {
+    if (argument.size() > 32766) return std::nullopt;
+    const auto quote = static_cast<Character>('"'), slash = static_cast<Character>('\\');
+    bool quoted = argument.empty();
+    for (const auto byte : argument)
+      quoted = quoted || byte == static_cast<Character>(' ') || byte == static_cast<Character>('\t') ||
+          byte == quote || byte == static_cast<Character>('\n') || byte == static_cast<Character>('\r');
+    if (!quoted) return std::basic_string<Character>{argument};
+    std::basic_string<Character> result(1, quote);
+    std::size_t slashes = 0;
+    for (const auto byte : argument)
+    {
+      if (byte == slash) { ++slashes; continue; }
+      if (byte == quote) result.append(slashes * 2 + 1, slash);
+      else result.append(slashes, slash);
+      slashes = 0; result.push_back(byte);
+    }
+    result.append(slashes * 2, slash); result.push_back(quote);
+    return result;
+  }
+
   // Argument text, not argv[0] and not a shell program. Backslashes only escape
   // quotes; apostrophes, percent signs, carets and metacharacters are literal.
   // Unlike the permissive CRT fallback, incomplete quoting is rejected.
