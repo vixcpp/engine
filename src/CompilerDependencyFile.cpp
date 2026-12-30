@@ -1,6 +1,6 @@
 /**
  *
- *  @file DependencyFile.cpp
+ *  @file CompilerDependencyFile.cpp
  *  @author Gaspard Kirira
  *
  *  Copyright 2026, Gaspard Kirira.  All rights reserved.

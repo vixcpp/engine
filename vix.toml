@@ -642,6 +642,19 @@ name = "dependency-file-tests"
 target = "dependency-file-tests"
 
 [[targets]]
+name = "bootstrap-wire-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/BootstrapWireTests.cpp"]
+uses = { private = ["bootstrap-runtime"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "bootstrap-wire-tests"
+target = "bootstrap-wire-tests"
+timeout-ms = 30000
+
+[[targets]]
 name = "execution-tests"
 kind = "executable"
 default-build = false
