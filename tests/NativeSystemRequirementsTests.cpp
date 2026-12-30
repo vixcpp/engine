@@ -1,5 +1,8 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/Process.hpp>
+#include <vix/engine/NativeManifest.hpp>
+#include <vix/engine/NativeValidation.hpp>
+#include "../src/NativeSystemRequirements.hpp"
 #include <algorithm>
 #include <cassert>
 #include <chrono>
@@ -8,9 +11,41 @@
 #include <stdexcept>
 
 namespace fs = std::filesystem;
+namespace n = vix::engine::native;
 using namespace vix::engine;
 namespace
 {
+  void platform_system_contract()
+  {
+    using K = n::SystemRequirementKind;
+    using O = n::NativeOperatingSystem;
+    const auto parsed = n::parse_native_manifest_text("format=2\n[project]\nname='platform-system'\n"
+        "[[targets]]\nname='runtime'\nkind='interface'\nsystem={interface=['dynamic-loader','user32','gdi32']}\n");
+    assert(parsed.valid() && n::validate_native_project(*parsed.value).valid());
+    assert(parsed.value->targets.front().systemRequirements.size() == 3);
+    for (const auto platform : {O::linux_, O::macos, O::android, O::windows, O::wasi})
+    {
+      const bool supported = platform != O::windows && platform != O::wasi;
+      assert(n::detail::native_system_requirement_issue(K::dynamic_loader, platform, false).empty() == supported);
+      if (supported)
+      {
+        std::vector<std::string> options;
+        n::detail::append_native_system_link_options({n::UsageVisibility::private_, K::dynamic_loader}, options, platform, false);
+        assert(options == (platform == O::macos ? std::vector<std::string>{} : std::vector<std::string>{"-ldl"}));
+      }
+    }
+    std::vector<std::string> options;
+    for (const auto kind : {K::windows_sockets, K::windows_crypto, K::windows_advapi, K::windows_user, K::windows_gdi})
+    {
+      assert(n::detail::native_system_requirement_issue(kind, O::windows, true).empty());
+      assert(!n::detail::native_system_requirement_issue(kind, O::linux_, false).empty());
+      assert(!n::detail::native_system_requirement_issue(kind, O::windows, false).empty());
+      n::detail::append_native_system_link_options({n::UsageVisibility::public_, kind}, options, O::windows, true);
+    }
+    assert(options == std::vector<std::string>({"ws2_32.lib", "crypt32.lib", "advapi32.lib", "user32.lib", "gdi32.lib"}));
+    assert(!n::detail::native_system_requirement_issue(static_cast<K>(999), O::linux_, false).empty());
+  }
+#if defined(__linux__) || defined(__APPLE__)
   struct TempRoot
   {
     fs::path path;
@@ -88,7 +123,7 @@ int value(void) {
     write(root / "plain.c", "#ifdef _REENTRANT\n#error sibling requirement leaked\n#endif\nint main(void){return 0;}\n");
     NativeBuildRequest request;
     request.projectRoot = root; request.profile = "release"; request.compiler = "/missing-unused-cxx";
-    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.jobs = 2;
+    request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.jobs = 1;
     Engine engine;
     const auto first = engine.build(request); check(first); run(first, "app", "41\n"); run(first, "plain");
     assert(count(first, BuildTaskKind::Compile) == 3 && count(first, BuildTaskKind::Archive) == 1);
@@ -167,7 +202,7 @@ sources=["shared-main.cpp"]
 uses={private=["shared-library"]}
 )");
     Engine engine;
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.jobs = 2;
+    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.jobs = 1;
     for (const auto *profile : {"debug", "release"})
     {
       request.profile = profile;
@@ -225,7 +260,7 @@ sources=["plain.c"]
     write(root / "main.c", "#include <stdio.h>\nint answer(void);int main(void){int result=answer();printf(\"%d\\n\",result);return result==41?0:1;}\n");
     write(root / "plain.c", "int main(void){return 0;}\n");
     NativeBuildRequest request; request.projectRoot = root; request.profile = "release";
-    request.compiler = "/missing-unused-cxx"; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.jobs = 2;
+    request.compiler = "/missing-unused-cxx"; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.jobs = 1;
     Engine engine;
     const auto built = engine.build(request); check(built);
     run(built, "app", "41\n"); run(built, "shared-consumer", "41\n"); run(built, "plain");
@@ -251,11 +286,48 @@ sources=["plain.c"]
     const auto recovered = engine.build(request); check(recovered); run(recovered, "app", "41\n");
     assert(recovered.plan.tasks.empty());
   }
+  void dynamic_loader_dependency(const fs::path &root)
+  {
+    write(root / "vix.toml", R"(format=2
+[project]
+name="dynamic-loader-system"
+[[targets]]
+name="library"
+kind="static"
+sources=["value.c"]
+system={private=["dynamic-loader"]}
+[[targets]]
+name="app"
+kind="executable"
+sources=["main.cpp"]
+uses={private=["library"]}
+)");
+    write(root / "value.c", "#include <dlfcn.h>\nint value(void){void*h=dlopen(0,RTLD_NOW);if(!h)return -1;return dlclose(h)==0?41:-2;}\n");
+    write(root / "main.cpp", "extern \"C\" int value(void);int main(){return value()==41?0:1;}\n");
+    NativeBuildRequest request; request.projectRoot = root; request.profile = "release"; request.jobs = 1;
+    request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
+    Engine engine; const auto built = engine.build(request); check(built); run(built, "app");
+    for (const auto &task : built.plan.tasks)
+    {
+      const bool libraryOption = std::find(task.command.begin(), task.command.end(), "-ldl") != task.command.end();
+#ifdef __APPLE__
+      assert(!libraryOption);
+#else
+      assert(libraryOption == (task.kind == BuildTaskKind::Link));
+#endif
+    }
+    const auto warm = engine.build(request); check(warm); assert(warm.plan.tasks.empty());
+  }
+#endif
 }
 int main()
 {
+  platform_system_contract();
+#if defined(__linux__) || defined(__APPLE__)
   TempRoot temporary;
   private_static_dependency(temporary.path / "private");
   scoped_cpp_requirements(temporary.path / "scoped");
   math_link_requirements(temporary.path / "math");
+  dynamic_loader_dependency(temporary.path / "dynamic-loader");
+#endif
 }

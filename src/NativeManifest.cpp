@@ -176,10 +176,11 @@ namespace vix::engine::native
               const auto name = string_value(value, field);
               const auto kind = name == "threads" ? SystemRequirementKind::threads : name == "math" ? SystemRequirementKind::math :
                   name == "ws2_32" ? SystemRequirementKind::windows_sockets : name == "crypt32" ? SystemRequirementKind::windows_crypto :
-                  name == "advapi32" ? SystemRequirementKind::windows_advapi : name.starts_with("framework:") ?
+                  name == "advapi32" ? SystemRequirementKind::windows_advapi : name == "dynamic-loader" ? SystemRequirementKind::dynamic_loader :
+                  name == "user32" ? SystemRequirementKind::windows_user : name == "gdi32" ? SystemRequirementKind::windows_gdi : name.starts_with("framework:") ?
                   SystemRequirementKind::apple_framework : static_cast<SystemRequirementKind>(-1);
               if (to_string(kind) == "unknown")
-                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads, math, ws2_32, crypt32, advapi32 or framework:<bundle-name>", &value);
+                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads, math, dynamic-loader, ws2_32, crypt32, advapi32, user32, gdi32 or framework:<bundle-name>", &value);
               const auto framework = kind == SystemRequirementKind::apple_framework ? name.substr(10) : std::string{};
               if (kind == SystemRequirementKind::apple_framework && !is_valid_framework_name(framework))
                 fail(ParseErrorCode::invalid_value, field, "framework requires a portable bundle name of at most 128 characters, without paths or options", &value);

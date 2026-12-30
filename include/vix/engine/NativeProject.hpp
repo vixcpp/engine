@@ -50,7 +50,8 @@ namespace vix::engine::native
   enum class UsageVisibility { private_, public_, interface_ };
   enum class TargetKind { executable, static_library, shared_library, interface_library };
   enum class NativeTestKind { run, compile_fail, compile_pass };
-  enum class SystemRequirementKind { threads, math, windows_sockets, windows_crypto, windows_advapi, apple_framework };
+  enum class SystemRequirementKind { threads, math, windows_sockets, windows_crypto, windows_advapi, apple_framework,
+    dynamic_loader, windows_user, windows_gdi };
   enum class NativeWarningMode { default_, strict, omit };
   // Exact CRT variants. An absent requirement retains the profile's default.
   enum class NativeMsvcRuntime { dynamic, dynamic_debug, static_, static_debug };
@@ -76,6 +77,9 @@ namespace vix::engine::native
     case SystemRequirementKind::windows_crypto: return "crypt32";
     case SystemRequirementKind::windows_advapi: return "advapi32";
     case SystemRequirementKind::apple_framework: return "framework";
+    case SystemRequirementKind::dynamic_loader: return "dynamic-loader";
+    case SystemRequirementKind::windows_user: return "user32";
+    case SystemRequirementKind::windows_gdi: return "gdi32";
     }
     return "unknown";
   }

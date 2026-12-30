@@ -23,6 +23,7 @@
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
 #include "NativeCompilerArguments.hpp"
+#include "NativeSystemRequirements.hpp"
 #include "NativeMacroDefinition.hpp"
 #include "CompilerProbeInputs.hpp"
 
@@ -71,21 +72,6 @@ namespace vix::engine::native
   namespace
   {
     std::atomic<unsigned long long> operationCounter{0};
-
-    void append_system_link_option(const SystemRequirement &requirement, std::vector<std::string> &options, bool msvc = false)
-    {
-      // These names refer to toolchain-owned platform capabilities,
-      // never a search for undeclared package providers.
-      switch (requirement.kind)
-      {
-      case SystemRequirementKind::threads: if (!msvc) options.push_back("-pthread"); break;
-      case SystemRequirementKind::math: if (!msvc) options.push_back("-lm"); break;
-      case SystemRequirementKind::apple_framework: options.insert(options.end(), {"-framework", requirement.name}); break;
-      case SystemRequirementKind::windows_sockets: if (msvc) options.push_back("ws2_32.lib"); break;
-      case SystemRequirementKind::windows_crypto: if (msvc) options.push_back("crypt32.lib"); break;
-      case SystemRequirementKind::windows_advapi: if (msvc) options.push_back("advapi32.lib"); break;
-      }
-    }
 
 #ifdef VIX_INPUT_FINGERPRINT_METRICS
     struct NativePlanningMetrics
@@ -1288,13 +1274,8 @@ namespace vix::engine::native
     }
     for (const auto &name : selected)
       for (const auto &requirement : targets.at(name)->systemRequirements)
-        if (requirement.kind == SystemRequirementKind::apple_framework && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
-        { plan.issues.push_back("framework system requirement requires a macOS target: " + name + ".system: " + to_string(requirement)); return plan; }
-        else if (requirement.kind != SystemRequirementKind::threads && requirement.kind != SystemRequirementKind::math &&
-            requirement.kind != SystemRequirementKind::apple_framework && !(msvc &&
-              (requirement.kind == SystemRequirementKind::windows_sockets || requirement.kind == SystemRequirementKind::windows_crypto ||
-               requirement.kind == SystemRequirementKind::windows_advapi)))
-        { plan.issues.push_back("system requirement is unsupported by this selected native backend: " + name + ".system: " + to_string(requirement)); return plan; }
+        if (const auto issue = detail::native_system_requirement_issue(requirement.kind, *selectedPlatform.operatingSystem, msvc); !issue.empty())
+        { plan.issues.push_back(issue + ": " + name + ".system: " + to_string(requirement)); return plan; }
     std::map<std::string, std::vector<std::string>> conditionalSources;
     std::optional<NativeSourcePlatform> sourcePlatform;
     for (const auto &name : selected)
@@ -2498,7 +2479,7 @@ namespace vix::engine::native
                 appendSdkLink(requirement.component);
             for (const auto &requirement : dependency.systemRequirements)
               if (requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library)
-                append_system_link_option(requirement, linkLibraries, msvc);
+                detail::append_native_system_link_options(requirement, linkLibraries, *selectedPlatform.operatingSystem, msvc);
             continue;
           }
           if (!withinLinkBudget()) return;
@@ -2524,7 +2505,7 @@ namespace vix::engine::native
           if (requirement.visibility != UsageVisibility::interface_) appendSdkLink(requirement.component);
         for (const auto &requirement : target.systemRequirements)
           if (requirement.visibility != UsageVisibility::interface_)
-            append_system_link_option(requirement, linkLibraries, msvc);
+            detail::append_native_system_link_options(requirement, linkLibraries, *selectedPlatform.operatingSystem, msvc);
       }
       if (!plan.issues.empty())
         return false;

@@ -2071,6 +2071,15 @@ above. There is no implicit search for a system or Registry substitute. The CLI 
 CMake-config packages rejects imported inputs explicitly; its publication
 contract for those inputs is not qualified.
 
+System usage requirements can declare `dynamic-loader` for the platform's
+`dlopen` interface. Linux and Android use `-ldl`; macOS uses libSystem without
+an extra library. Windows and WASI reject this capability. The Windows backend
+also accepts `user32` and `gdi32`, in addition to `ws2_32`, `crypt32` and
+`advapi32`. These are typed toolchain-owned system libraries, not undeclared
+package lookups. Requirements follow the existing visibility and ordered static
+link closure, and are never passed as compilation or archive options. The
+external CMake bridge delegates dynamic-loader linkage to `CMAKE_DL_LIBS`.
+
 ## Native Generators and Host Tools
 
 Format 2 declares generators separately from their target consumers. Parsing and
