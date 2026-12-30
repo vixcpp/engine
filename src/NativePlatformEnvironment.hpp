@@ -10,8 +10,8 @@ namespace vix::engine::native::detail
   // claim that arbitrary compiler wrappers have a hermetic environment.
   inline constexpr std::array<std::string_view, 4> apple_tool_environment{
       "SDKROOT", "DEVELOPER_DIR", "TOOLCHAINS", "MACOSX_DEPLOYMENT_TARGET"};
-  inline constexpr std::array<std::string_view, 6> windows_tool_environment{
-      "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK"};
+  inline constexpr std::array<std::string_view, 7> windows_tool_environment{
+      "INCLUDE", "LIB", "LIBPATH", "CL", "_CL_", "LINK", "_LINK_"};
 
   inline std::span<const std::string_view> native_platform_tool_environment(std::string_view compilerTarget)
   {

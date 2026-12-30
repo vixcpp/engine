@@ -991,6 +991,15 @@ namespace vix::engine::native
       if (!msvcEnvironment->valid()) { plan.issues.push_back(msvcEnvironment->issue); return plan; }
       if (const auto issue = detail::msvc_environment_sanitizer_issue(*msvcEnvironment, diagnostics); !issue.empty())
       { plan.issues.push_back(issue); return plan; }
+      if (native_emission_requires_final_artifact(controls) && !compileTest)
+      {
+        const auto languages = native_source_languages(declaredProject, {}, requestedTarget, defaultTargets, false, &selectedPlatform);
+        if (languages.valid() && languages.linkRequired)
+        {
+          const auto linkEnvironment = detail::resolve_msvc_link_environment(fs::absolute(projectRoot), environment);
+          if (!linkEnvironment.valid()) { plan.issues.push_back(linkEnvironment.issue); return plan; }
+        }
+      }
     }
     const auto dependencyFormat = targetToolchain && targetToolchain->compilerFamily == "msvc"
         ? CompilerDependencyFormat::msvc_source_dependencies : CompilerDependencyFormat::make;

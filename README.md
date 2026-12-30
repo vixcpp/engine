@@ -557,6 +557,12 @@ switches. Undeclared libraries/search paths, response files, target selection,
 LTCG, debug sidecars and output controls remain outside raw argument admission.
 Sanitizer argument policy is separate from actual SDK/runtime availability.
 These pure checks do not establish an operational Windows final-link backend.
+MSVC link environment admission retains current-directory-first `LIB` search
+order, using the same bounded root resolver as compiler `INCLUDE` observation.
+`LINK` and `_LINK_` retain their prepend/append argument order and cannot inject
+untracked inputs or replace Engine-owned output controls. Both variables enter
+Windows toolchain context identity. This validates declared configuration; it
+does not certify the availability or ABI of a Windows SDK/runtime installation.
 
 On Windows, the compiler identity observer uses an owned metadata translation
 unit, `sourceDependencies` 1.2 and a produced COFF object. Two successful
