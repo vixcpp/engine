@@ -1,5 +1,6 @@
 #include <vix/engine/BootstrapPlan.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/NativePlatform.hpp>
 #include "PortableOutputPath.hpp"
 #include "WindowsEnvironment.hpp"
 
@@ -49,15 +50,18 @@ namespace vix::engine::bootstrap
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
       });
     }
-    bool relative(std::string_view value)
+    bool relative(std::string_view value, bool sourceLocator = false)
     {
       if (value.empty() || !bounded_text(value) || value.find('\\') != value.npos ||
           value.find(':') != value.npos || value.front() == '/' || value.back() == '/') return false;
       const auto path = path_from_utf8(value);
       std::size_t depth = 0;
       for (const auto &component : path)
-        if (++depth > 256 || component == ".." || component == "." ||
-            native::detail::portable_output_component_issue(path_to_utf8(component))) return false;
+      {
+        if (++depth > 256) return false;
+        if (component == ".." || component == ".") { if (sourceLocator) continue; return false; }
+        if (native::detail::portable_output_component_issue(path_to_utf8(component))) return false;
+      }
       return path.is_relative();
     }
     bool input_path(std::string_view value)
@@ -68,7 +72,7 @@ namespace vix::engine::bootstrap
           { if (index + 1 == text.size() || text[index + 1] != '@') return false; ++index; }
         return true;
       };
-      if (value.starts_with("@source@/")) return literal(value.substr(9)) && relative(value.substr(9));
+      if (value.starts_with("@source@/")) return literal(value.substr(9)) && relative(value.substr(9), true);
       return !value.empty() && bounded_text(value) && literal(value) && path_from_utf8(value).is_absolute();
     }
     struct Reader
@@ -136,23 +140,9 @@ namespace vix::engine::bootstrap
 
   std::string host_identity()
   {
-#if defined(_WIN32)
-    constexpr auto os = "windows";
-#elif defined(__APPLE__)
-    constexpr auto os = "macos";
-#elif defined(__linux__)
-    constexpr auto os = "linux";
-#else
-    constexpr auto os = "unknown";
-#endif
-#if defined(_M_X64) || defined(__x86_64__)
-    constexpr auto architecture = "x86_64";
-#elif defined(_M_ARM64) || defined(__aarch64__)
-    constexpr auto architecture = "aarch64";
-#else
-    constexpr auto architecture = "unknown";
-#endif
-    return std::string{os} + "-" + architecture;
+    const auto platform = native::native_host_source_platform();
+    return std::string{platform.operatingSystem ? native::to_string(*platform.operatingSystem) : "unknown"} + "-" +
+        std::string{platform.architecture ? native::to_string(*platform.architecture) : "unknown"};
   }
 
   static std::string validate_impl(const Plan &plan)
@@ -166,7 +156,8 @@ namespace vix::engine::bootstrap
       return "bootstrap plan is empty or exceeds entry limits";
     if (plan.directories.size() > maximum_entries) return "bootstrap directory count exceeds its limit";
     if (plan.environment.size() > 64) return "bootstrap inherited environment exceeds its entry limit";
-    std::set<std::string> inputs, ids, directories, variables;
+    std::set<std::string> inputs, ids, directories, variables, outputNames;
+    std::set<PathKey, PathLess> finalOutputs;
     std::set<PathKey, PathLess> outputs;
     std::size_t fields = maximum_fields;
     const auto charge = [&](std::size_t count) { if (count > fields) return false; fields -= count; return true; };
@@ -190,9 +181,13 @@ namespace vix::engine::bootstrap
       if (step.id.empty() || !bounded_text(step.id) || !ids.insert(step.id).second ||
           step.arguments.empty() || step.arguments.size() > 4096 || step.outputs.empty() || step.outputs.size() > 256)
         return "bootstrap plan has an invalid or duplicate step";
-      if (!charge(step.arguments.size() + step.outputs.size() + step.dependencies.size() + 2 * step.environment.size() + 12))
+      if (!charge(step.arguments.size() + step.outputs.size() + step.dependencies.size() + 2 * step.environment.size() + 16))
         return "bootstrap plan exceeds its aggregate field limit";
-      if (step.directory != "@source@" && !(step.directory.starts_with("@source@/") && relative(std::string_view{step.directory}.substr(9))))
+      if ((step.archiveOutput && (!step.machineOutput || step.linkImage)) ||
+          (step.linkImage && !step.machineOutput) || (step.sharedImage && !step.linkImage))
+        return "bootstrap output roles are contradictory";
+      if (step.archiveOutput || step.linkImage) finalOutputs.insert(path_key(step.outputs.front()));
+      if (step.directory != "@source@" && !(step.directory.starts_with("@source@/") && relative(std::string_view{step.directory}.substr(9), true)))
         return "bootstrap step working directory must belong to its source root";
       if (!inputs.contains(step.arguments.front())) return "bootstrap executable is not a verified input";
       for (const auto &argument : step.arguments)
@@ -209,6 +204,7 @@ namespace vix::engine::bootstrap
         const auto equal = [](const PathKey &left, const PathKey &right) { return !PathLess{}(left, right) && !PathLess{}(right, left); };
         if (equal(key, path_key(".bootstrap-complete")) || equal(key, path_key(".bootstrap-complete.tmp")) || !outputs.insert(key).second)
           return "bootstrap outputs collide or escape their operation";
+        outputNames.insert(output);
         const auto prefix = path_key(output + '/');
         const auto child = outputs.lower_bound(prefix);
         if (child != outputs.end() && child->size() >= prefix.size() && equal(child->substr(0, prefix.size()), prefix))
@@ -223,7 +219,8 @@ namespace vix::engine::bootstrap
     }
     std::set<PathKey, PathLess> artifacts;
     for (const auto &artifact : plan.artifacts)
-      if (!relative(artifact) || !outputs.contains(path_key(artifact)) || !artifacts.insert(path_key(artifact)).second) return "bootstrap artifact lacks a unique producer";
+      if (!relative(artifact) || !outputNames.contains(artifact) || !outputs.contains(path_key(artifact)) || !finalOutputs.contains(path_key(artifact)) ||
+          !artifacts.insert(path_key(artifact)).second) return "bootstrap artifact lacks a unique final machine producer";
     return {};
   }
 
@@ -255,6 +252,8 @@ namespace vix::engine::bootstrap
         for (const auto &[name, value] : step.environment) { writer.text(name); writer.text(value); }
         writer.number(step.inheritEnvironment ? 1 : 0);
         writer.number(step.msvcArgumentFile ? 1 : 0);
+        writer.number(step.machineOutput ? 1 : 0); writer.number(step.archiveOutput ? 1 : 0);
+        writer.number(step.linkImage ? 1 : 0); writer.number(step.sharedImage ? 1 : 0);
       }
       writer.list(plan.artifacts);
       return std::move(writer.bytes);
@@ -295,6 +294,8 @@ namespace vix::engine::bootstrap
         }
         step.inheritEnvironment = reader.number(1) != 0;
         step.msvcArgumentFile = reader.number(1) != 0;
+        step.machineOutput = reader.number(1) != 0; step.archiveOutput = reader.number(1) != 0;
+        step.linkImage = reader.number(1) != 0; step.sharedImage = reader.number(1) != 0;
         plan.steps.push_back(std::move(step));
       }
       plan.artifacts = reader.list(maximum_entries);

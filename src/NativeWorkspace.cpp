@@ -1,4 +1,5 @@
 #include <vix/engine/NativeWorkspace.hpp>
+#include "PhysicalPath.hpp"
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
@@ -71,17 +72,7 @@ namespace vix::engine::native
 
     bool inside_root(const fs::path &member, const fs::path &root)
     {
-      // Physical ancestor comparison also handles Windows drive and path case
-      // aliases without imposing case folding on case-sensitive directories.
-      for (auto ancestor = member; !ancestor.empty();)
-      {
-        std::error_code error;
-        if (fs::equivalent(ancestor, root, error) && !error) return true;
-        const auto parent = ancestor.parent_path();
-        if (parent == ancestor) break;
-        ancestor = parent;
-      }
-      return false;
+      return vix::engine::detail::physical_relative_locator(member, root).has_value();
     }
   }
 

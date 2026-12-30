@@ -2,6 +2,8 @@
 #include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/DependencyFile.hpp>
+#include "PhysicalPath.hpp"
+#include "NativeEnvironmentValue.hpp"
 
 #include <algorithm>
 #include <map>
@@ -24,7 +26,12 @@ namespace vix::engine::bootstrap
     {
       std::size_t position = 0;
       while ((position = value.find(from, position)) != value.npos)
-      { value.replace(position, from.size(), to); position += to.size(); }
+      {
+        const auto end = position + from.size();
+        if (end != value.size() && value[end] != '/' && value[end] != '\\')
+        { position = end; continue; }
+        value.replace(position, from.size(), to); position += to.size();
+      }
     }
   }
 
@@ -40,22 +47,35 @@ namespace vix::engine::bootstrap
     try
     {
       const auto &native = build.plan;
+      if (std::any_of(native.configurationInputs.begin(), native.configurationInputs.end(), [](const auto &input) { return input.expectAbsent; }) ||
+          std::any_of(native.toolchainInputs.begin(), native.toolchainInputs.end(), [](const auto &input) { return input.expectAbsent; }))
+        return {{}, "bootstrap format 1 requires a prepared closure without absent configuration prerequisites"};
       std::string issue;
       if (!native::native_plan_configuration_matches(native, issue)) return {{}, issue};
       const auto source = fs::canonical(native.projectRoot);
+      const auto declaredSource = fs::absolute(native.projectRoot);
       const auto output = fs::canonical(native.buildRoot);
       Plan plan; plan.host = host_identity(); plan.configuration = native.configurationIdentity;
       for (const auto &[name, identity] : native.inputSnapshot.inheritedEnvironment)
+      {
+        const auto value = native::detail::inherited_environment_value(name);
+        if (value && detail::source_root_reference(*value, declaredSource, source))
+          return {{}, "bootstrap source paths must be declared in the manifest, not inherited tool environment: " + name};
         plan.environment.push_back({name, identity});
+      }
       std::map<std::string, std::string> substitutions;
       std::map<std::string, const native::NativeBuildPlan::Publication *> publications;
       std::set<fs::path> files;
       const auto input_name = [&](const fs::path &path) {
         const auto absolute = fs::absolute(path);
-        for (const auto &component : absolute)
-          if (component == "..") throw std::runtime_error("bootstrap inputs require an explicitly prepared closure without parent-path locators");
         if (below(absolute, output)) throw std::runtime_error("bootstrap source closure contains an unprepared build input");
-        if (const auto relative = below(absolute, source)) return std::string{"@source@/"} + escape_literal(path_to_utf8(*relative));
+        if (const auto relative = detail::source_relative_locator(absolute, declaredSource, source))
+        {
+          if (!detail::physical_relative_locator(fs::canonical(absolute), source, 256))
+            throw std::runtime_error("bootstrap source locator resolves outside its prepared closure");
+          if (*relative == ".") return std::string{"@source@"};
+          return std::string{"@source@/"} + escape_literal(path_to_utf8(*relative));
+        }
         return escape_literal(path_to_utf8(absolute));
       };
       const auto output_name = [&](const fs::path &path) {
@@ -99,6 +119,14 @@ namespace vix::engine::bootstrap
       { (void)identity; if (!below(path.lexically_normal(), output)) files.insert(path); }
       for (const auto &input : native.configurationInputs) if (!input.expectAbsent) files.insert(input.path);
       for (const auto &input : native.toolchainInputs) if (!input.expectAbsent) files.insert(input.path);
+      for (const auto &task : native.tasks) if (!task.command.empty()) files.insert(path_from_utf8(task.command.front()));
+      const auto source_substitution = [&](const fs::path &path) {
+        if (const auto relative = detail::source_relative_locator(path, declaredSource, source))
+          substitute(path, *relative == "." ? "@source@" : "@source@/" + escape_literal(path_to_utf8(*relative)));
+      };
+      for (const auto &file : files) source_substitution(file);
+      for (const auto &record : native.inputSnapshot.includeNamespaces)
+        for (const auto &directory : record.paths) source_substitution(directory);
       std::vector<std::pair<std::string, std::string>> orderedSubstitutions(substitutions.begin(), substitutions.end());
       std::sort(orderedSubstitutions.begin(), orderedSubstitutions.end(), [](const auto &a, const auto &b) {
         return a.first.size() != b.first.size() ? a.first.size() > b.first.size() : a.first < b.first;
@@ -108,10 +136,12 @@ namespace vix::engine::bootstrap
         for (const auto &[from, to] : orderedSubstitutions) replace(value, from, to);
         replace(value, escape_literal(path_to_utf8(output)), "@build@");
         replace(value, escape_literal(path_to_utf8(source)), "@source@");
+        replace(value, escape_literal(path_to_utf8(declaredSource)), "@source@");
 #ifdef _WIN32
         const auto native_bytes = [](const fs::path &path) { const auto bytes = path.u8string(); return std::string{bytes.begin(), bytes.end()}; };
         replace(value, escape_literal(native_bytes(output)), "@build@");
         replace(value, escape_literal(native_bytes(source)), "@source@");
+        replace(value, escape_literal(native_bytes(declaredSource)), "@source@");
 #endif
         return value;
       };
@@ -129,10 +159,28 @@ namespace vix::engine::bootstrap
              publication->second->machinePlatform.architecture != native::native_host_source_platform().architecture))
         { issue = "bootstrap export cannot execute a foreign target toolchain"; return result; }
         Step step; step.id = task.id; step.dependencies = task.deps;
+        step.machineOutput = publication->second->machineOutput;
+        step.archiveOutput = publication->second->archiveOutput;
+        step.linkImage = task.kind == BuildTaskKind::Link;
+        for (const auto &artifact : native.artifacts)
+          if (artifact.path == publication->second->finalPath) step.sharedImage = artifact.kind == native::TargetKind::shared_library;
         step.directory = rewrite(path_to_utf8(task.workingDirectory));
         step.inheritEnvironment = task.inheritEnvironment; step.msvcArgumentFile = task.msvcArgumentFile;
-        for (const auto &argument : task.command) step.arguments.push_back(rewrite(argument));
-        for (const auto &[name, value] : task.environment) step.environment.emplace_back(name, rewrite(value));
+        bool macroValue = false;
+        for (const auto &argument : task.command)
+        {
+          const bool macro = task.kind == BuildTaskKind::Compile &&
+              (argument.starts_with("-D") || (task.msvcArgumentFile && argument.starts_with("/D")));
+          step.arguments.push_back(macroValue || macro ? escape_literal(argument) : rewrite(argument));
+          macroValue = task.kind == BuildTaskKind::Compile &&
+              (argument == "-D" || (task.msvcArgumentFile && argument == "/D"));
+        }
+        for (const auto &[name, value] : task.environment)
+        {
+          if (detail::source_root_reference(value, declaredSource, source))
+          { issue = "bootstrap source paths must be declared in the manifest, not closed tool environment: " + name; return result; }
+          step.environment.emplace_back(name, escape_literal(value));
+        }
         step.outputs.push_back(output_name(publication->second->finalPath));
         if (!publication->second->finalDependencyFile.empty()) step.outputs.push_back(output_name(publication->second->finalDependencyFile));
         for (const auto &additional : publication->second->additionalOutputs) step.outputs.push_back(output_name(additional.finalPath));
@@ -144,6 +192,7 @@ namespace vix::engine::bootstrap
       if (!summary.success() || plan.steps.size() != native.tasks.size()) return {{}, issue.empty() ? "bootstrap graph is incomplete or cyclic" : issue};
       if (files.size() > maximum_entries) return {{}, "bootstrap input count exceeds its limit"};
       std::uintmax_t totalBytes = 0;
+      std::map<std::string, std::string> inputRecords;
       for (const auto &file : files)
       {
         const auto size = fs::file_size(file);
@@ -152,21 +201,25 @@ namespace vix::engine::bootstrap
         totalBytes += size;
         const auto hash = sha256_file_bounded(file, 256ULL * 1024 * 1024);
         if (!hash) return {{}, "cannot identify a complete bootstrap input"};
-        plan.inputs.push_back({input_name(file), *hash});
+        const auto [previous, inserted] = inputRecords.emplace(input_name(file), *hash);
+        if (!inserted && previous->second != *hash) return {{}, "bootstrap source aliases have contradictory content identities"};
       }
-      std::sort(plan.inputs.begin(), plan.inputs.end(), [](const auto &a, const auto &b) { return a.path < b.path; });
+      for (const auto &[path, hash] : inputRecords) plan.inputs.push_back({path, hash});
       std::set<fs::path> directories;
       if (native.includeNamespaceDirectoryObservations)
         for (const auto &[path, identity] : *native.includeNamespaceDirectoryObservations)
-        { (void)identity; if (below(path.lexically_normal(), source) && !below(path.lexically_normal(), output)) directories.insert(path); }
+        { (void)identity; if (detail::source_relative_locator(path, declaredSource, source) && !below(path.lexically_normal(), output)) directories.insert(path); }
       if (directories.size() > maximum_entries) return {{}, "bootstrap directory count exceeds its limit"};
       DirectoryBudget directoryBudget;
+      std::map<std::string, std::string> directoryRecords;
       for (const auto &directory : directories)
       {
         const auto identity = directory_identity(directory, &directoryBudget);
         if (!identity) return {{}, "cannot identify a bootstrap source namespace"};
-        plan.directories.push_back({directory == source ? "@source@" : input_name(directory), *identity});
+        const auto [previous, inserted] = directoryRecords.emplace(input_name(directory), *identity);
+        if (!inserted && previous->second != *identity) return {{}, "bootstrap source aliases have contradictory namespace identities"};
       }
+      for (const auto &[path, identity] : directoryRecords) plan.directories.push_back({path, identity});
       for (const auto &artifact : native.artifacts)
       {
         if (artifact.imported) continue;

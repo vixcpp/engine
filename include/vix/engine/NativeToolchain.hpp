@@ -32,7 +32,6 @@ namespace vix::engine::native
   // admission contract. This is a fact comparison, not a build capability probe.
   [[nodiscard]] bool native_toolchain_matches(const NativeToolchainIdentity &identity,
       const NativeSourcePlatform &platform);
-  [[nodiscard]] std::string native_platform_identity();
   // Compiler triples are distinct from Engine's architecture-OS platform IDs.
   [[nodiscard]] NativeSourcePlatform native_source_platform_from_compiler_target(std::string_view triple);
   // Compare known target spellings, allowing only an optional vendor field to

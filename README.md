@@ -2348,22 +2348,35 @@ Stage 0 requires the plan's host OS/architecture and declared local toolchain
 files. Plans are trusted build instructions, not a sandbox or a hermetic
 toolchain closure. A launcher invocation always owns a fresh build directory
 outside the immutable source root. Inputs are checked before and after tool
-execution; all declared outputs must be complete regular files. An atomic
-completion receipt binds the plan and final artifact digests only after success.
+execution; all declared outputs must be complete regular files. Machine outputs
+use Engine's existing bounded artifact reader and host target facts, including
+archive/image distinctions and observed PE/Mach-O image roles. Their byte digests
+are rechecked around inspection and before final publication. An atomic
+completion receipt binds the plan and every produced output digest only after success.
 Failed/interrupted operations have no usable completion receipt and are never
 reused on retry. Concurrent invocations have distinct output directories.
+Library calls leave process signal policy unchanged by default; the executable
+opts into the existing Engine interruption scope. `LaunchOptions::stopRequested`
+is borrowed until return and also cancels preflight and publication work.
 
 Limits are explicit: 16 MiB per encoded plan, 262144 aggregate wire fields,
 65536 inputs/directories, 16384 steps, 128 KiB per text field, 256 MiB per input
 or output file, 2 GiB of input bytes per verification, and 1 MiB of retained
 process evidence per invocation. Directory verification shares a budget of
 1048576 entries and 64 MiB of names. Output paths reuse Engine's portable
-component rules; collisions follow the host's case policy. Parent-path input
-locators require an explicitly prepared normalized source closure.
+component rules; collisions follow the host's case policy. Parent components in
+input locators retain filesystem semantics. Source locators are resolved and
+required to remain inside the declared source closure; no lexical cancellation
+across symlinks is used to authorize them.
+Macro arguments remain literal, including strings resembling source/build roots.
+Source-local search paths must be declared by the manifest; format 1 rejects
+source-root references supplied by inherited or closed task environments rather
+than replaying an old source tree after relocation.
 
 Format 1 admits ordinary host compilation, archives, links and unconditional
 associated outputs. Generation/configuration tasks, inspection outputs, aliases,
 optional import libraries and bundled runtime closures must first be prepared
 in an explicitly verified source closure; they are not silently omitted.
+Expected-absent configuration prerequisites are rejected rather than discarded.
 These frontend and plan APIs do not by themselves demonstrate a complete Vix
 source bootstrap or self-hosting.

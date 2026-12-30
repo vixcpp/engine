@@ -8,11 +8,8 @@ namespace vix::engine::native
 {
   namespace
   {
-    constexpr std::array systems{NativeOperatingSystem::linux_, NativeOperatingSystem::windows,
-        NativeOperatingSystem::macos, NativeOperatingSystem::android, NativeOperatingSystem::wasi};
-    constexpr std::array architectures{NativeArchitecture::x86_64, NativeArchitecture::aarch64,
-        NativeArchitecture::x86_32, NativeArchitecture::arm32, NativeArchitecture::riscv64,
-        NativeArchitecture::wasm32, NativeArchitecture::wasm64};
+    constexpr auto &systems = native_operating_systems;
+    constexpr auto &architectures = native_architectures;
     template<class T> bool valid_axis(const std::vector<T> &values) noexcept
     {
       for (std::size_t i = 0; i < values.size(); ++i)
@@ -34,27 +31,6 @@ namespace vix::engine::native
       if (!actual || to_string(*actual) == "unknown") return std::nullopt;
       return std::find(wanted.begin(), wanted.end(), *actual) != wanted.end();
     }
-  }
-  std::optional<NativeOperatingSystem> parse_native_operating_system(std::string_view value) noexcept
-  {
-    for (const auto system : systems) if (to_string(system) == value) return system;
-    return std::nullopt;
-  }
-  std::optional<NativeArchitecture> parse_native_architecture(std::string_view value) noexcept
-  {
-    if (value == "arm64") return NativeArchitecture::aarch64;
-    for (const auto architecture : architectures) if (to_string(architecture) == value) return architecture;
-    return std::nullopt;
-  }
-  NativeSourcePlatform native_source_platform_from_identity(std::string_view identity)
-  {
-    NativeSourcePlatform result;
-    const auto separator = identity.find('-');
-    if (separator == std::string_view::npos) return result;
-    result.architecture = parse_native_architecture(identity.substr(0, separator));
-    identity.remove_prefix(separator + 1);
-    result.operatingSystem = parse_native_operating_system(identity.substr(0, identity.find('-')));
-    return result;
   }
   std::optional<bool> native_source_group_matches(const NativeTarget::SourceGroup &group,
       const NativeSourcePlatform &platform) noexcept

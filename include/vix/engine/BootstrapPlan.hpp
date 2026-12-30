@@ -32,6 +32,10 @@ namespace vix::engine::bootstrap
     std::vector<std::pair<std::string, std::string>> environment;
     bool inheritEnvironment{true};
     bool msvcArgumentFile{false};
+    bool machineOutput{false};
+    bool archiveOutput{false};
+    bool linkImage{false};
+    bool sharedImage{false};
   };
 
   struct Plan
