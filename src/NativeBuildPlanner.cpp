@@ -6,6 +6,8 @@
 #include "NativeArtifactNaming.hpp"
 #include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
+#include "NativeLinker.hpp"
+#include "MsvcCompilerProbe.hpp"
 #include "NativeArchiveCommand.hpp"
 #include "MsvcNativeEnvironment.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
@@ -192,13 +194,15 @@ namespace vix::engine::native
     std::string compiler_environment_identity(std::string_view compiler,
         const process::ObservationOptions *observation, const fs::path &workingDirectory,
         const NativeToolchainEnvironment *environment, InputFingerprintSession *fingerprints,
-        std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget, const fs::path &sysroot)
+        std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget, const fs::path &sysroot,
+        std::string_view compilerFamily)
     {
       std::string material;
       for (const char *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH",
                                "C_INCLUDE_PATH", "LIBRARY_PATH",
                                "GCC_EXEC_PREFIX", "COMPILER_PATH", "AR"})
       {
+        if (compilerFamily == "msvc" && std::string_view{name} != "PATH" && std::string_view{name} != "AR") continue;
         const auto value = native_environment_value(environment, name);
         material += name;
         material.push_back('=');
@@ -214,9 +218,35 @@ namespace vix::engine::native
         const auto value = native_environment_value(environment, name);
         material += std::string{name} + ':' + (value ? std::to_string(value->size()) + ':' + *value : "absent") + '\n';
       }
-      const auto archiver = detail::resolve_native_archiver(compiler, compilerTarget, workingDirectory, environment);
+      const auto archiver = detail::resolve_native_archiver(compiler, compilerTarget, workingDirectory, environment, compilerFamily);
       material += "archiver_file=" + (archiver ? vix::engine::executable_file_identity(
-          archiver->string(), workingDirectory, environment, fingerprints, toolObservations) : "unresolved-archiver") + "\n";
+          vix::engine::detail::tool_identity_path_text(*archiver), workingDirectory, environment, fingerprints, toolObservations) : "unresolved-archiver") + "\n";
+      if (compilerFamily == "msvc")
+      {
+        const auto bytes = std::u8string{compiler.begin(), compiler.end()};
+        const auto selected = detail::resolve_native_msvc_linker(fs::path{bytes}, compilerTarget, workingDirectory, environment, compilerFamily);
+        if (!selected) return material + "linker_file=unresolved-native-msvc-linker\n";
+        material += "linker_file=" + vix::engine::linker_file_identity(vix::engine::detail::tool_identity_path_text(*selected), {}, {},
+            observation, workingDirectory, environment, fingerprints, toolObservations, false, compilerTarget,
+            LinkerIdentityEvidence::selected_program) + "\n";
+        InputFingerprintSession local; auto &inputs = fingerprints ? *fingerprints : local;
+        const auto programs = detail::observe_msvc_linker_programs(*selected, inputs, false);
+        if (!programs.valid()) return material + "linker_programs=unresolved:" + programs.issue + "\n";
+        if (toolObservations)
+          for (const auto &[path, expected] : programs.observations)
+          {
+            const auto [existing, inserted] = toolObservations->emplace(path, expected);
+            if (!inserted && existing->second != expected)
+            {
+              const bool oldFollow = !existing->second.starts_with("native-file-binding-v1:");
+              const bool newFollow = !expected.starts_with("native-file-binding-v1:");
+              if (oldFollow == newFollow || inputs.file_observation_identity(path, oldFollow) != existing->second)
+                return material + "linker_programs=unresolved:tool binding changed\n";
+              if (newFollow) existing->second = expected;
+            }
+          }
+        return material + "linker_programs=" + programs.identity + "\n";
+      }
       std::string linker;
       std::vector<std::string> linkOptions;
       if (const auto flags = native_environment_value(environment, "LDFLAGS"); flags && !flags.value().empty())
@@ -956,15 +986,16 @@ namespace vix::engine::native
   std::string native_compiler_environment_identity(std::string_view compiler,
       const process::ObservationOptions *observation, const fs::path &workingDirectory,
       const NativeToolchainIdentity *cToolchain, const NativeToolchainEnvironment *environment,
-      InputFingerprintSession *fingerprints, std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget, const fs::path &sysroot)
+      InputFingerprintSession *fingerprints, std::map<fs::path, std::string> *toolObservations, std::string_view compilerTarget, const fs::path &sysroot,
+      std::string_view compilerFamily)
   {
-    std::string material = compiler_environment_identity(compiler, observation, workingDirectory, environment, fingerprints, toolObservations, compilerTarget, sysroot);
+    std::string material = compiler_environment_identity(compiler, observation, workingDirectory, environment, fingerprints, toolObservations, compilerTarget, sysroot, compilerFamily);
     if (cToolchain)
     {
       material += "\nC=" + native_toolchain_identity_material(*cToolchain) + "\n" +
           executable_file_identity(cToolchain->compilerPath, workingDirectory, environment, fingerprints, toolObservations) + "\n";
       if (cToolchain->compilerPath != compiler)
-        material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory, environment, fingerprints, toolObservations, cToolchain->compilerTarget, cToolchain->sysroot);
+        material += compiler_environment_identity(cToolchain->compilerPath, observation, workingDirectory, environment, fingerprints, toolObservations, cToolchain->compilerTarget, cToolchain->sysroot, cToolchain->compilerFamily);
     }
     if (environment) material += "\nclosed-environment=" + environment->identity();
     return material;
@@ -1518,7 +1549,8 @@ namespace vix::engine::native
              : fs::absolute(sdkPrefix).lexically_normal().generic_string()) +
         "\n" + (sdkUsage ? sdkUsage->fingerprint : std::string{}) +
         "\n" + native_compiler_environment_identity(plan.compiler, observation, plan.projectRoot, cToolchain, environment,
-            &toolFingerprints, compilerObservations.get(), targetToolchain ? targetToolchain->compilerTarget : std::string{}, targetToolchain ? targetToolchain->sysroot : fs::path{}));
+            &toolFingerprints, compilerObservations.get(), targetToolchain ? targetToolchain->compilerTarget : std::string{}, targetToolchain ? targetToolchain->sysroot : fs::path{},
+            targetToolchain ? targetToolchain->compilerFamily : std::string_view{}));
     plan.configurationIdentity = buildFingerprint;
     const auto operation =
         std::to_string(

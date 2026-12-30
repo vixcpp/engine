@@ -596,6 +596,20 @@ UTF-8 logical/resolved paths and current content witnesses. Missing tools remain
 nominal compiler-selected label for observed linker bytes. GNU-compatible
 driver queries keep their existing bounded process/evidence contract.
 
+With an explicitly observed MSVC dialect, native environment identity resolves
+an installed `link.exe`, `lld-link.exe`, or `lld-link` beside the selected
+compiler before searching its configured `PATH`. Invocation names and logical
+paths are retained. The existing librarian resolver receives the same observed
+dialect, and explicit `AR` selection remains authoritative. No compiler, SDK
+or developer environment is provisioned by this lookup. An absent tool remains
+unresolved rather than selecting a GNU host linker.
+The finite adjacent-program observer is shared with compiler probing. Linker
+observations bind `msobj140.dll`, `msvcp140.dll`, `vcruntime140.dll`, and
+`vcruntime140_1.dll`, including their absence; debug-stage observation can also
+bind the adjacent PDB components. The same 256 MiB/file, 512 MiB/toolset limits
+apply. These conventional candidates do not establish a complete Windows
+loader closure or operational SDK/runtime support by themselves.
+
 An explicit `NativeLinkInputRequest::optionalImportLibrary` may identify only
 its command's DLL `/IMPLIB` output. Owned completion records its actual presence
 or absence; exports alone do not determine presence across compatible linkers.

@@ -1,6 +1,8 @@
 #include <vix/engine/ToolIdentity.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include "../src/CompilerDriverCommand.hpp"
+#include "../src/NativeLinker.hpp"
+#include "../src/MsvcCompilerProbe.hpp"
 #include "Utf8TestMain.hpp"
 #include <fstream>
 #include <iostream>
@@ -38,6 +40,61 @@ int engine_test_main(int argc, char **argv)
     fs::copy_file(fs::absolute(engine_test_argument_path(argv[0])), tool);
     { std::ofstream output(tool, std::ios::binary | std::ios::app); output.put('A');
       require(output.good(), "cannot complete owned tool fixture"); }
+    {
+      const auto compiler = owner / "cl.exe", librarian = owner / "lib.exe", sibling = owner / "link.exe";
+      const auto search = temporary.path / "developer PATH"; fs::create_directory(search);
+      const auto configured = search / "link.exe", alternative = owner / "lld-link.exe";
+      fs::copy_file(tool, compiler); fs::copy_file(tool, librarian); fs::copy_file(tool, configured);
+      native::NativeToolchainEnvironment environment{{{"PATH", text(search)}, {"PATHEXT", ".EXE"}}};
+      const auto resolve = [&] { return native::detail::resolve_native_msvc_linker(compiler, "x86_64-pc-windows-msvc", owner, &environment, "msvc"); };
+      require(resolve() == configured, "configured developer PATH linker was not selected");
+      fs::copy_file(tool, sibling);
+      require(resolve() == sibling, "selected compiler's logical sibling linker did not take priority");
+      fs::remove(sibling); fs::copy_file(tool, alternative);
+      require(resolve() == alternative, "compatible adjacent lld-link fallback was not retained by invocation name");
+      fs::remove(alternative); fs::copy_file(tool, sibling);
+      require(!native::detail::resolve_native_msvc_linker(compiler, "x86_64-pc-windows-msvc", owner, &environment, "clang") &&
+          !native::detail::resolve_native_msvc_linker(compiler, "arm64-apple-darwin", owner, &environment, "msvc") &&
+          !native::detail::resolve_native_msvc_linker("cl.exe", "x86_64-pc-windows-msvc", owner, &environment, "msvc"),
+          "MSVC linker selection overrode another driver or accepted an unobserved relative compiler");
+      auto ambiguous = environment; ambiguous.variables.emplace_back("PATH", text(owner));
+      require(!native::detail::resolve_native_msvc_linker(compiler, "x86_64-pc-windows-msvc", owner, &ambiguous, "msvc") &&
+          !native::detail::resolve_native_msvc_linker(compiler, "x86_64-pc-windows-msvc", "relative owner", &environment, "msvc"),
+          "ambiguous tool environment or relative source owner reached MSVC linker selection");
+      const auto identity = [&] {
+        return native::native_compiler_environment_identity(text(compiler), nullptr, owner, nullptr, &environment,
+            nullptr, nullptr, "x86_64-pc-windows-msvc", {}, "msvc");
+      };
+      const auto context = identity();
+      require(context.find(text(sibling)) != context.npos && context.find(text(librarian)) != context.npos &&
+          context.find("unresolved") == context.npos, "MSVC environment identity did not bind actual LINK and LIB programs");
+      const auto sharedObject = owner / "msobj140.dll", debugObject = owner / "mspdb140.dll";
+      { std::ofstream file(sharedObject); file << "shared-A"; }
+      { std::ofstream file(debugObject); file << "debug-A"; }
+      const auto capture = [&](bool debug) {
+        InputFingerprintSession inputs;
+        return native::detail::observe_msvc_linker_programs(sibling, inputs, debug);
+      };
+      const auto ordinary = capture(false), debug = capture(true);
+      require(ordinary.valid() && debug.valid() && ordinary.inputs.size() == 2 && debug.inputs.size() == 3 &&
+          !ordinary.observations.empty() && !debug.observations.empty(), "bounded toolset evidence lost positive or negative candidates");
+      const auto beforeDebug = fs::last_write_time(debugObject); replace_marker(debugObject, 'B', beforeDebug);
+      require(capture(false).identity == ordinary.identity && capture(true).identity != debug.identity,
+          "PDB resource mutation was missed or changed the non-debug linker program identity");
+      native::NativeBuildInputSnapshot snapshot; snapshot.configurationInputs = debug.inputs;
+      std::string issue;
+      require(!native::native_input_snapshot_matches(snapshot, issue), "retained linker toolset bytes did not detect a changed debug resource");
+      const auto withPrograms = identity();
+      const auto modifiedProgram = fs::last_write_time(sharedObject); replace_marker(sharedObject, 'B', modifiedProgram);
+      require(identity() != withPrograms, "MSVC environment identity ignored a relevant linker program DLL mutation");
+      replace_marker(sharedObject, 'A', modifiedProgram);
+      require(identity() == withPrograms, "MSVC environment identity lost toolset A-to-B-to-A reuse");
+      native::NativeToolchainEnvironment closed{{{"PATH", ""}, {"PATHEXT", ".EXE"}}};
+      fs::remove(sibling); fs::remove(configured);
+      require(!native::detail::resolve_native_msvc_linker(compiler, "x86_64-pc-windows-msvc", owner, &closed, "msvc"),
+          "missing MSVC linker fell back to an unrelated host linker");
+      fs::remove(compiler); fs::remove(librarian); fs::remove(sharedObject); fs::remove(debugObject);
+    }
     const auto selected = [&](std::string_view program, std::string_view selection = {},
         const std::vector<std::string> &options = {}) {
       return linker_file_identity(program, selection, options, nullptr, owner, nullptr, nullptr, nullptr,
