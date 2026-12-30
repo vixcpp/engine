@@ -588,6 +588,14 @@ linkage. Implicit library identity joins the existing receipt; no second cache
 or persistent metadata-only trust is introduced. Surviving input witnesses remain
 available after publication. This does not assert that every potential archive
 reference was used or establish the complete high-level Windows backend.
+
+`LinkerIdentityEvidence::selected_program` observes an already selected absolute
+linker program, without executing it or accepting driver search/selection
+options. Its executable observation is bounded to 256 MiB. Identities retain
+UTF-8 logical/resolved paths and current content witnesses. Missing tools remain unresolved; Windows no longer substitutes a
+nominal compiler-selected label for observed linker bytes. GNU-compatible
+driver queries keep their existing bounded process/evidence contract.
+
 An explicit `NativeLinkInputRequest::optionalImportLibrary` may identify only
 its command's DLL `/IMPLIB` output. Owned completion records its actual presence
 or absence; exports alone do not determine presence across compatible linkers.

@@ -173,7 +173,7 @@ namespace
         cFlags("CFLAGS", ""), cxxFlags("CXXFLAGS", ""), ppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
     write(project.path / "main.cpp", "int main(){return 41;}\n");
     write(project.path / "vix.toml", "format=2\n[project]\nname='tool-identity'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
-    NativeBuildRequest request; request.projectRoot = project.path; request.compiler = VIX_ENGINE_TEST_ID_CXX;
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = project.path; request.compiler = VIX_ENGINE_TEST_ID_CXX;
     request.target = "app"; request.profile = "release"; request.controls.emit = native::parse_native_artifact_selection("artifact").kinds;
     Engine engine;
     const auto build = [&](int expected = 41) {
@@ -221,7 +221,7 @@ namespace
         cFlags("CFLAGS", ""), cxxFlags("CXXFLAGS", ""), ppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
     write(project.path / "main.cpp", "int main(){return 41;}\n");
     write(project.path / "vix.toml", "format=2\n[project]\nname='tool-selection'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
-    NativeBuildRequest request; request.projectRoot = project.path; request.compiler = VIX_ENGINE_TEST_ID_CXX;
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = project.path; request.compiler = VIX_ENGINE_TEST_ID_CXX;
     request.target = "app"; request.profile = "release";
     request.controls.emit = native::parse_native_artifact_selection("artifact").kinds;
     Engine engine; const auto built = engine.build(request);
@@ -253,7 +253,7 @@ namespace
         cFlags("CFLAGS", ""), cxxFlags("CXXFLAGS", ""), ppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
     write(project.path / "main.cpp", "int main(){return 41;}\n");
     write(project.path / "vix.toml", "format=2\n[project]\nname='selection-during-compilation'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
-    NativeBuildRequest request; request.projectRoot = project.path; request.compiler = (compiler.path / "compiler").string();
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = project.path; request.compiler = (compiler.path / "compiler").string();
     request.target = "app"; request.profile = "release";
     request.controls.emit = native::parse_native_artifact_selection("artifact").kinds;
     Engine engine; const auto firstBuild = engine.build(request);
@@ -263,6 +263,8 @@ namespace
     {
       Environment insertion("VIX_TEST_INSERT_LINKER_AFTER_COMPILE", (first.path / "ld").string());
       const auto failed = engine.build(request);
+      if (failed.success() || failed.diagnostic.find("linker selection changed") == std::string::npos)
+        std::cerr << "delayed linker insertion result: success=" << failed.success() << " diagnostic=" << failed.diagnostic << '\n';
       require(!failed.success() && failed.diagnostic.find("linker selection changed") != std::string::npos,
           "a linker selected after compilation certified an artifact under the previous selection");
     }
@@ -304,7 +306,7 @@ namespace
     write(project.path / "library.cpp", "int value(){return 41;}\n");
     write(project.path / "main.cpp", "int value(); int main(){return value();}\n");
     write(project.path / "vix.toml", "format=2\n[project]\nname='archive-identity'\n[[targets]]\nname='core'\nkind='static'\nsources=['library.cpp']\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\nuses={private=['core']}\n");
-    NativeBuildRequest request; request.projectRoot = project.path; request.compiler = VIX_ENGINE_TEST_ID_CXX;
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = project.path; request.compiler = VIX_ENGINE_TEST_ID_CXX;
     request.target = "app"; request.profile = "release";
     request.controls.emit = native::parse_native_artifact_selection("artifact").kinds;
     Engine engine;
@@ -342,14 +344,23 @@ int main(int argc, char **argv)
       std::this_thread::sleep_for(std::chrono::seconds{2});
       write(controls / "query completed", "completed");
     }
-    const auto result = process::execute(command);
-    if (const auto destination = vix::env::get("VIX_TEST_INSERT_LINKER_AFTER_COMPILE"); destination && result.success() &&
-        std::find(command.argv.begin(), command.argv.end(), "-c") != command.argv.end() && !fs::exists(destination.value()))
+    command.mergeStdErr = false;
+    process::ObservationOptions forwarding;
+    forwarding.retainedBytes = 1024 * 1024;
+    const auto result = process::observe(command, forwarding);
+    const bool complete = result.started && result.evidenceComplete && result.captureComplete && result.inputComplete &&
+        !result.timedOut && !result.interrupted && result.errorMessage.empty();
+    if (const auto destination = vix::env::get("VIX_TEST_INSERT_LINKER_AFTER_COMPILE"); destination && complete && result.exitCode == 0 &&
+        std::find(command.argv.begin(), command.argv.end(), "-c") != command.argv.end() &&
+        std::find(command.argv.begin(), command.argv.end(), "-###") == command.argv.end() && !fs::exists(destination.value()))
     {
       copy_tool(argv[0], destination.value());
       change(destination.value(), 'B', fs::last_write_time(destination.value()));
     }
-    std::cout << result.output; return result.started ? result.exitCode : 127;
+    // A transparent compiler relay must preserve evidence channels. Merging
+    // verbose include provenance into stdout prevents verified SDK probing.
+    std::cout << result.stdoutEvidence; std::cerr << result.stderrEvidence;
+    return complete ? result.exitCode : 127;
   }
 #endif
   if (argc == 2 && std::string_view{argv[1]} == "-print-prog-name=ld")

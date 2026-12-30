@@ -2,13 +2,13 @@
 #include <vix/engine/CompileCommands.hpp>
 #include "CompilerToolQueryDirectory.hpp"
 #include "CompilerDriverCommand.hpp"
+#include "NativeEnvironmentValue.hpp"
 #include <sstream>
 
 namespace vix::engine
 {
   namespace
   {
-#ifndef _WIN32
     process::ObservationOptions metadata_options(const process::ObservationOptions *observation)
     {
       auto options = observation ? *observation : process::ObservationOptions{};
@@ -33,45 +33,45 @@ namespace vix::engine
       if (temporary.path.empty()) return std::nullopt;
       const auto output = temporary.path / "probe.exe";
       process::Command command;
-      command.argv = {compiler.string(), "-###", "-nostdlib"};
+      command.argv = {detail::tool_identity_path_text(compiler), "-###", "-nostdlib"};
       detail::append_compiler_tool_search_options(command.argv, linkOptions);
       if (!selection.empty()) command.argv.push_back("-fuse-ld=" + std::string{selection});
-      command.argv.insert(command.argv.end(), {"-x", "c++", "-", "-o", output.string()});
+      command.argv.insert(command.argv.end(), {"-x", "c++", "-", "-o", detail::tool_identity_path_text(output)});
       command.workingDirectory = workingDirectory;
       command.environment.emplace_back("LC_ALL", "C");
       if (environment) environment->apply(command);
       const auto observed = process::observe(command, metadata_options(observation));
       if (!complete(observed)) return std::nullopt;
       const auto selected = detail::compiler_driver_output_command(observed.stdoutEvidence + observed.stderrEvidence, output);
-      return selected ? std::optional<std::filesystem::path>{selected->front()} : std::nullopt;
+      return selected ? std::optional<std::filesystem::path>{native::detail::native_environment_path(selected->front())} : std::nullopt;
     }
-#endif
   }
 
   std::string linker_file_identity(std::string_view compiler, std::string_view selection,
       const std::vector<std::string> &linkOptions, const process::ObservationOptions *observation,
       const std::filesystem::path &workingDirectory, const native::NativeToolchainEnvironment *environment,
       InputFingerprintSession *fingerprints, std::map<std::filesystem::path, std::string> *observations,
-      bool allowScriptQuery, std::string_view compilerTarget, LinkerIdentityEvidence evidence)
+      bool allowScriptQuery, std::string_view compilerTarget, LinkerIdentityEvidence evidence) try
   {
-    if (compiler.empty() || (evidence != LinkerIdentityEvidence::platform_default && evidence != LinkerIdentityEvidence::driver_command))
-      return "unresolved-compiler-linker";
-#ifdef _WIN32
-    (void)linkOptions;
-    (void)observation;
-    (void)workingDirectory;
-    (void)environment;
-    (void)fingerprints;
-    (void)observations;
-    (void)allowScriptQuery;
-    (void)compilerTarget;
-    (void)evidence;
-    return "compiler-selected:" + std::string{compiler} + ':' + std::string{selection};
-#else
+    if (compiler.empty() || (evidence != LinkerIdentityEvidence::platform_default && evidence != LinkerIdentityEvidence::driver_command &&
+        evidence != LinkerIdentityEvidence::selected_program)) return "unresolved-compiler-linker";
+    if (evidence == LinkerIdentityEvidence::selected_program)
+    {
+      try
+      {
+        const auto tool = native::detail::native_environment_path(compiler);
+        if (!selection.empty() || !linkOptions.empty() || !tool.is_absolute() || !tool.has_filename() ||
+            tool.filename() == "." || tool.filename() == ".." || tool.native().size() > 32766 ||
+            tool.native().find(std::filesystem::path::value_type{}) != std::filesystem::path::string_type::npos)
+          return "unresolved-selected-linker";
+        return executable_file_identity(compiler, workingDirectory, environment, fingerprints, observations, 256ull * 1024 * 1024);
+      }
+      catch (const std::filesystem::filesystem_error &) { return "unresolved-selected-linker"; }
+    }
     std::string linker = linker_executable_name(selection, compilerTarget);
     if (linker.empty()) return std::string{"unresolved-compiler-target"};
     const auto selectedCompiler = native::resolve_native_executable(
-        std::filesystem::path{compiler}, workingDirectory, environment);
+        native::detail::native_environment_path(compiler), workingDirectory, environment);
     if (!selectedCompiler)
       return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
     std::ifstream input(*selectedCompiler, std::ios::binary);
@@ -85,7 +85,7 @@ namespace vix::engine
     {
       const auto reported = reported_foreign_link_program(*selectedCompiler, selection, linkOptions, observation, workingDirectory, environment);
       if (!reported) return "unresolved-compiler-linker:" + std::string{compiler} + ':' + linker;
-      const auto identity = executable_file_identity(reported->string(), workingDirectory, environment, fingerprints, observations);
+      const auto identity = executable_file_identity(detail::tool_identity_path_text(*reported), workingDirectory, environment, fingerprints, observations);
       if (reported->filename() != "collect2") return identity;
       // GCC reports its link wrapper, which delegates to its GNU-selected ld.
       // Retain both tool identities instead of mistaking collect2 for ld.
@@ -94,7 +94,7 @@ namespace vix::engine
       linker = linker_executable_name(selection);
     }
     vix::engine::process::Command query;
-    query.argv = {selectedCompiler->string()};
+    query.argv = {detail::tool_identity_path_text(*selectedCompiler)};
     query.workingDirectory = workingDirectory;
     detail::append_compiler_tool_search_options(query.argv, linkOptions);
     query.argv.push_back("-print-prog-name=" + linker);
@@ -114,6 +114,6 @@ namespace vix::engine
     const auto identity = executable_file_identity(selected, workingDirectory, environment, fingerprints, observations);
     if (wrapperIdentity.empty() || unavailable(identity)) return identity;
     return "compiler-link-tools-v1:" + std::to_string(wrapperIdentity.size()) + ':' + wrapperIdentity + identity;
-#endif
   }
+  catch (const std::filesystem::filesystem_error &) { return "unresolved-compiler-linker:invalid-tool-path-encoding"; }
 }

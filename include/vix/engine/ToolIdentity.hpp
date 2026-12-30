@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -18,9 +19,12 @@
 
 namespace vix::engine
 {
-  enum class LinkerIdentityEvidence { platform_default, driver_command };
+  enum class LinkerIdentityEvidence { platform_default, driver_command, selected_program };
   namespace detail
   {
+    inline std::string tool_identity_path_text(const std::filesystem::path &path)
+    { const auto bytes = path.u8string(); return {bytes.begin(), bytes.end()}; }
+
     inline void append_compiler_tool_search_options(std::vector<std::string> &arguments,
         const std::vector<std::string> &options)
     {
@@ -62,20 +66,24 @@ namespace vix::engine
                                                const std::filesystem::path &workingDirectory = {},
                                                const native::NativeToolchainEnvironment *environment = nullptr,
                                                InputFingerprintSession *fingerprints = nullptr,
-                                               std::map<std::filesystem::path, std::string> *observations = nullptr)
+                                               std::map<std::filesystem::path, std::string> *observations = nullptr,
+                                               std::optional<std::uintmax_t> maximumBytes = std::nullopt) try
   {
     namespace fs = std::filesystem;
     if (name.empty()) return "missing tool name";
-    const auto selected = vix::engine::native::resolve_native_executable(fs::path{name}, workingDirectory, environment);
+    std::optional<fs::path> selected;
+    try { selected = vix::engine::native::resolve_native_executable(fs::path{std::u8string{name.begin(), name.end()}}, workingDirectory, environment); }
+    catch (const fs::filesystem_error &) { return "unresolved:invalid-tool-path-encoding"; }
     if (!selected) return "unresolved:" + std::string{name};
     std::error_code ec;
     const auto canonical = fs::canonical(*selected, ec);
-    if (ec) return "unresolved:" + selected->string();
+    if (ec) return "unresolved:" + detail::tool_identity_path_text(*selected);
     InputFingerprintSession local;
     auto &inputs = fingerprints ? *fingerprints : local;
     const auto binding = inputs.file_observation_identity(*selected);
     const auto before = inputs.file_observation_identity(canonical);
-    const auto content = inputs.file_content_identity(canonical);
+    const auto content = maximumBytes ? inputs.file_content_identity_bounded(canonical, *maximumBytes) :
+        inputs.file_content_identity(canonical);
     const auto after = inputs.file_observation_identity(canonical);
     const auto finalBinding = inputs.file_observation_identity(*selected);
     const auto retain = [&](const fs::path &path, const std::optional<std::string> &expected) {
@@ -91,15 +99,19 @@ namespace vix::engine
     if (!content || !inputs.valid() || binding != finalBinding || before != after ||
         (observations && (!binding || !before)) ||
         !retainedBinding || !retainedContent)
-      return "unstable-or-unreadable-tool:" + selected->string();
+      return "unstable-or-unreadable-tool:" + detail::tool_identity_path_text(*selected);
     const auto size = fs::file_size(canonical, ec);
-    if (ec) return "unreadable:" + canonical.string();
+    if (ec) return "unreadable:" + detail::tool_identity_path_text(canonical);
     const auto modified = fs::last_write_time(canonical, ec);
-    if (ec) return "unreadable:" + canonical.string();
-    return selected->string() + "->" + canonical.string() + ':' +
+    if (ec) return "unreadable:" + detail::tool_identity_path_text(canonical);
+    return detail::tool_identity_path_text(*selected) + "->" + detail::tool_identity_path_text(canonical) + ':' +
         std::to_string(size) + ':' + vix::engine::file_time_ticks_decimal(modified) + ":content-v1:" + *content;
   }
+  catch (const std::filesystem::filesystem_error &) { return "unstable-or-unreadable-tool:invalid-path-encoding"; }
 
+  // selected_program observes an absolute program already chosen for direct
+  // invocation. It accepts no driver selection/search options, observes at
+  // most 256 MiB of executable bytes and runs no tool.
   // Generic identity lookups do not execute arbitrary script wrappers. Native
   // planning can opt in after qualifying a GNU-compatible compiler: those
   // explicit metadata queries own empty stdin, bounded capture and cancellation.
