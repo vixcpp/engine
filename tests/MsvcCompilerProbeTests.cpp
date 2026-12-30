@@ -27,7 +27,8 @@ namespace
         "VIX_NATIVE_MSVC_FACT:vendor-patch=0\nVIX_NATIVE_MSVC_FACT:architecture=x86_64\nVIX_NATIVE_MSVC_FACT:pointer=8\n"
         "VIX_NATIVE_MSVC_FACT:long=4\nVIX_NATIVE_MSVC_FACT:bits=8\nVIX_NATIVE_MSVC_FACT:order=little\n"
         "VIX_NATIVE_MSVC_FACT:stl=143\nVIX_NATIVE_MSVC_FACT:stl-update=202411L\nVIX_NATIVE_MSVC_FACT:dynamic-crt=1\n"
-        "VIX_NATIVE_MSVC_FACT:debug-crt=0\nVIX_NATIVE_MSVC_FACT:windows-minimum=0x0A00\nVIX_NATIVE_MSVC_FACT:language=" + std::string{isC ? "c" : "cxx"} + '\n';
+        "VIX_NATIVE_MSVC_FACT:debug-crt=0\nVIX_NATIVE_MSVC_FACT:windows-minimum=0x0A00\nVIX_NATIVE_MSVC_FACT:language=" + std::string{isC ? "c" : "cxx"} +
+        "\nVIX_NATIVE_MSVC_FACT:language-level=" + (isC ? "201710L" : "202002L") + '\n';
   }
 }
 int engine_test_main(int argc, char **argv)

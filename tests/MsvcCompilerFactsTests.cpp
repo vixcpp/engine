@@ -25,7 +25,8 @@ namespace
         "VIX_NATIVE_MSVC_FACT:bits=8\r\nVIX_NATIVE_MSVC_FACT:order=little\r\n"
         "VIX_NATIVE_MSVC_FACT:stl=143\r\nVIX_NATIVE_MSVC_FACT:stl-update=202411L\r\n"
         "VIX_NATIVE_MSVC_FACT:dynamic-crt=1\r\nVIX_NATIVE_MSVC_FACT:debug-crt=0\r\n"
-        "VIX_NATIVE_MSVC_FACT:windows-minimum=0x0A00\r\nVIX_NATIVE_MSVC_FACT:language=" + std::string{language} + "\r\n";
+        "VIX_NATIVE_MSVC_FACT:windows-minimum=0x0A00\r\nVIX_NATIVE_MSVC_FACT:language=" + std::string{language} +
+        "\r\nVIX_NATIVE_MSVC_FACT:language-level=" + (language == "c" ? "201710L" : "202002L") + "\r\n";
   }
 }
 int engine_test_main(int argc, char **argv)
@@ -51,7 +52,8 @@ int engine_test_main(int argc, char **argv)
         {"msc", "1930"}, {"version", "99999999999999999999999"}, {"vendor", "unknown"}, {"architecture", "arm64ec"},
         {"pointer", "4"}, {"long", "8"}, {"bits", "16"}, {"order", "big"}, {"stl", "0"},
         {"dynamic-crt", "2"}, {"debug-crt", "2"}, {"windows-minimum", "0x10000"}, {"language", "c"}, {"vendor-major", "1"},
-        {"stl-update", "202411LLL"}, {"stl-update", "202411+1"}, {"stl-update", "202411ULU"}, {"stl-update", "202411lL"}})
+        {"stl-update", "202411LLL"}, {"stl-update", "202411+1"}, {"stl-update", "202411ULU"}, {"stl-update", "202411lL"},
+        {"language-level", "201703L"}, {"language-level", "0"}})
     {
       auto broken = original; const auto begin = broken.find(std::string{field} + '=') + field.size() + 1;
       broken.replace(begin, broken.find('\r', begin) - begin, value);

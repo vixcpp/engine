@@ -75,10 +75,22 @@ VIX_NATIVE_FACT("windows-minimum", 0)
 #endif
 #if defined(__cplusplus)
 VIX_NATIVE_FACT("language", cxx)
+#if defined(_MSVC_LANG)
+VIX_NATIVE_FACT("language-level", _MSVC_LANG)
+#else
+VIX_NATIVE_FACT("language-level", __cplusplus)
+#endif
+template<class T> concept vix_native_cxx20_probe = requires { sizeof(T); };
+static_assert(vix_native_cxx20_probe<int>, "Vix requires effective C++20 language support");
 static_assert(sizeof(void *) == VIX_NATIVE_POINTER_BYTES && sizeof(long) == 4 && (unsigned char)~0u == 255,
               "Vix conventional Windows data model disagrees with compiler facts");
 #else
 VIX_NATIVE_FACT("language", c)
+#if defined(__STDC_VERSION__)
+VIX_NATIVE_FACT("language-level", __STDC_VERSION__)
+#else
+VIX_NATIVE_FACT("language-level", 0)
+#endif
 _Static_assert(sizeof(void *) == VIX_NATIVE_POINTER_BYTES && sizeof(long) == 4 && (unsigned char)~0u == 255,
                "Vix conventional Windows data model disagrees with compiler facts");
 #endif
@@ -122,7 +134,7 @@ int vix_native_compiler_metadata_probe(void) { return 0; }
       offset = end + 1;
     }
     constexpr std::string_view fields[]{"msc", "version", "vendor", "vendor-major", "vendor-minor", "vendor-patch",
-        "architecture", "pointer", "long", "bits", "order", "stl", "stl-update", "dynamic-crt", "debug-crt", "windows-minimum", "language"};
+        "architecture", "pointer", "long", "bits", "order", "stl", "stl-update", "dynamic-crt", "debug-crt", "windows-minimum", "language", "language-level"};
     if (values.size() != std::size(fields)) return std::nullopt;
     for (const auto field : fields) if (!values.contains(std::string{field})) return std::nullopt;
     const auto number = [&](const char *name, int base = 10) -> std::optional<std::uint32_t> {
@@ -144,11 +156,12 @@ int vix_native_compiler_metadata_probe(void) { return 0; }
     };
     const auto msc = number("msc"), version = number("version"), pointer = number("pointer"), longBytes = number("long"), bits = number("bits"),
         stl = number("stl"), stlUpdate = number("stl-update"), dynamicCrt = number("dynamic-crt"), debugCrt = number("debug-crt"),
-        major = number("vendor-major"), minor = number("vendor-minor"), patch = number("vendor-patch");
+        major = number("vendor-major"), minor = number("vendor-minor"), patch = number("vendor-patch"), level = number("language-level");
     const auto minimum = number("windows-minimum", values.at("windows-minimum").starts_with("0x") || values.at("windows-minimum").starts_with("0X") ? 16 : 10);
     if (!msc || *msc < 1900 || *msc > 9999 || !version || *version / 100000 != *msc || !pointer || !longBytes || *longBytes != 4 ||
         !bits || *bits != 8 || !stl || !stlUpdate || !dynamicCrt || *dynamicCrt > 1 || !debugCrt || *debugCrt > 1 ||
-        !major || !minor || !patch || !minimum || *minimum > 65535 || values.at("order") != "little" ||
+        !major || !minor || !patch || !level || *level < (language == NativeLanguage::c ? 201710u : 202002u) ||
+        !minimum || *minimum > 65535 || values.at("order") != "little" ||
         values.at("language") != (language == NativeLanguage::c ? "c" : "cxx")) return std::nullopt;
     const auto &arch = values.at("architecture"), &vendor = values.at("vendor");
     if ((arch != "x86_64" && arch != "aarch64" && arch != "i686") || *pointer != (arch == "i686" ? 4u : 8u) ||

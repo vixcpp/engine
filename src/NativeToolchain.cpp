@@ -508,6 +508,7 @@ namespace vix::engine::native
       for (const auto name : detail::windows_tool_environment) appendProbeEnvironment(name);
       detail::NativeLtoTools compilerPrograms;
 #ifdef _WIN32
+      probeEnvironment += "msvc-probe-source:" + sha256_hex(detail::msvc_compiler_probe_source(language, mode)) + '\n';
       if (!identity.compilerPath.starts_with("unresolved-sha256:"))
       {
         // Keep declared driver options distinct from compiler-reported macro
