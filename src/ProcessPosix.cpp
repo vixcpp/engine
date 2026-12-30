@@ -58,6 +58,7 @@ namespace vix::engine::process
       }
     }
 
+#if !defined(__linux__)
     static bool set_close_on_exec(int fd) noexcept
     {
       const int flags = ::fcntl(fd, F_GETFD);
@@ -65,6 +66,7 @@ namespace vix::engine::process
         return false;
       return ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
     }
+#endif
 
     static bool make_pipe_close_on_exec(int (&fds)[2]) noexcept
     {

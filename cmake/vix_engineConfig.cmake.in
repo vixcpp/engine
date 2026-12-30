@@ -2,6 +2,7 @@
 
 include(CMakeFindDependencyMacro)
 
+find_dependency(Threads REQUIRED)
 find_dependency(vix_diagnostics CONFIG)
 find_dependency(vix_env CONFIG)
 
