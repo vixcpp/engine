@@ -584,6 +584,11 @@ target_link_libraries(vix_engine_bootstrap_wire_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_bootstrap_wire_tests COMMAND vix_engine_bootstrap_wire_tests)
 set_tests_properties(vix_engine_bootstrap_wire_tests PROPERTIES TIMEOUT 30)
 
+add_executable(vix_engine_bootstrap_recipe_tests BootstrapRecipeTests.cpp)
+target_link_libraries(vix_engine_bootstrap_recipe_tests PRIVATE vix::engine Threads::Threads)
+add_test(NAME vix_engine_bootstrap_recipe_tests COMMAND vix_engine_bootstrap_recipe_tests)
+set_tests_properties(vix_engine_bootstrap_recipe_tests PROPERTIES TIMEOUT 30)
+
 add_executable(vix_engine_execution_tests EngineExecutionTests.cpp)
 target_link_libraries(vix_engine_execution_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_execution_tests COMMAND vix_engine_execution_tests)

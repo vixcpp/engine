@@ -12,6 +12,7 @@ kind = "static"
 output-name = "vix_bootstrap_runtime"
 sources = [
     "src/BootstrapPlan.cpp",
+    "src/BootstrapRecipe.cpp",
     "src/BootstrapLauncher.cpp",
     "src/ContentHash.cpp",
     "src/DependencyFile.cpp",
@@ -652,6 +653,20 @@ compile = { private = { assertions = true } }
 [[tests]]
 name = "bootstrap-wire-tests"
 target = "bootstrap-wire-tests"
+timeout-ms = 30000
+
+[[targets]]
+name = "bootstrap-recipe-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/BootstrapRecipeTests.cpp"]
+uses = { private = ["bootstrap-runtime"] }
+system = { private = ["threads"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "bootstrap-recipe-tests"
+target = "bootstrap-recipe-tests"
 timeout-ms = 30000
 
 [[targets]]
