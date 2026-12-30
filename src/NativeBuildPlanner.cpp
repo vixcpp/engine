@@ -7,6 +7,10 @@
 #include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
 #include "NativeLinker.hpp"
+#include "NativeEnvironmentValue.hpp"
+#include <vix/engine/NativeLinkInputs.hpp>
+#include "MsvcNativeLinkCommand.hpp"
+#include "MsvcNativeLinkInputs.hpp"
 #include "MsvcCompilerProbe.hpp"
 #include "NativeArchiveCommand.hpp"
 #include "MsvcNativeEnvironment.hpp"
@@ -67,18 +71,18 @@ namespace vix::engine::native
   {
     std::atomic<unsigned long long> operationCounter{0};
 
-    void append_system_link_option(const SystemRequirement &requirement, std::vector<std::string> &options)
+    void append_system_link_option(const SystemRequirement &requirement, std::vector<std::string> &options, bool msvc = false)
     {
       // These names refer to toolchain-owned platform capabilities,
       // never a search for undeclared package providers.
       switch (requirement.kind)
       {
-      case SystemRequirementKind::threads: options.push_back("-pthread"); break;
-      case SystemRequirementKind::math: options.push_back("-lm"); break;
+      case SystemRequirementKind::threads: if (!msvc) options.push_back("-pthread"); break;
+      case SystemRequirementKind::math: if (!msvc) options.push_back("-lm"); break;
       case SystemRequirementKind::apple_framework: options.insert(options.end(), {"-framework", requirement.name}); break;
-      case SystemRequirementKind::windows_sockets:
-      case SystemRequirementKind::windows_crypto:
-      case SystemRequirementKind::windows_advapi: break; // Rejected before Linux planning. Other backends own their mappings.
+      case SystemRequirementKind::windows_sockets: if (msvc) options.push_back("ws2_32.lib"); break;
+      case SystemRequirementKind::windows_crypto: if (msvc) options.push_back("crypt32.lib"); break;
+      case SystemRequirementKind::windows_advapi: if (msvc) options.push_back("advapi32.lib"); break;
       }
     }
 
@@ -186,7 +190,7 @@ namespace vix::engine::native
       {
         const auto actual = inputs.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:"));
         if (!actual || *actual != expected)
-        { diagnostic = std::string{subject} + " changed after observation: " + path.string(); return false; }
+        { diagnostic = std::string{subject} + " changed after observation: " + detail::native_command_path(path); return false; }
       }
       return true;
     }
@@ -259,7 +263,7 @@ namespace vix::engine::native
           }
       }
       if (!sysroot.empty())
-      { material += "explicit-sysroot=" + sysroot.generic_string() + "\n"; linkOptions.insert(linkOptions.begin(), "--sysroot=" + sysroot.string()); }
+      { material += "explicit-sysroot=" + sysroot.generic_string() + "\n"; linkOptions.insert(linkOptions.begin(), "--sysroot=" + detail::native_command_path(sysroot)); }
       material += "linker_file=" + vix::engine::linker_file_identity(compiler, linker,
           linkOptions, observation, workingDirectory, environment, fingerprints, toolObservations, false, compilerTarget) + "\n";
       return material;
@@ -431,7 +435,7 @@ namespace vix::engine::native
       for (const auto &name : selected)
         if (const auto &input = targets.at(name)->artifact; input)
         {
-          const auto path = fs::weakly_canonical(plan.projectRoot / *input, ec);
+          const auto path = fs::weakly_canonical(plan.projectRoot / detail::native_environment_path(*input), ec);
           const auto relative = path.lexically_relative(generatedRoot);
           if (ec || (!relative.empty() && !relative.is_absolute() && *relative.begin() != ".."))
           { plan.issues.push_back("imported libraries must not alias the configured header output tree"); return false; }
@@ -460,7 +464,7 @@ namespace vix::engine::native
             if (!fs::is_regular_file(input, ec) || ec)
             { plan.issues.push_back(role + " template is not a readable regular file"); return false; }
             std::ifstream source(input, std::ios::binary);
-            if (!source) { plan.issues.push_back("cannot read " + role + " template: " + input.string()); return false; }
+            if (!source) { plan.issues.push_back("cannot read " + role + " template: " + detail::native_command_path(input)); return false; }
             std::array<char, 8192> buffer{};
             std::string bytes;
             while (source)
@@ -484,7 +488,7 @@ namespace vix::engine::native
           std::string issue;
           const auto content = detail::render_configured_header(found->second, values, issue);
           if (!content)
-          { plan.issues.push_back(role + " template " + input.string() + ": " + issue); return false; }
+          { plan.issues.push_back(role + " template " + detail::native_command_path(input) + ": " + issue); return false; }
           if (content->size() > outputBudget)
           { plan.issues.push_back("configured files exceed their 64 MiB output byte budget"); return false; }
           outputBudget -= content->size();
@@ -511,7 +515,7 @@ namespace vix::engine::native
           else
           {
             plan.configuredHeaders.push_back({name, outputName, output, written, visibility});
-            configuredIncludes[name].push_back({visibility, {directory.string()}});
+            configuredIncludes[name].push_back({visibility, {detail::native_command_path(directory)}});
           }
           plan.configurationInputs.push_back({output, digest});
         }
@@ -642,7 +646,7 @@ namespace vix::engine::native
     {
       const auto directory = publication.temporaryPath.parent_path();
       if (!publication.compileObject || directory.parent_path() != publication.finalPath.parent_path() ||
-          !directory.filename().string().starts_with(".vix-tmp-") ||
+          !detail::native_command_path(directory.filename()).starts_with(".vix-tmp-") ||
           publication.temporaryPath.filename() != publication.finalPath.filename() ||
           path.parent_path() != directory || path.filename().empty() || path.filename() == "." || path.filename() == ".." ||
           path == publication.temporaryPath || path == publication.temporaryDependencyFile) return false;
@@ -687,7 +691,7 @@ namespace vix::engine::native
           directory.parent_path() == publication.finalPath.parent_path();
       const bool linked = !publication.compileObject &&
           directory.parent_path() == publication.finalPath.parent_path() / ".vix-staging";
-      if ((compiled || linked) && directory.filename().string().starts_with(".vix-tmp-") &&
+      if ((compiled || linked) && detail::native_command_path(directory.filename()).starts_with(".vix-tmp-") &&
           (publication.temporaryPath.filename() == publication.finalPath.filename() ||
            std::any_of(publication.additionalOutputs.begin(), publication.additionalOutputs.end(), [&](const auto &output) {
              return output.symbolicTarget == publication.finalPath.filename() && output.finalPath.filename() == publication.temporaryPath.filename();
@@ -697,7 +701,7 @@ namespace vix::engine::native
       {
         const auto associated = output.temporaryPath.parent_path();
         if (associated.parent_path() == publication.finalPath.parent_path() / ".vix-staging" &&
-            associated.filename().string().starts_with(".vix-tmp-associated-"))
+            detail::native_command_path(associated.filename()).starts_with(".vix-tmp-associated-"))
           fs::remove(associated, ignored);
       }
     }
@@ -817,14 +821,14 @@ namespace vix::engine::native
         return !error && target == *input.symbolicTargetAtLoad;
       };
       if (!symbolicMatches())
-      { diagnostic = "native configuration input alias changed during build: " + input.path.string(); return false; }
+      { diagnostic = "native configuration input alias changed during build: " + detail::native_command_path(input.path); return false; }
       if (input.resolvedPathAtLoad)
       {
         std::error_code error;
         const auto path = fs::canonical(input.path, error);
         if (error || path != *input.resolvedPathAtLoad)
         {
-          diagnostic = "native configuration input location changed during build: " + input.path.string();
+          diagnostic = "native configuration input location changed during build: " + detail::native_command_path(input.path);
           return false;
         }
       }
@@ -865,7 +869,7 @@ namespace vix::engine::native
       matches = matches && symbolicMatches();
       if (!matches)
       {
-        diagnostic = "native configuration input changed during build: " + input.path.string();
+        diagnostic = "native configuration input changed during build: " + detail::native_command_path(input.path);
         return false;
       }
     }
@@ -915,23 +919,23 @@ namespace vix::engine::native
     {
       const auto actual = observations.compute_input_hash(file, {});
       if (!actual || *actual != expected)
-      { diagnostic = "native build source input changed after its observation: " + file.string(); return false; }
+      { diagnostic = "native build source input changed after its observation: " + detail::native_command_path(file); return false; }
     }
     for (const auto &[file, expected] : snapshot.artifactContents)
     {
       const auto actual = observations.file_content_identity(file);
       if (!actual || *actual != expected)
-      { diagnostic = "native published artifact changed after its observation: " + file.string(); return false; }
+      { diagnostic = "native published artifact changed after its observation: " + detail::native_command_path(file); return false; }
     }
     for (const auto &[file, expected] : snapshot.publicationRecords)
       if (expected.size() > 512 || read_publication_record(file) != expected)
-      { diagnostic = "native publication record changed after its observation: " + file.string(); return false; }
+      { diagnostic = "native publication record changed after its observation: " + detail::native_command_path(file); return false; }
     for (const auto &[alias, expected] : snapshot.artifactAliases)
     {
       std::error_code error;
       const auto actual = fs::read_symlink(alias, error);
       if (error || actual != expected)
-      { diagnostic = "native published artifact alias changed after its observation: " + alias.string(); return false; }
+      { diagnostic = "native published artifact alias changed after its observation: " + detail::native_command_path(alias); return false; }
     }
     if (checkNamespaces)
     {
@@ -1038,6 +1042,7 @@ namespace vix::engine::native
     if (!selectedPolicy)
     { plan.issues.push_back("native compilation policy is incompatible with the selected compiler dialect, profile or sanitizer"); return plan; }
     const auto &compilationPolicy = *selectedPolicy;
+    const bool msvc = targetToolchain && targetToolchain->compilerFamily == "msvc";
     const auto selectedPlatform = targetToolchain ? native_source_platform_from_compiler_target(targetToolchain->compilerTarget) : native_host_source_platform();
     std::optional<detail::MsvcCompilerEnvironment> msvcEnvironment;
     if (targetToolchain && targetToolchain->compilerFamily == "msvc")
@@ -1093,17 +1098,17 @@ namespace vix::engine::native
     plan.compilerIdentity = std::move(compilerIdentity);
     plan.requestedTarget = requestedTarget.value_or("");
 
-#if !defined(__linux__) && !defined(__APPLE__)
+#if !defined(__linux__) && !defined(__APPLE__) && !defined(_WIN32)
     plan.issues.emplace_back(
-        "native Engine planner requires a supported Linux or macOS host backend");
+        "native Engine planner requires a supported Linux, Windows or macOS host backend");
     return plan;
 #endif
 
     const auto linkEnvironment = native_environment_value(environment, "LDFLAGS").value_or("");
     const auto environmentLinkOptions = split_compile_command(linkEnvironment);
-    if (const auto issue = validate_gnu_native_link_options(environmentLinkOptions))
+    if (const auto issue = msvc ? validate_msvc_native_link_options(environmentLinkOptions) : validate_gnu_native_link_options(environmentLinkOptions))
     { plan.issues.push_back("LDFLAGS: " + issue->message); return plan; }
-    if (const auto issue = validate_gnu_sanitizer_options(diagnostics,
+    if (const auto issue = msvc ? validate_msvc_sanitizer_options(diagnostics, environmentLinkOptions) : validate_gnu_sanitizer_options(diagnostics,
         environmentLinkOptions))
     {
       plan.issues.emplace_back(sanitizer_option_issue_message(*issue));
@@ -1130,7 +1135,7 @@ namespace vix::engine::native
     std::map<std::string, const NativeTarget *> targets;
     for (const auto &target : project.targets)
     {
-      const fs::path leaf{target.name};
+      const auto leaf = detail::native_environment_path(target.name);
       if (target.name.empty() || target.name.find('\0') != std::string::npos ||
           (target.kind != TargetKind::interface_library && (leaf.has_parent_path() ||
            leaf.has_root_path() || target.name == "." || target.name == "..")))
@@ -1158,7 +1163,7 @@ namespace vix::engine::native
     plan.issues.insert(plan.issues.end(), selection.issues.begin(), selection.issues.end());
     if (!plan.issues.empty()) return plan;
     const auto &selected = selection.selected;
-    if (foreignIntermediate && produceFinal && selectedPlatform.operatingSystem != NativeOperatingSystem::android &&
+    if (foreignIntermediate && produceFinal && !msvc && selectedPlatform.operatingSystem != NativeOperatingSystem::android &&
         selectedPlatform.operatingSystem != NativeOperatingSystem::wasi && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
     {
       if (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ||
@@ -1213,7 +1218,9 @@ namespace vix::engine::native
         if (requirement.kind == SystemRequirementKind::apple_framework && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
         { plan.issues.push_back("framework system requirement requires a macOS target: " + name + ".system: " + to_string(requirement)); return plan; }
         else if (requirement.kind != SystemRequirementKind::threads && requirement.kind != SystemRequirementKind::math &&
-            requirement.kind != SystemRequirementKind::apple_framework)
+            requirement.kind != SystemRequirementKind::apple_framework && !(msvc &&
+              (requirement.kind == SystemRequirementKind::windows_sockets || requirement.kind == SystemRequirementKind::windows_crypto ||
+               requirement.kind == SystemRequirementKind::windows_advapi)))
         { plan.issues.push_back("system requirement is unsupported by this selected native backend: " + name + ".system: " + to_string(requirement)); return plan; }
     std::map<std::string, std::vector<std::string>> conditionalSources;
     std::optional<NativeSourcePlatform> sourcePlatform;
@@ -1229,14 +1236,14 @@ namespace vix::engine::native
       auto sources = select_native_sources(target, *sourcePlatform);
       if (!sources.valid()) { plan.issues = std::move(sources.issues); return plan; }
       for (std::size_t index = 0; index < target.configuredSources.size(); ++index)
-        sources.sources.push_back((plan.buildRoot / configured_file_directory(name, index, true) /
-            target.configuredSources[index].output).string());
+        sources.sources.push_back(detail::native_command_path(plan.buildRoot / configured_file_directory(name, index, true) /
+            detail::native_environment_path(target.configuredSources[index].output)));
       if (generated && produced != generated->targets.end())
         for (const auto &source : produced->second.sources)
         {
           if (!source.is_absolute()) { plan.issues.push_back("prepared generated source must be absolute"); return plan; }
-          sources.sources.push_back(source.string());
-          plan.generatedSources.push_back({name, source.filename().string(), source, false, UsageVisibility::private_});
+          sources.sources.push_back(detail::native_command_path(source));
+          plan.generatedSources.push_back({name, detail::native_command_path(source.filename()), source, false, UsageVisibility::private_});
         }
       if (sources.sources.empty() && target.kind != TargetKind::interface_library && !target.artifact)
       { plan.issues.push_back("native target has no sources for the selected platform: " + name); return plan; }
@@ -1296,6 +1303,12 @@ namespace vix::engine::native
       artifactNames.emplace(name, names);
       if (!detail::reserve_native_artifact_names(names, plan.buildRoot, artifactDestinations))
       { plan.issues.push_back("native targets have conflicting artifact output paths or aliases"); return plan; }
+      if (msvc && target.kind != TargetKind::static_library)
+      {
+        for (const auto &suffix : std::vector<std::string>{profile != "release" ? ".pdb" : "", target.kind == TargetKind::shared_library ? ".lib" : ""})
+          if (!suffix.empty() && !artifactDestinations.insert(plan.buildRoot / detail::native_environment_path(names.primary + suffix)).second)
+          { plan.issues.push_back("native targets have conflicting associated output paths"); return plan; }
+      }
     }
 
 
@@ -1330,8 +1343,8 @@ namespace vix::engine::native
       { plan.issues.push_back("native C and C++ compiler data layouts must match the selected build context"); return plan; }
       if (targetToolchain && cTools.sysroot != targetToolchain->sysroot)
       { plan.issues.push_back("native C and C++ sysroots must match the selected target context"); return plan; }
-      if (!native_gnu_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
-      { plan.issues.push_back("native C compilation requires GCC or Clang with a matching target and observed data layout"); return plan; }
+      if (!native_toolchain_matches(cTools, selectedPlatform) || (cross && targetToolchain && cTools.compilerTarget != targetToolchain->compilerTarget))
+      { plan.issues.push_back("native C compilation requires a matching compiler dialect, target and observed data layout"); return plan; }
       plan.cCompiler = cTools.compilerPath;
 
     }
@@ -1377,7 +1390,7 @@ namespace vix::engine::native
         if (component.kind != "interface" && component.library.empty())
           plan.issues.push_back("resolved SDK component lacks its library: " + name);
         for (const auto &system : component.systemRequirements)
-          if (system != "Threads::Threads")
+          if (system != "Threads::Threads" && !(msvc && (system == "ws2_32" || system == "crypt32" || system == "advapi32")))
             plan.issues.push_back("unsupported resolved SDK system requirement: " + system);
         NativeTarget node;
         node.name = name;
@@ -1439,8 +1452,8 @@ namespace vix::engine::native
           location = owner == argumentRoots.end() ? plan.projectRoot : owner->second;
           if (reference.source != ".") location = (location / fs::path{path}).lexically_normal();
         }
-        else if (reference.tool == "c") location = plan.cCompiler;
-        else if (reference.tool == "c++") location = plan.compiler;
+        else if (reference.tool == "c") location = detail::native_environment_path(plan.cCompiler);
+        else if (reference.tool == "c++") location = detail::native_environment_path(plan.compiler);
         else if (reference.tool == "archiver")
         {
           const auto &archiver = archiverPath();
@@ -1495,15 +1508,15 @@ namespace vix::engine::native
     vix::engine::InputFingerprintSession inputFingerprints;
     detail::NativeDriverLinkObservationSession runtimeObservations;
     auto &toolFingerprints = compilerInputs ? *compilerInputs : inputFingerprints;
-    const auto compilerBefore = toolFingerprints.file_observation_identity(plan.compiler);
-    const auto cCompilerBefore = plan.cCompiler.empty() ? compilerBefore : toolFingerprints.file_observation_identity(plan.cCompiler);
-    const auto compilerContent = toolFingerprints.file_content_identity(plan.compiler);
+    const auto compilerBefore = toolFingerprints.file_observation_identity(detail::native_environment_path(plan.compiler));
+    const auto cCompilerBefore = plan.cCompiler.empty() ? compilerBefore : toolFingerprints.file_observation_identity(detail::native_environment_path(plan.cCompiler));
+    const auto compilerContent = toolFingerprints.file_content_identity(detail::native_environment_path(plan.compiler));
     const auto cCompilerContent = plan.cCompiler.empty() || plan.cCompiler == plan.compiler
-        ? compilerContent : toolFingerprints.file_content_identity(plan.cCompiler);
+        ? compilerContent : toolFingerprints.file_content_identity(detail::native_environment_path(plan.cCompiler));
     if (!compilerContent || !cCompilerContent || !toolFingerprints.valid())
     { plan.issues.push_back("cannot observe selected native compiler content"); return plan; }
     if (targetToolchain && (targetToolchain->compilerPath != plan.compiler ||
-        targetToolchain->executableContentIdentity != *compilerContent || !native_gnu_toolchain_matches(*targetToolchain, selectedPlatform)))
+        targetToolchain->executableContentIdentity != *compilerContent || !native_toolchain_matches(*targetToolchain, selectedPlatform)))
     { plan.issues.push_back("native target toolchain must match the selected observed compiler and its content"); return plan; }
     auto compilerObservations = std::make_shared<std::map<fs::path, std::string>>();
     const auto retainCompiler = [&](const fs::path &path, const std::optional<std::string> &before) {
@@ -1511,8 +1524,8 @@ namespace vix::engine::native
       if (!before || !after || *before != *after) return false;
       compilerObservations->emplace(path, *after); return true;
     };
-    if (!retainCompiler(plan.compiler, compilerBefore) ||
-        (!plan.cCompiler.empty() && !retainCompiler(plan.cCompiler, cCompilerBefore)))
+    if (!retainCompiler(detail::native_environment_path(plan.compiler), compilerBefore) ||
+        (!plan.cCompiler.empty() && !retainCompiler(detail::native_environment_path(plan.cCompiler), cCompilerBefore)))
     { plan.issues.push_back("native compiler changed or cannot be observed reliably during planning"); return plan; }
     plan.compilerObservations = compilerObservations;
     const auto retainProbe = [&](const NativeToolchainIdentity *toolchain) {
@@ -1543,10 +1556,10 @@ namespace vix::engine::native
         (selectedPlatform.operatingSystem == NativeOperatingSystem::macos ? std::string{"native-apple-platform-validation-v2\n"} : std::string{}) +
         (role == NativeBuildRole::host ? std::string{"host\n"} : std::string{}) + plan.compilerIdentity + "\ncompiler-content-v1:" + *compilerContent + ":" + *cCompilerContent + "\n" + std::string{profile} + "\n" +
         std::to_string(static_cast<int>(diagnostics)) + "\n" +
-        plan.projectRoot.generic_string() + "\n" +
+        detail::native_command_path(plan.projectRoot) + "\n" +
         (sdkPrefix.empty()
              ? std::string{}
-             : fs::absolute(sdkPrefix).lexically_normal().generic_string()) +
+             : detail::native_command_path(fs::absolute(sdkPrefix).lexically_normal())) +
         "\n" + (sdkUsage ? sdkUsage->fingerprint : std::string{}) +
         "\n" + native_compiler_environment_identity(plan.compiler, observation, plan.projectRoot, cToolchain, environment,
             &toolFingerprints, compilerObservations.get(), targetToolchain ? targetToolchain->compilerTarget : std::string{}, targetToolchain ? targetToolchain->sysroot : fs::path{},
@@ -1679,6 +1692,8 @@ namespace vix::engine::native
     };
     std::map<std::string, fs::path> artifacts;
     std::map<std::string, fs::path> executionArtifacts;
+    // On COFF a DLL is the runtime artifact, while its import library is the link operand.
+    std::map<std::string, fs::path> executionImportLibraries;
     std::map<std::string, std::string> stablePublicationPaths;
     std::optional<fs::path> linkTemporaryDirectory;
     std::map<fs::path, std::string> importedContentIdentities;
@@ -1698,7 +1713,7 @@ namespace vix::engine::native
         auto name = std::move(pending.back()); pending.pop_back();
         if (!seen.insert(name).second) continue;
         const auto &component = sdkUsage->components.at(name);
-        if (const auto issue = validate_gnu_sanitizer_options(diagnostics, component.compileOptions))
+        if (const auto issue = msvc ? validate_msvc_sanitizer_options(diagnostics, component.compileOptions) : validate_gnu_sanitizer_options(diagnostics, component.compileOptions))
         {
           plan.issues.push_back("resolved SDK component " + name + ": " +
               std::string{sanitizer_option_issue_message(*issue)});
@@ -1713,18 +1728,20 @@ namespace vix::engine::native
               ": raw language-standard overrides require a native target standard declaration");
           return;
         }
-        if (const auto index = detail::untracked_compile_option(component.compileOptions))
+        const auto msvcOptions = msvc ? detail::resolve_native_compiler_arguments(component.compileOptions, plan.projectRoot, "msvc") : detail::NativeCompilerArguments{};
+        if (!msvcOptions.issue.empty()) { plan.issues.push_back("resolved SDK component " + name + ": " + msvcOptions.issue); return; }
+        if (const auto index = msvc ? std::nullopt : detail::untracked_compile_option(component.compileOptions))
         {
           plan.issues.push_back("resolved SDK component " + name +
               ": unsupported or untracked SDK compile option at argument " + std::to_string(*index + 1) +
               "; use resolved include/definition fields and native compile requirements");
           return;
         }
-        for (const auto &include : component.includes) includes.push_back(include.string());
+        for (const auto &include : component.includes) includes.push_back(detail::native_command_path(include));
         definitions.insert(definitions.end(), component.definitions.begin(), component.definitions.end());
         options.insert(options.end(), component.compileOptions.begin(), component.compileOptions.end());
         for (const auto &system : component.systemRequirements)
-          if (system == "Threads::Threads") options.push_back("-pthread");
+          if (system == "Threads::Threads" && !msvc) options.push_back("-pthread");
         for (auto required = component.requiresComponents.rbegin(); required != component.requiresComponents.rend(); ++required)
           pending.push_back(*required);
       }
@@ -1784,7 +1801,7 @@ namespace vix::engine::native
           if (value.size() > budget - emittedMetadataBytes) return false;
           emittedMetadataBytes += value.size(); return true;
         };
-        if (!retain(name) || !retain(source.string()) || !retain(path.string()) || !retain(producer) ||
+        if (!retain(name) || !retain(detail::native_command_path(source)) || !retain(detail::native_command_path(path)) || !retain(producer) ||
             !retain(plan.compilerIdentity) || !retain(plan.configurationIdentity) ||
             std::any_of(command.begin(), command.end(), [&](const auto &argument) { return !retain(argument); }))
         { plan.issues.push_back("native emission metadata exceeds 16 MiB"); return; }
@@ -1803,7 +1820,7 @@ namespace vix::engine::native
       sharedClosures[name] = sharedClosure;
 
       const fs::path targetOutput = target.kind == TargetKind::interface_library || target.artifact ? fs::path{} :
-          plan.buildRoot / artifactNames.at(name).primary;
+          plan.buildRoot / detail::native_environment_path(artifactNames.at(name).primary);
       if (target.kind == TargetKind::interface_library)
       {
         artifacts[name] = fs::path{};
@@ -1816,10 +1833,10 @@ namespace vix::engine::native
       {
         if (target.artifactRole != role)
         { plan.issues.push_back("imported library role is incompatible with its build context: " + name); return false; }
-        const auto input = (plan.projectRoot / *target.artifact).lexically_normal();
+        const auto input = (plan.projectRoot / detail::native_environment_path(*target.artifact)).lexically_normal();
         std::error_code inputError;
         if (!fs::is_regular_file(input, inputError) || inputError)
-        { plan.issues.push_back("imported artifact file does not exist: " + input.string()); return false; }
+        { plan.issues.push_back("imported artifact file does not exist: " + detail::native_command_path(input)); return false; }
         const auto before = file_content_identity(input, {}, &inputFingerprints);
         if (!before)
         { plan.issues.push_back("cannot read imported native library"); return false; }
@@ -1941,7 +1958,7 @@ namespace vix::engine::native
           selectedPlatform.operatingSystem != NativeOperatingSystem::wasi;
       if (!portablePic && requestedRequirements.pic.value_or(false))
       { plan.issues.push_back("explicit PIC is not supported by the selected COFF or WASI backend"); return false; }
-      if (!portablePic && (threads || std::find(extra.arguments.begin(), extra.arguments.end(), "-pthread") != extra.arguments.end()))
+      if (!portablePic && !msvc && (threads || std::find(extra.arguments.begin(), extra.arguments.end(), "-pthread") != extra.arguments.end()))
       { plan.issues.push_back("thread requirements need a qualified target runtime for the selected backend"); return false; }
       compile.pic = compile.pic.value_or(portablePic &&
           (target.kind == TargetKind::static_library || target.kind == TargetKind::shared_library));
@@ -1960,7 +1977,7 @@ namespace vix::engine::native
       if (!cxxPolicy || !cPolicy)
       { plan.issues.push_back("target " + name + ": unsupported native compiler/profile/sanitizer policy"); return false; }
 
-      if (sdkUsage &&
+      if (sdkUsage && (!targetToolchain || targetToolchain->cxxStandardLibrary == "libstdc++") &&
           std::any_of(visitedSdkComponents.begin(), visitedSdkComponents.end(),
                       [&](const auto &component) {
                         return sdkUsage->components.at(component).kind != "interface";
@@ -2011,17 +2028,17 @@ namespace vix::engine::native
       for (const auto stage : stages)
       {
         const fs::path source =
-            (plan.projectRoot / sources[index]).lexically_normal();
+            (plan.projectRoot / detail::native_environment_path(sources[index])).lexically_normal();
         const auto language = source_language(target, sources[index]);
         const bool isC = language == NativeLanguage::c;
         if (isC) plan.minimumCStandards.emplace(name, cStandard);
         else if (!cxxObjects[name]) plan.minimumCxxStandards.emplace(name, cxxStandard);
         cxxObjects[name] = cxxObjects[name] || !isC;
         const bool machineObject = stage == NativeArtifactKind::object;
-        const auto extension = machineObject ? (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ? ".obj" : ".o") : stage == NativeArtifactKind::assembly ? ".s" : isC ? ".i" : ".ii";
+        const auto extension = machineObject ? (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ? ".obj" : ".o") : stage == NativeArtifactKind::assembly ? (msvc ? ".asm" : ".s") : isC ? ".i" : ".ii";
         const fs::path object =
-            (machineObject ? plan.buildRoot / "objects" : plan.buildRoot / "emitted" / std::string{to_string(stage)}) / name /
-            (source.filename().string() + "." + std::to_string(index) + extension);
+            (machineObject ? plan.buildRoot / "objects" : plan.buildRoot / "emitted" / std::string{to_string(stage)}) / detail::native_environment_path(name) /
+            detail::native_environment_path(detail::native_command_path(source.filename()) + "." + std::to_string(index) + extension);
         fs::create_directories(object.parent_path(), ec);
         if (ec)
         {
@@ -2029,7 +2046,7 @@ namespace vix::engine::native
                                    ec.message());
           return false;
         }
-        const fs::path depfile = object.string() + ".d";
+        const auto depfile = fs::path{object}.concat(".d");
         std::optional<fs::path> sdkInclude;
         if (!sdkPrefix.empty())
         {
@@ -2057,7 +2074,7 @@ namespace vix::engine::native
         auto &includeDirectories = command.includeDirectories;
         // Environment search roots remain environment settings, not injected
         // -I options. Observe their namespace without changing compiler priority.
-        for (const auto *key : {"CPATH", isC ? "C_INCLUDE_PATH" : "CPLUS_INCLUDE_PATH"})
+        if (!msvc) for (const auto *key : {"CPATH", isC ? "C_INCLUDE_PATH" : "CPLUS_INCLUDE_PATH"})
           if (const auto value = native_environment_value(environment, key); value && !value->empty())
           {
 #ifdef _WIN32
@@ -2109,7 +2126,7 @@ namespace vix::engine::native
           probe.kind = vix::engine::BuildTaskKind::Compile;
           probe.command = std::move(argv); probe.commandHash = cmdHash;
           probe.workingDirectory = plan.projectRoot;
-          probe.inputs = {source.string()};
+          probe.inputs = {detail::native_command_path(source)};
           probe.expectedExitCode = compileTest->expectedExitCode;
           probe.expectNonzeroExit = compileTest->expectedExitCode == 0;
           probe.timeout = compileTest->timeout.value_or(std::chrono::milliseconds{});
@@ -2124,8 +2141,8 @@ namespace vix::engine::native
         cacheTask.id = compileProbe ? taskPrefix + "compile-check:" + name : taskPrefix +
             (machineObject ? "compile:" : stage == NativeArtifactKind::assembly ? "assembly:" : "preprocess:") + name + ":" + std::to_string(index);
         cacheTask.kind = vix::engine::BuildTaskKind::Compile;
-        cacheTask.inputs = {source.string()};
-        cacheTask.outputs = {object.string()};
+        cacheTask.inputs = {detail::native_command_path(source)};
+        cacheTask.outputs = {detail::native_command_path(object)};
         cacheTask.commandHash = cmdHash;
         cacheTask.dependencyFormat = dependencyFormat;
         if (environment) environment->apply(cacheTask);
@@ -2142,7 +2159,7 @@ namespace vix::engine::native
         {
           plan.issues.emplace_back(
               "cannot verify native input while validating the object cache: " +
-              source.string());
+              detail::native_command_path(source));
           return false;
         }
         if (retainInputSnapshot)
@@ -2177,7 +2194,7 @@ namespace vix::engine::native
           if (machineObject)
           {
             verifiedObjectHashes.emplace(object, cached.objectContentHash);
-            plan.cachedObjects.push_back(source.string()); objects.push_back(object);
+            plan.cachedObjects.push_back(detail::native_command_path(source)); objects.push_back(object);
           }
           continue;
         }
@@ -2189,7 +2206,7 @@ namespace vix::engine::native
         if (ec)
         {
           plan.issues.emplace_back("cannot snapshot native source before compilation: " +
-                                   source.string());
+                                   detail::native_command_path(source));
           return false;
         }
         const auto sourceInputHash =
@@ -2198,7 +2215,7 @@ namespace vix::engine::native
         if (ec || sourceModifiedBefore != sourceModifiedAfter)
         {
           plan.issues.emplace_back("native source changed while creating the build plan: " +
-                                   source.string());
+                                   detail::native_command_path(source));
           return false;
         }
         const auto dependencyObservationTime = fs::file_time_type::clock::now();
@@ -2210,7 +2227,7 @@ namespace vix::engine::native
           if (ec)
           {
             plan.issues.emplace_back("cannot snapshot native dependency before compilation: " +
-                                     dependency.string());
+                                     detail::native_command_path(dependency));
             return false;
           }
           const auto contentHash =
@@ -2219,7 +2236,7 @@ namespace vix::engine::native
           if (ec || modifiedBefore != modifiedAfter)
           {
             plan.issues.emplace_back("native dependency changed while creating the build plan: " +
-                                     dependency.string());
+                                     detail::native_command_path(dependency));
             return false;
           }
           dependencySnapshots.push_back(
@@ -2232,8 +2249,7 @@ namespace vix::engine::native
         fs::create_directories(temporaryObject.parent_path(), ec);
         if (ec)
         { plan.issues.push_back("cannot create temporary native object directory: " + ec.message()); return false; }
-        const fs::path temporaryDepfile =
-            depfile.string() + ".vix-tmp-" + operation;
+        const auto temporaryDepfile = fs::path{depfile}.concat(".vix-tmp-" + operation);
         commandInput.destinations = detail::NativeCompileDestinations{temporaryObject, temporaryDepfile};
         auto materialized = detail::make_native_compile_command(commandInput, family);
         if (!materialized.valid()) { plan.issues.push_back(materialized.issue); return false; }
@@ -2245,9 +2261,9 @@ namespace vix::engine::native
         task.commandHash = cmdHash;
         task.dependencyFormat = dependencyFormat;
         task.workingDirectory = plan.projectRoot;
-        task.inputs = {source.string()};
-        task.outputs = {temporaryObject.string()};
-        for (const auto &auxiliary : materialized.auxiliaryOutputs) task.outputs.push_back(auxiliary.string());
+        task.inputs = {detail::native_command_path(source)};
+        task.outputs = {detail::native_command_path(temporaryObject)};
+        for (const auto &auxiliary : materialized.auxiliaryOutputs) task.outputs.push_back(detail::native_command_path(auxiliary));
         if (compileProbe)
         {
           task.timeout = compileTest->timeout.value_or(std::chrono::milliseconds{});
@@ -2281,7 +2297,7 @@ namespace vix::engine::native
         if (machineObject)
         {
           compileTaskIds[name].push_back(taskId);
-          stablePublicationPaths.emplace(temporaryObject.string(), object.string());
+          stablePublicationPaths.emplace(detail::native_command_path(temporaryObject), detail::native_command_path(object));
           objects.push_back(temporaryObject);
         }
       }
@@ -2328,31 +2344,32 @@ namespace vix::engine::native
             for (const auto &managed : component.managedRequirements)
             {
               const auto &library = sdkUsage->managedLibraries.at(managed);
-              linkLibraries.push_back(library.string());
+              linkLibraries.push_back(detail::native_command_path(library));
               linkInputs.push_back(library);
               managedRuntimeNeeded = true;
-              managedRuntimeDirectories.insert(library.parent_path().string());
+              managedRuntimeDirectories.insert(detail::native_command_path(library.parent_path()));
             }
-            if (const auto issue = validate_gnu_sanitizer_options(diagnostics, component.linkOptions))
+            if (const auto issue = msvc ? validate_msvc_sanitizer_options(diagnostics, component.linkOptions) : validate_gnu_sanitizer_options(diagnostics, component.linkOptions))
             {
               plan.issues.push_back("resolved SDK component " + component.name + ": " +
                   std::string{sanitizer_option_issue_message(*issue)});
               return;
             }
-            if (const auto issue = validate_gnu_native_link_options(component.linkOptions))
+            if (const auto issue = msvc ? validate_msvc_native_link_options(component.linkOptions) : validate_gnu_native_link_options(component.linkOptions))
             {
               plan.issues.push_back("resolved SDK component " + component.name + ": " + issue->message);
               return;
             }
-            linkLibraries.insert(linkLibraries.end(), component.linkOptions.begin(), component.linkOptions.end());
+            if (!msvc) linkLibraries.insert(linkLibraries.end(), component.linkOptions.begin(), component.linkOptions.end());
             sdkLinkOptions.insert(sdkLinkOptions.end(), component.linkOptions.begin(), component.linkOptions.end());
             for (const auto &system : component.systemRequirements)
-              if (system == "Threads::Threads") linkLibraries.push_back("-pthread");
+              if (system == "Threads::Threads" && !msvc) linkLibraries.push_back("-pthread");
+              else if (msvc && system != "Threads::Threads") linkLibraries.push_back(system + ".lib");
             continue;
           }
           if (!withinLinkBudget()) return;
           if (!component.library.empty())
-          { linkLibraries.push_back(component.library.string()); linkInputs.push_back(component.library); }
+          { linkLibraries.push_back(detail::native_command_path(component.library)); linkInputs.push_back(component.library); }
           pending.push_back({frame.component, true});
           for (auto required = component.requiresComponents.rbegin(); required != component.requiresComponents.rend(); ++required)
             pending.push_back({&sdkUsage->components.at(*required), false});
@@ -2377,14 +2394,15 @@ namespace vix::engine::native
                 appendSdkLink(requirement.component);
             for (const auto &requirement : dependency.systemRequirements)
               if (requirement.visibility != UsageVisibility::private_ || dependency.kind == TargetKind::static_library)
-                append_system_link_option(requirement, linkLibraries);
+                append_system_link_option(requirement, linkLibraries, msvc);
             continue;
           }
           if (!withinLinkBudget()) return;
           if (dependency.kind != TargetKind::interface_library)
           {
-            const auto &artifact = executionArtifacts.at(dependency.name);
-            linkInputs.push_back(artifact); linkLibraries.push_back(artifact.string());
+            const auto &artifact = msvc && dependency.kind == TargetKind::shared_library && !dependency.artifact
+                ? executionImportLibraries.at(dependency.name) : executionArtifacts.at(dependency.name);
+            linkInputs.push_back(artifact); linkLibraries.push_back(detail::native_command_path(artifact));
             if (dirtyTargets.at(dependency.name) && dependencyTasks.insert(taskPrefix + "link:" + dependency.name).second)
               targetDeps.push_back(taskPrefix + "link:" + dependency.name);
           }
@@ -2402,7 +2420,7 @@ namespace vix::engine::native
           if (requirement.visibility != UsageVisibility::interface_) appendSdkLink(requirement.component);
         for (const auto &requirement : target.systemRequirements)
           if (requirement.visibility != UsageVisibility::interface_)
-            append_system_link_option(requirement, linkLibraries);
+            append_system_link_option(requirement, linkLibraries, msvc);
       }
       if (!plan.issues.empty())
         return false;
@@ -2410,7 +2428,7 @@ namespace vix::engine::native
       {
         const auto relative = importedRuntimeDirectory.lexically_relative(plan.buildRoot);
         linkLibraries.insert(linkLibraries.end(), {"-Xlinker", "-rpath", "-Xlinker", "$ORIGIN/" + relative.generic_string(),
-            "-Xlinker", "-rpath-link", "-Xlinker", importedRuntimeDirectory.string()});
+            "-Xlinker", "-rpath-link", "-Xlinker", detail::native_command_path(importedRuntimeDirectory)});
       }
       if (managedRuntimeNeeded && target.kind != TargetKind::static_library)
       {
@@ -2444,7 +2462,7 @@ namespace vix::engine::native
           if (dependency->kind == TargetKind::shared_library)
           {
             nativeSharedInputs = true;
-            const auto &input = executionArtifacts.at(dependency->name);
+            const auto &input = msvc && !dependency->artifact ? executionImportLibraries.at(dependency->name) : executionArtifacts.at(dependency->name);
             if (observedInputs.insert(input).second) linkInputs.push_back(input);
             if (dirtyTargets.at(dependency->name) &&
                 dependencyTasks.insert(taskPrefix + "link:" + dependency->name).second)
@@ -2456,7 +2474,7 @@ namespace vix::engine::native
       }
 
       std::string ltoLinkIdentity;
-      if (target.kind != TargetKind::static_library)
+      if (!msvc && target.kind != TargetKind::static_library)
       {
         std::vector<std::string> effectiveLinkOptions = sdkLinkOptions;
         effectiveLinkOptions.insert(effectiveLinkOptions.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
@@ -2481,6 +2499,9 @@ namespace vix::engine::native
           ltoLinkIdentity = tools.identity;
         }
       }
+      std::vector<NativeBuildPlan::Publication::AdditionalOutput> additionalOutputs;
+      std::optional<detail::MsvcNativeLinkCommandInput> msvcLink;
+      std::string msvcProgramIdentity;
       std::vector<std::string> linkArgv;
       if (target.kind == TargetKind::static_library)
       {
@@ -2501,22 +2522,88 @@ namespace vix::engine::native
         if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
         linkArgv = std::move(command.arguments);
       }
+      else if (msvc)
+      {
+        const auto selectedLinker = detail::resolve_native_msvc_linker(detail::native_environment_path(plan.compiler),
+            targetToolchain->compilerTarget, plan.projectRoot, environment, "msvc");
+        if (!selectedLinker) { plan.issues.push_back("native MSVC linkage requires an installed LINK-compatible linker in the selected toolset or PATH"); return false; }
+        const auto programs = detail::observe_msvc_linker_programs(*selectedLinker, toolFingerprints, profile != "release");
+        if (!programs.valid()) { plan.issues.push_back(programs.issue); return false; }
+        msvcProgramIdentity = programs.identity;
+        for (const auto &input : programs.inputs) plan.toolchainInputs.push_back(input);
+        for (const auto &[path, expected] : programs.observations)
+        {
+          const auto [prior, inserted] = compilerObservations->emplace(path, expected);
+          if (!inserted && prior->second != expected)
+          { plan.issues.push_back("native MSVC linker toolset changed during planning"); return false; }
+        }
+        msvcLink.emplace();
+        msvcLink->linker = *selectedLinker; msvcLink->output = targetOutput;
+        msvcLink->platform = selectedPlatform; msvcLink->kind = target.kind;
+        msvcLink->profile = profile; msvcLink->sanitizer = diagnostics;
+        msvcLink->operands = objects;
+        const auto configured = detail::resolve_msvc_link_environment(plan.projectRoot, environment);
+        if (!configured.valid()) { plan.issues.push_back(configured.issue); return false; }
+        for (const auto &library : linkLibraries)
+        {
+          auto file = detail::native_environment_path(library);
+          if (!file.is_absolute())
+          {
+            bool found = false;
+            for (const auto &directory : configured.libraryDirectories)
+            {
+              const auto candidate = directory / file;
+              const auto witness = toolFingerprints.file_observation_identity(candidate);
+              const auto directoryWitness = toolFingerprints.file_observation_identity(directory);
+              if (!witness || !directoryWitness) { plan.issues.push_back("cannot observe MSVC system library search"); return false; }
+              compilerObservations->insert_or_assign(candidate, *witness);
+              compilerObservations->insert_or_assign(directory, *directoryWitness);
+              std::error_code error;
+              if (fs::is_regular_file(candidate, error) && !error) { file = candidate; found = true; break; }
+            }
+            if (!found) { plan.issues.push_back("selected Windows SDK does not provide system library: " + library); return false; }
+            linkInputs.push_back(file);
+          }
+          msvcLink->operands.push_back(file);
+        }
+        msvcLink->options = sdkLinkOptions;
+        msvcLink->options.insert(msvcLink->options.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
+        if (exposed) msvcLink->options.insert(msvcLink->options.end(), controls.linkerArguments.begin(), controls.linkerArguments.end());
+        if (profile != "release")
+        {
+          msvcLink->programDatabase = plan.buildRoot / detail::native_environment_path(artifactNames.at(name).primary + ".pdb");
+          additionalOutputs.push_back({{}, *msvcLink->programDatabase, {}, NativeAssociatedArtifactKind::debug_database});
+        }
+        if (target.kind == TargetKind::shared_library)
+        {
+          msvcLink->importLibrary = plan.buildRoot / detail::native_environment_path(artifactNames.at(name).primary + ".lib");
+          additionalOutputs.push_back({{}, *msvcLink->importLibrary, {}, NativeAssociatedArtifactKind::optional_import_library});
+        }
+        if (exposed && requests_native_artifact(controls, NativeArtifactKind::link_map))
+        {
+          msvcLink->linkMap = plan.buildRoot / "emitted/link-map" / (name + ".map");
+          additionalOutputs.push_back({{}, *msvcLink->linkMap});
+        }
+        auto command = detail::make_msvc_native_link_command(*msvcLink);
+        if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
+        linkArgv = std::move(command.arguments);
+      }
       else
       {
         linkArgv = {cxxLinkRequired ? plan.compiler : plan.cCompiler};
-        if (targetToolchain && !targetToolchain->sysroot.empty()) linkArgv.push_back("--sysroot=" + targetToolchain->sysroot.string());
+        if (targetToolchain && !targetToolchain->sysroot.empty()) linkArgv.push_back("--sysroot=" + detail::native_command_path(targetToolchain->sysroot));
         linkArgv.insert(linkArgv.end(), compilationPolicy.linkOptions.begin(),
                         compilationPolicy.linkOptions.end());
         if (ltoLinkRequired) linkArgv.push_back("-flto");
         else if (ipo) linkArgv.push_back("-fno-lto");
-        if (nativeSharedInputs && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
+        if (nativeSharedInputs && !msvc && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
         {
           // Match the final $ORIGIN directory for warm native dependencies.
           // Relative argv avoids turning commas in project paths into driver
           // separators, and avoids colon-bearing absolute path prefixes.
           auto directory = plan.buildRoot.lexically_relative(plan.projectRoot);
           if (directory.empty()) directory = plan.buildRoot;
-          linkArgv.insert(linkArgv.end(), {"-Xlinker", "-rpath-link", "-Xlinker", directory.string()});
+          linkArgv.insert(linkArgv.end(), {"-Xlinker", "-rpath-link", "-Xlinker", detail::native_command_path(directory)});
         }
         if (target.kind == TargetKind::shared_library)
         {
@@ -2542,7 +2629,7 @@ namespace vix::engine::native
           else linkArgv.push_back("-Wl,-rpath,$ORIGIN");
         }
         for (const auto &object : objects)
-          linkArgv.push_back(object.string());
+          linkArgv.push_back(detail::native_command_path(object));
         for (const auto &library : linkLibraries)
           linkArgv.push_back(library);
         // The generated native CMake route passed the caller's LDFLAGS to
@@ -2553,16 +2640,18 @@ namespace vix::engine::native
           linkArgv.insert(linkArgv.end(), environmentLinkOptions.begin(), environmentLinkOptions.end());
         }
         if (exposed) linkArgv.insert(linkArgv.end(), controls.linkerArguments.begin(), controls.linkerArguments.end());
-        linkArgv.insert(linkArgv.end(), {"-o", targetOutput.string()});
+        linkArgv.insert(linkArgv.end(), {"-o", detail::native_command_path(targetOutput)});
       }
-      std::vector<NativeBuildPlan::Publication::AdditionalOutput> additionalOutputs;
       for (const auto &alias : artifactNames.at(name).aliases)
         additionalOutputs.push_back({{}, plan.buildRoot / alias, targetOutput.filename()});
       if (exposed && requests_native_artifact(controls, NativeArtifactKind::link_map))
       {
         const auto path = plan.buildRoot / "emitted/link-map" / (name + ".map");
-        linkArgv.insert(linkArgv.end(), {"-Xlinker", selectedPlatform.operatingSystem == NativeOperatingSystem::macos ? "-map" : "-Map", "-Xlinker", path.string()});
-        additionalOutputs.push_back({{}, path});
+        if (!msvc)
+        {
+          linkArgv.insert(linkArgv.end(), {"-Xlinker", selectedPlatform.operatingSystem == NativeOperatingSystem::macos ? "-map" : "-Map", "-Xlinker", detail::native_command_path(path)});
+          additionalOutputs.push_back({{}, path});
+        }
         emit(NativeArtifactKind::link_map, path, {}, linkArgv, "linker map produced by the same successful artifact link");
       }
       emit(NativeArtifactKind::artifact, targetOutput, {}, linkArgv,
@@ -2602,9 +2691,10 @@ namespace vix::engine::native
       }
       auto signatureParts = linkArgv;
       if (!targetRuntimeIdentity.empty()) signatureParts.push_back(targetRuntimeIdentity);
+      if (!msvcProgramIdentity.empty()) signatureParts.push_back(msvcProgramIdentity);
       for (const auto &output : additionalOutputs)
         if (output.symbolicTarget)
-        { signatureParts.push_back("native-library-alias-v1"); signatureParts.push_back(output.finalPath.string()); signatureParts.push_back(output.symbolicTarget->generic_string()); }
+        { signatureParts.push_back("native-library-alias-v1"); signatureParts.push_back(detail::native_command_path(output.finalPath)); signatureParts.push_back(output.symbolicTarget->generic_string()); }
       if (target.kind == TargetKind::static_library)
         signatureParts.push_back(executable_file_identity(linkArgv.front(), plan.projectRoot, environment,
             &toolFingerprints, compilerObservations.get()));
@@ -2615,12 +2705,14 @@ namespace vix::engine::native
         std::string linker;
         for (const auto &option : linkArgv) if (option.starts_with("-fuse-ld=")) linker = option.substr(9);
         const auto toolIdentity = linker_file_identity(linkArgv.front(), linker, toolOptions, observation, plan.projectRoot, environment,
-            &toolFingerprints, compilerObservations.get(), true, targetToolchain ? targetToolchain->compilerTarget : std::string{});
+            &toolFingerprints, compilerObservations.get(), true, targetToolchain ? targetToolchain->compilerTarget : std::string{},
+            msvc ? LinkerIdentityEvidence::selected_program : LinkerIdentityEvidence{});
         NativeBuildInputSnapshot::LinkerSelection selectedTool;
         selectedTool.compiler = linkArgv.front(); selectedTool.selection = linker;
         selectedTool.searchOptions = std::move(toolOptions); selectedTool.workingDirectory = plan.projectRoot;
         if (environment) selectedTool.environment = *environment;
         selectedTool.identity = toolIdentity;
+        if (msvc) selectedTool.evidence = LinkerIdentityEvidence::selected_program;
         if (targetToolchain) selectedTool.compilerTarget = targetToolchain->compilerTarget;
         retain_linker_selection(plan.inputSnapshot, std::move(selectedTool));
         signatureParts.push_back(toolIdentity);
@@ -2630,12 +2722,12 @@ namespace vix::engine::native
         if (const auto stable = stablePublicationPaths.find(argument); stable != stablePublicationPaths.end())
           argument = stable->second;
       }
-      if (nativeSharedInputs) signatureParts.push_back(selectedPlatform.operatingSystem == NativeOperatingSystem::macos
+      if (nativeSharedInputs && !msvc) signatureParts.push_back(selectedPlatform.operatingSystem == NativeOperatingSystem::macos
           ? "native-shared-darwin-library-search-staging-first-v1" : "native-shared-link-search-staging-first-v1");
       signatureParts.push_back(buildFingerprint);
       if (!ltoLinkIdentity.empty()) signatureParts.push_back(ltoLinkIdentity);
       const std::string signature = command_hash(signatureParts);
-      const fs::path signaturePath = targetOutput.string() + ".vix-signature";
+      const auto signaturePath = fs::path{targetOutput}.concat(".vix-signature");
       std::vector<NativeBuildPlan::Publication::LinkInput> plannedInputs;
       std::vector<std::string> identitiesAtPlan;
       plannedInputs.reserve(linkInputs.size());
@@ -2646,11 +2738,11 @@ namespace vix::engine::native
         inputObservation.actualPath = input;
         inputObservation.stablePath = input;
         for (const auto &publication : plan.publications)
-          if (publication.temporaryPath == input)
-          {
-            inputObservation.stablePath = publication.finalPath;
-            break;
-          }
+        {
+          if (publication.temporaryPath == input) inputObservation.stablePath = publication.finalPath;
+          for (const auto &associated : publication.additionalOutputs)
+            if (associated.temporaryPath == input) inputObservation.stablePath = associated.finalPath;
+        }
         if (inputObservation.stablePath == input)
         {
           const auto verified = verifiedObjectHashes.find(input);
@@ -2661,7 +2753,7 @@ namespace vix::engine::native
           if (!identity)
           {
             plan.issues.emplace_back("cannot inspect native link input: " +
-                                     input.string());
+                                     detail::native_command_path(input));
             return false;
           }
           if (const auto imported = importedContentIdentities.find(input);
@@ -2671,6 +2763,21 @@ namespace vix::engine::native
         }
         identitiesAtPlan.push_back(inputObservation.contentIdentityAtPlan);
         plannedInputs.push_back(std::move(inputObservation));
+      }
+      std::string implicitIdentity;
+      if (msvcLink && std::all_of(plannedInputs.begin(), plannedInputs.end(), [](const auto &input) { return !input.contentIdentityAtPlan.empty(); }))
+      {
+        const auto implicit = detail::observe_msvc_native_link_inputs(msvcLink->operands, plan.projectRoot, selectedPlatform,
+            msvcLink->options, toolFingerprints, environment, observation);
+        if (!implicit.valid()) { plan.issues.push_back(implicit.issue); return false; }
+        implicitIdentity = implicit.identity;
+        for (const auto &input : implicit.files) plan.toolchainInputs.push_back(input);
+        for (const auto &[path, expected] : implicit.observations)
+        {
+          const auto [prior, inserted] = compilerObservations->emplace(path, expected);
+          if (!inserted && prior->second != expected)
+          { plan.issues.push_back("native MSVC implicit link input changed during planning"); return false; }
+        }
       }
       const auto previousSignature = read_publication_record(signaturePath).value_or("");
       // A command-only signature from an older build cannot certify its
@@ -2686,7 +2793,7 @@ namespace vix::engine::native
         if (!outputIdentity || !additional ||
             previousSignature != link_publication_record(
                 signature, link_input_evidence(signature, plannedInputs,
-                                               identitiesAtPlan),
+                                               identitiesAtPlan, implicitIdentity),
                 *outputIdentity, additional->identity))
           linkDirty = true;
         else
@@ -2717,15 +2824,15 @@ namespace vix::engine::native
         { plan.issues.push_back("cannot claim native link staging directory"); return false; }
         // Naming the staged primary by its SONAME makes it available to
         // dependent links before the versioned library/alias set is published.
-        const fs::path temporaryOutput = *linkTemporaryDirectory / artifactNames.at(name).runtime;
-        if (nativeSharedInputs && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
+        const fs::path temporaryOutput = *linkTemporaryDirectory / detail::native_environment_path(artifactNames.at(name).runtime);
+        if (nativeSharedInputs && !msvc && selectedPlatform.operatingSystem != NativeOperatingSystem::macos)
         {
           // Prefer this operation's new shared outputs; the stable directory
           // above supplies dependencies which do not need rebuilding.
           auto directory = linkTemporaryDirectory->lexically_relative(plan.projectRoot);
           if (directory.empty()) directory = *linkTemporaryDirectory;
           linkArgv.insert(linkArgv.begin() + 1,
-              {"-Xlinker", "-rpath-link", "-Xlinker", directory.string()});
+              {"-Xlinker", "-rpath-link", "-Xlinker", detail::native_command_path(directory)});
         }
         if (nativeSharedInputs && selectedPlatform.operatingSystem == NativeOperatingSystem::macos)
         {
@@ -2734,20 +2841,20 @@ namespace vix::engine::native
           // above. Prefer this operation's staged libraries over stable ones;
           // keep temporary paths outside the persistent command identity.
           linkArgv.insert(linkArgv.begin() + 1, {"-Xlinker", "-L", "-Xlinker", linkTemporaryDirectory->string(),
-              "-Xlinker", "-L", "-Xlinker", plan.buildRoot.string()});
+              "-Xlinker", "-L", "-Xlinker", detail::native_command_path(plan.buildRoot)});
         }
         for (std::size_t arg = 0; arg + 1 < linkArgv.size(); ++arg)
           if (linkArgv[arg] == "-o")
-            linkArgv[arg + 1] = temporaryOutput.string();
+            linkArgv[arg + 1] = detail::native_command_path(temporaryOutput);
         for (auto &output : additionalOutputs)
         {
           const auto associatedDirectory = create_native_temporary_directory(plan.buildRoot, "associated");
           if (!associatedDirectory)
           { plan.issues.push_back("cannot claim associated link output staging directory"); return false; }
-          output.temporaryPath = *associatedDirectory / (output.symbolicTarget ? output.finalPath.filename() : fs::path{targetOutput.filename().string() + ".map"});
+          output.temporaryPath = *associatedDirectory / (msvc || output.symbolicTarget ? output.finalPath.filename() : fs::path{targetOutput.filename()}.concat(".map"));
           if (!output.symbolicTarget)
             for (auto &argument : linkArgv)
-              if (argument == output.finalPath.string()) argument = output.temporaryPath.string();
+              if (argument == detail::native_command_path(output.finalPath)) argument = detail::native_command_path(output.temporaryPath);
         }
         if (target.kind == TargetKind::static_library)
         {
@@ -2755,6 +2862,19 @@ namespace vix::engine::native
           if (!archiver) return false;
           auto command = detail::make_native_archive_command(*archiver, temporaryOutput, objects,
               targetToolchain ? targetToolchain->compilerFamily : "gcc", ipo.value_or(false));
+          if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
+          linkArgv = std::move(command.arguments);
+        }
+        if (msvcLink)
+        {
+          msvcLink->output = temporaryOutput;
+          for (const auto &output : additionalOutputs)
+          {
+            if (output.kind == NativeAssociatedArtifactKind::debug_database) msvcLink->programDatabase = output.temporaryPath;
+            else if (output.kind == NativeAssociatedArtifactKind::optional_import_library) msvcLink->importLibrary = output.temporaryPath;
+            else if (!output.symbolicTarget) msvcLink->linkMap = output.temporaryPath;
+          }
+          auto command = detail::make_msvc_native_link_command(*msvcLink);
           if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
           linkArgv = std::move(command.arguments);
         }
@@ -2768,14 +2888,22 @@ namespace vix::engine::native
         task.workingDirectory = plan.projectRoot;
         task.deps = std::move(targetDeps);
         for (const auto &input : linkInputs)
-          task.inputs.push_back(input.string());
-        task.outputs = {temporaryOutput.string()};
+          task.inputs.push_back(detail::native_command_path(input));
+        task.outputs = {detail::native_command_path(temporaryOutput)};
         for (const auto &output : additionalOutputs)
-          if (!output.symbolicTarget) task.outputs.push_back(output.temporaryPath.string());
+          if (!output.symbolicTarget) task.outputs.push_back(detail::native_command_path(output.temporaryPath));
         if (environment) environment->apply(task);
+        if (msvcLink)
+        {
+          auto inputs = std::make_shared<NativeLinkInputRequest>();
+          inputs->platform = selectedPlatform; inputs->operands = msvcLink->operands;
+          inputs->optionalImportLibrary = msvcLink->importLibrary;
+          task.nativeLinkInputs = std::move(inputs);
+        }
         plan.tasks.push_back(std::move(task));
         NativeBuildPlan::Publication publication;
         publication.taskId = taskPrefix + "link:" + name;
+        publication.implicitLinkInputsAtPlan = std::move(implicitIdentity);
         publication.temporaryPath = temporaryOutput;
         publication.finalPath = targetOutput;
         publication.commandHash = signature;
@@ -2785,11 +2913,21 @@ namespace vix::engine::native
         publication.archiveOutput = target.kind == TargetKind::static_library;
         publication.machinePlatform = selectedPlatform;
         plan.publications.push_back(std::move(publication));
-        stablePublicationPaths.emplace(temporaryOutput.string(), targetOutput.string());
+        stablePublicationPaths.emplace(detail::native_command_path(temporaryOutput), detail::native_command_path(targetOutput));
         executionArtifacts[name] = temporaryOutput;
+        if (msvcLink && msvcLink->importLibrary)
+        {
+          executionImportLibraries[name] = *msvcLink->importLibrary;
+          stablePublicationPaths.emplace(detail::native_command_path(*msvcLink->importLibrary),
+              detail::native_command_path(plan.buildRoot / detail::native_environment_path(artifactNames.at(name).primary + ".lib")));
+        }
       }
       else
+      {
         executionArtifacts[name] = targetOutput;
+        if (msvc && target.kind == TargetKind::shared_library)
+          executionImportLibraries[name] = plan.buildRoot / detail::native_environment_path(artifactNames.at(name).primary + ".lib");
+      }
 
       if (target.kind == TargetKind::executable ||
           target.kind == TargetKind::shared_library ||
@@ -2807,17 +2945,18 @@ namespace vix::engine::native
         break;
     if (plan.valid() && requests_native_artifact(controls, NativeArtifactKind::disassembly))
     {
+      const bool llvmInspector = cross || selectedPlatform.operatingSystem == NativeOperatingSystem::windows || selectedPlatform.operatingSystem == NativeOperatingSystem::macos;
       // GNU objdump retains the ordinary host ELF contract. Cross-format
       // inspection uses LLVM's format-aware reader, never a host-only fallback.
       std::optional<fs::path> inspector;
-      if (cross)
+      if (llvmInspector)
       {
 #ifdef _WIN32
         constexpr auto llvmName = "llvm-objdump.exe";
 #else
         constexpr auto llvmName = "llvm-objdump";
 #endif
-        inspector = resolve_native_executable(fs::path{plan.compiler}.parent_path() / llvmName, plan.projectRoot, environment);
+        inspector = resolve_native_executable(detail::native_environment_path(plan.compiler).parent_path() / llvmName, plan.projectRoot, environment);
         if (!inspector) inspector = resolve_native_executable(llvmName, plan.projectRoot, environment);
       }
       else inspector = resolve_native_executable("objdump", plan.projectRoot, environment);
@@ -2849,7 +2988,7 @@ namespace vix::engine::native
           task.command = {inspector->string(), "-d"};
           // LLVM objdump releases do not all accept GNU's `--`. The input
           // is an Engine-owned absolute path, never an option or shell text.
-          if (!cross) task.command.push_back("--");
+          if (!llvmInspector) task.command.push_back("--");
           task.command.push_back("{input:0}");
           task.commandHash = sha256_hex(std::string{objectDisassembly ? "native-object-disassembly-v1\n" : "native-disassembly-v1\n"} + plan.configurationIdentity);
           auto recipe = std::make_shared<GeneratedFilesTask>();
@@ -2859,14 +2998,14 @@ namespace vix::engine::native
           recipe->outputs = {"disassembly.txt"}; recipe->stdoutOutput = recipe->outputs.front();
           task.generation = std::move(recipe);
           NativeEmittedArtifact emitted{NativeArtifactKind::disassembly, artifact.target, artifact.path, {},
-              std::string{cross ? "llvm-objdump" : "objdump"} + (objectDisassembly ? " disassembly of the published native object" :
+              std::string{llvmInspector ? "llvm-objdump" : "objdump"} + (objectDisassembly ? " disassembly of the published native object" :
                   artifact.archive ? artifact.imported ? " disassembly of the imported native archive" : " disassembly of the published native archive" :
                   artifact.imported ? " disassembly of the imported native machine artifact" : " disassembly of the published native machine artifact"), plan.compilerIdentity,
               std::string{profile}, plan.configurationIdentity, task.command, {}, {}};
-          emitted.command.back() = artifact.path.string();
-          std::size_t bytes = emitted.target.size() + emitted.source.string().size() + emitted.producer.size() +
+          emitted.command.back() = detail::native_command_path(artifact.path);
+          std::size_t bytes = emitted.target.size() + detail::native_command_path(emitted.source).size() + emitted.producer.size() +
               emitted.toolchainIdentity.size() + emitted.configurationIdentity.size() + task.commandHash.size() +
-              task.workingDirectory.string().size() + task.generation->stateRoot.string().size() + 256;
+              detail::native_command_path(task.workingDirectory).size() + detail::native_command_path(task.generation->stateRoot).size() + 256;
           for (const auto &argument : task.command) bytes += argument.size();
           for (const auto &[key, value] : task.environment) bytes += key.size() + value.size();
           if (bytes > 16 * 1024 * 1024 - emittedMetadataBytes)
@@ -3019,22 +3158,22 @@ namespace vix::engine::native
         target.cStandard = entry.projectCStandard;
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
-        source = (entry.sourceRoot / source).lexically_normal().string();
+        source = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(source)).lexically_normal());
       for (auto &group : target.sourceGroups)
         for (auto &source : group.sources)
-          source = (entry.sourceRoot / source).lexically_normal().string();
+          source = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(source)).lexically_normal());
       for (auto &group : target.includes)
         for (auto &include : group.paths)
-          include = (entry.sourceRoot / include).lexically_normal().string();
+          include = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(include)).lexically_normal());
       for (auto &requirements : target.platformRequirements)
         for (auto &group : requirements.includes)
           for (auto &include : group.paths)
-            include = (entry.sourceRoot / include).lexically_normal().string();
+            include = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(include)).lexically_normal());
       for (auto &header : target.configuredHeaders)
-        header.input = (entry.sourceRoot / header.input).lexically_normal().string();
+        header.input = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(header.input)).lexically_normal());
       for (auto &source : target.configuredSources)
-        source.input = (entry.sourceRoot / source.input).lexically_normal().string();
-      if (target.artifact) *target.artifact = (entry.sourceRoot / *target.artifact).lexically_normal().string();
+        source.input = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(source.input)).lexically_normal());
+      if (target.artifact) *target.artifact = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(*target.artifact)).lexically_normal());
       target.uses = entry.resolvedUses;
       target.packageUses.clear();
       for (const auto &use : target.uses)
@@ -3115,15 +3254,15 @@ namespace vix::engine::native
       std::error_code error;
       const auto path = fs::canonical(file, error);
       if (error || !fs::is_regular_file(path, error) || error || !compilerPaths->permitted(path))
-      { diagnostic = "compiler dependency is not a regular declared source or generated input: " + file.string(); return false; }
+      { diagnostic = "compiler dependency is not a regular declared source or generated input: " + detail::native_command_path(file); return false; }
       const auto actual = compilerMetadata.file_observation_identity(path);
-      if (!actual) { diagnostic = "cannot observe published compiler input: " + file.string(); return false; }
+      if (!actual) { diagnostic = "cannot observe published compiler input: " + detail::native_command_path(file); return false; }
       if (plan.includeNamespaceFileObservations)
         if (const auto expected = plan.includeNamespaceFileObservations->find(path); expected != plan.includeNamespaceFileObservations->end() && *actual != expected->second)
-        { diagnostic = "native compiler input changed after its pre-compilation observation: " + file.string(); return false; }
+        { diagnostic = "native compiler input changed after its pre-compilation observation: " + detail::native_command_path(file); return false; }
       const auto [previous, inserted] = compilerObservations.emplace(path, *actual);
       if (!inserted && previous->second != *actual)
-      { diagnostic = "native compiler input changed during publication: " + file.string(); return false; }
+      { diagnostic = "native compiler input changed during publication: " + detail::native_command_path(file); return false; }
       return true;
     };
     std::map<std::string, AdditionalOutputEvidence> additionalEvidence;
@@ -3196,7 +3335,7 @@ namespace vix::engine::native
           ec.clear();
           fs::create_symlink(*output.symbolicTarget, output.temporaryPath, ec);
           if (ec)
-          { diagnostic = "cannot prepare native artifact alias: " + output.finalPath.string(); discard_unpublished(); return false; }
+          { diagnostic = "cannot prepare native artifact alias: " + detail::native_command_path(output.finalPath); discard_unpublished(); return false; }
         }
       if (!publication.additionalOutputs.empty())
       {
@@ -3214,7 +3353,7 @@ namespace vix::engine::native
                 publication.sourceInputHashAtPlan)
         {
           diagnostic = "native source changed during compilation: " +
-                       publication.source.string();
+                       detail::native_command_path(publication.source);
           discard_unpublished();
           return false;
         }
@@ -3245,7 +3384,7 @@ namespace vix::engine::native
                                    dependency, {}) != known->contentHash))
           {
             diagnostic = "native dependency changed during compilation: " +
-                         dependency.string();
+                         detail::native_command_path(dependency);
             discard_unpublished();
             return false;
           }
@@ -3273,7 +3412,7 @@ namespace vix::engine::native
              *identity != input.contentIdentityAtPlan))
         {
           diagnostic = "native link input changed during build: " +
-                       input.stablePath.string();
+                       detail::native_command_path(input.stablePath);
           discard_unpublished();
           return false;
         }
@@ -3296,7 +3435,7 @@ namespace vix::engine::native
               [&](const auto &name) { return dynamic->needs_library(name); }) &&
           !dynamic->has_search_path(requirement.searchPath)))
       {
-        diagnostic = "native artifact does not preserve its declared imported runtime closure: " + requirement.artifact.string() + ": " + diagnostic;
+        diagnostic = "native artifact does not preserve its declared imported runtime closure: " + detail::native_command_path(requirement.artifact) + ": " + diagnostic;
         discard_unpublished(); return false;
       }
     }
@@ -3373,8 +3512,7 @@ namespace vix::engine::native
         continue;
       }
       std::error_code ec;
-      const fs::path signature =
-          publication.finalPath.string() + ".vix-signature";
+      const auto signature = fs::path{publication.finalPath}.concat(".vix-signature");
       if (!publication.compileObject)
       {
         // Remove the old evidence before replacing the output. An interrupted
@@ -3383,7 +3521,7 @@ namespace vix::engine::native
         if (ec)
         {
           diagnostic = "cannot invalidate native target signature: " +
-                       signature.string();
+                       detail::native_command_path(signature);
           discard_unpublished();
           return false;
         }
@@ -3404,10 +3542,10 @@ namespace vix::engine::native
           // This is a declared owned output slot. Unlink only its final file
           // component; never follow an old alias or recursively remove a tree.
           if (!vix::engine::detail::retire_artifact_file(output.finalPath, ec))
-          { diagnostic = "cannot retire native import-library output: " + output.finalPath.string(); discard_unpublished(); return false; }
+          { diagnostic = "cannot retire native import-library output: " + detail::native_command_path(output.finalPath); discard_unpublished(); return false; }
         }
         else if (!publish_file(output.temporaryPath, output.finalPath))
-        { diagnostic = "cannot publish native associated output: " + output.finalPath.string(); discard_unpublished(); return false; }
+        { diagnostic = "cannot publish native associated output: " + detail::native_command_path(output.finalPath); discard_unpublished(); return false; }
       }
       if (publication.compileObject)
       {

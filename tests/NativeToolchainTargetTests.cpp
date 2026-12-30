@@ -193,16 +193,18 @@ int main()
       controls.emit = n::parse_native_artifact_selection(emission).kinds;
       require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
           "a supported foreign intermediate stage was excluded by target admission");
-      require(!n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None, true).empty(),
-          "a foreign compiler-check backend was inferred from ordinary emission support");
+      require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None, true).empty() ==
+          (platform.operatingSystem == O::windows || platform.operatingSystem == O::macos),
+          "compiler-check admission does not match the selected backend contract");
       for (const auto mode : {vix::engine::SanitizerMode::Address, vix::engine::SanitizerMode::Undefined,
           vix::engine::SanitizerMode::Thread, vix::engine::SanitizerMode::AddressUndefined})
-        if (platform.operatingSystem == O::android)
+        if (platform.operatingSystem == O::android || platform.operatingSystem == O::macos ||
+            (platform.operatingSystem == O::windows && mode == vix::engine::SanitizerMode::Address))
           require(n::gnu_native_target_capability_issue(platform, controls, mode).empty(),
-              "Android instrumentation admission did not defer runtime observation to the selected NDK");
+              "platform instrumentation admission did not defer runtime observation to the selected toolchain");
         else
-          require(n::gnu_native_target_capability_issue(platform, controls, mode).find("intermediate-only") != std::string::npos,
-              "foreign instrumentation was inferred without an available target runtime");
+          require(!n::gnu_native_target_capability_issue(platform, controls, mode).empty(),
+              "unsupported instrumentation was inferred from an available compiler");
     }
     for (const auto *emission : {"artifact", "all", "disassembly", "link-map", "object,artifact"})
     {
@@ -218,6 +220,8 @@ int main()
   for (const auto arch : {A::arm32, A::x86_32})
     require(n::gnu_native_target_capability_issue({O::android, arch}, controls, vix::engine::SanitizerMode::Thread).find("ThreadSanitizer") != std::string::npos,
         "32-bit Android ThreadSanitizer was admitted");
+  require(n::gnu_native_target_capability_issue({O::windows, A::aarch64}, controls, vix::engine::SanitizerMode::Address).find("x86") != std::string::npos,
+      "MSVC AddressSanitizer was admitted for an unsupported ARM64 runtime");
   n::NativeToolchainIdentity android;
   android.compilerFamily = "clang"; android.compilerTarget = "aarch64-linux-android24";
   require(n::native_toolchain_instrumentation_issue(android, vix::engine::SanitizerMode::Address).find("sysroot") != std::string::npos,

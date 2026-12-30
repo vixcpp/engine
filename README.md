@@ -307,8 +307,17 @@ execution or SDK/runtime qualification. Windows object filenames use `.obj`.
 The compiler-only probe has separate records and leaves standard-library/ABI
 fields unknown; it never substitutes a host SDK. macOS, Android and WASI static
 targets can also publish archives, including `-e all`, through the common archive
-and transactional publication pipeline. Windows final artifacts remain
-unsupported. Android link maps use its actual
+and transactional publication pipeline. An observed MSVC-dialect compiler can
+produce native Windows executables, static libraries and DLLs through these same
+tasks. Installed LINK/LIB-compatible tools are resolved from its toolset or the
+configured environment; SDK/CRT include and library roots come from the supplied
+native developer environment, without provisioning. DLL consumers use the produced
+import library, while the DLL remains the runtime artifact. Debug PDBs, potential
+import libraries and requested maps participate in the successful publication
+receipt. Native Windows source/command paths use UTF-8 at string boundaries.
+MSVC assembly listings use `.asm`; GNU-compatible compiler listings retain `.s`.
+These implementation contracts do not establish real Windows SDK qualification.
+Android link maps use its actual
 linker operation; other cross-target sanitizers and IPO still require their
 separate backend capability contracts. Explicit
 PIC/thread requirements that the COFF/WASI backend cannot model fail explicitly;

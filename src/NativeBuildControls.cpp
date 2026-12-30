@@ -139,6 +139,14 @@ namespace vix::engine::native
         return "Android ThreadSanitizer requires an AArch64 or x86-64 target runtime";
       if (!compilerCheck) return {};
     }
+    if (platform.operatingSystem == NativeOperatingSystem::windows)
+    {
+      if (mode == SanitizerMode::Address && platform.architecture != NativeArchitecture::x86_32 && platform.architecture != NativeArchitecture::x86_64)
+        return "MSVC AddressSanitizer requires an x86 or x86-64 target runtime";
+      return mode == SanitizerMode::None || mode == SanitizerMode::Address ? std::string{} :
+          "selected Windows backend supports only uninstrumented or AddressSanitizer builds";
+    }
+    if (platform.operatingSystem == NativeOperatingSystem::macos) return {};
     if (platform.operatingSystem != NativeOperatingSystem::linux_ &&
         (mode != SanitizerMode::None || compilerCheck))
       return "non-Linux native targets require intermediate-only or static-archive emission without sanitizers or compiler checks";

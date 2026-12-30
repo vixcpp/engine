@@ -1,0 +1,131 @@
+#include <vix/engine/Engine.hpp>
+#include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <vix/engine/NativeLinkInputs.hpp>
+#include "../src/MsvcCompilerProbe.hpp"
+#include "../src/CompilerToolQueryDirectory.hpp"
+#include "Utf8TestMain.hpp"
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+namespace fs = std::filesystem;
+namespace n = vix::engine::native;
+namespace d = n::detail;
+using namespace vix::engine;
+namespace
+{
+  unsigned checks = 0;
+  void require(bool value, const std::string &message) { ++checks; if (!value) throw std::runtime_error(message); }
+  std::string text(const fs::path &path) { const auto u = path.u8string(); return {u.begin(), u.end()}; }
+  fs::path path(std::string_view value) { return fs::path{std::u8string{value.begin(), value.end()}}; }
+  void write(const fs::path &file, std::string_view value)
+  { std::ofstream f(file, std::ios::binary); f << value; f.close(); require(f.good(), "cannot write fixture"); }
+  std::string read(const fs::path &file) { std::ifstream f(file, std::ios::binary); return {std::istreambuf_iterator<char>{f}, {}}; }
+  // Test-only dependency-report adapter. Compilation itself uses the installed
+  // Clang CL dialect and LINK uses lld-link. This is a Linux cross-build test,
+  // not a claim that MSVC or a Windows SDK has been executed.
+  int compile(int argc, char **argv)
+  {
+    process::Command command;
+    command.argv = {VIX_ENGINE_TEST_CLANG, "--driver-mode=cl", "/Zl", "/clang:--target=x86_64-pc-windows-msvc"};
+    fs::path report, source;
+    for (int i = 1; i < argc; ++i)
+    {
+      const std::string argument{argv[i]};
+      if (argument == "/sourceDependencies" && i + 1 < argc) report = path(argv[++i]);
+      else { command.argv.push_back(argument); source = path(argument); }
+    }
+    const auto result = process::observe(command);
+    std::cout << result.stdoutEvidence; std::cerr << result.stderrEvidence;
+    if (!result.started || result.exitCode != 0 || !result.errorMessage.empty()) return result.exitCode == 0 ? 1 : result.exitCode;
+    nlohmann::json includes = nlohmann::json::array();
+    if (read(source).find("\"value.h\"") != std::string::npos) includes.push_back(text(source.parent_path() / "value.h"));
+    if (!report.empty()) write(report, nlohmann::json{{"Version", "1.2"}, {"Data", {{"Source", text(source)}, {"Includes", includes}}}}.dump());
+    return 0;
+  }
+}
+int engine_test_main(int argc, char **argv)
+{
+  try
+  {
+    if (argc > 1) return compile(argc, argv);
+    d::CompilerToolQueryDirectory temporary;
+    require(!temporary.path.empty(), "cannot claim isolated planner fixture");
+    const auto root = fs::canonical(temporary.path), tools = root / "tools", owner = root / fs::path{u8"source space é"};
+    fs::create_directory(tools); fs::create_directory(owner);
+    const auto compiler = tools / "cl.exe";
+    fs::copy_file(fs::absolute(engine_test_argument_path(argv[0])), compiler);
+    fs::create_symlink(VIX_ENGINE_TEST_LLD_LINK, tools / "link.exe");
+    fs::create_symlink(VIX_ENGINE_TEST_LLVM_LIB, tools / "lib.exe");
+    write(owner / "value.h", "#define VALUE 41\n");
+    write(owner / "library.cpp", "#include \"value.h\"\nextern \"C\" __declspec(dllexport) int value(){return VALUE;}\nextern \"C\" int _DllMainCRTStartup(void*,unsigned long,void*){return 1;}\n");
+    write(owner / "extra.c", "int extra(void){return 3;}\n");
+    write(owner / "main.cpp", "extern \"C\" __declspec(dllimport) int value(); extern \"C\" int extra();\nextern \"C\" void mainCRTStartup(){volatile int result=value()+extra();(void)result;}\n");
+    n::NativeProject project; project.format = 2; project.name = "msvc-planning"; project.cStandard = n::CStandard::c17; project.cxxStandard = n::CxxStandard::cxx20;
+    n::NativeTarget library; library.name = "library"; library.kind = n::TargetKind::shared_library; library.sources = {"library.cpp"};
+    n::NativeTarget extra; extra.name = "extra"; extra.kind = n::TargetKind::static_library; extra.sources = {"extra.c"};
+    n::NativeTarget app; app.name = "app"; app.kind = n::TargetKind::executable; app.sources = {"main.cpp"};
+    app.uses = {{n::UsageVisibility::private_, "library"}, {n::UsageVisibility::private_, "extra"}};
+    project.targets = {library, extra, app};
+    n::NativeToolchainEnvironment environment;
+    if (const auto value = n::native_environment_value(nullptr, "PATH")) environment.variables.emplace_back("PATH", *value);
+    n::NativeToolchainIdentity identity; identity.compilerPath = text(compiler); identity.compilerFamily = "msvc";
+    identity.compilerTarget = "x86_64-pc-windows-msvc"; identity.dataLayout = {8, 4, 8, "little", "unknown"};
+    identity.executableContentIdentity = *InputFingerprintSession{}.file_content_identity(compiler);
+    for (const auto *profile : {"release", "debug"})
+    {
+      const auto build = root / profile;
+      auto cIdentity = identity;
+      n::NativeBuildControls controls; controls.linkerArguments = {"/SUBSYSTEM:CONSOLE"};
+      const auto makePlan = [&] {
+        return n::plan_native_project(project, owner, build, text(compiler), "controlled-clang-cl-observation", profile,
+            SanitizerMode::None, "app", {}, {}, {}, nullptr, &cIdentity, nullptr, nullptr, &environment,
+            n::NativeBuildRole::target, &controls, {}, nullptr, &identity);
+      };
+      const auto run = [&](n::NativeBuildPlan &plan) {
+        for (const auto &issue : plan.issues) std::cerr << issue << '\n';
+        require(plan.valid(), "MSVC high-level planning failed");
+        Options options; options.tasks = plan.tasks; options.jobs = 1;
+        const auto result = Engine{}.execute(options);
+        if (!result.success()) for (const auto &task : result.taskResults) std::cerr << task.errorMessage << '\n' << task.stderrEvidence << '\n';
+        require(result.success(), "native task graph failed");
+        std::string issue;
+        require(n::publish_native_plan_outputs(plan, result, issue), "native publication failed: " + issue);
+      };
+      auto first = makePlan();
+      require(first.valid(), first.issues.empty() ? "invalid initial plan" : first.issues.front());
+      require(first.tasks.size() == 6, "mixed native graph did not include exactly three compile and three final tasks");
+      for (const auto &task : first.tasks)
+      {
+        if (task.kind == BuildTaskKind::Link) require(static_cast<bool>(task.nativeLinkInputs), "LINK lacks owned late input evidence");
+        require(std::none_of(task.command.begin(), task.command.end(), [](const auto &arg) { return arg == "-pthread" || arg == "-shared" || arg.starts_with("-Wl,"); }), "GNU-only option leaked into MSVC graph");
+      }
+      run(first);
+      for (const auto &name : {"app.exe", "library.dll", "library.dll.lib", "extra.lib"})
+      {
+        require(fs::is_regular_file(build / name), "native primary or import artifact was not published");
+        const auto info = n::inspect_native_artifact(build / name);
+        require(n::native_artifact_target_issue(info, n::native_source_platform_from_compiler_target(identity.compilerTarget), std::string_view{name} == "extra.lib").empty(), "published artifact has the wrong machine");
+      }
+      require(fs::exists(build / "app.exe.pdb") == (std::string_view{profile} == "debug"), "PDB publication does not match the requested profile");
+      auto warm = makePlan(); require(warm.valid() && warm.tasks.empty(), warm.issues.empty() ? "unchanged MSVC graph performed new work" : warm.issues.front());
+      const auto headerTime = fs::last_write_time(owner / "value.h");
+      write(owner / "value.h", "#define VALUE 42\n"); fs::last_write_time(owner / "value.h", headerTime);
+      auto changed = makePlan(); run(changed);
+      require(std::count_if(changed.tasks.begin(), changed.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) == 1,
+          "header invalidation recompiled unrelated units");
+      write(owner / "value.h", "#define VALUE 41\n"); fs::last_write_time(owner / "value.h", headerTime);
+      auto restored = makePlan(); run(restored);
+      require(std::none_of(restored.tasks.begin(), restored.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) &&
+          std::any_of(restored.tasks.begin(), restored.tasks.end(), [](const auto &task) { return task.id == "link:library"; }),
+          "restored object did not invalidate the published DLL or missed its object cache");
+      auto final = makePlan(); require(final.valid() && final.tasks.empty(), "restored state did not become incrementally reusable");
+    }
+    std::cout << checks << " MSVC planner integration checks passed (Clang/lld cross build, no Windows execution)\n";
+    return 0;
+  }
+  catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }
+}

@@ -56,6 +56,13 @@ namespace vix::engine::native::detail
 
   inline NativeArtifactNames native_artifact_names(const NativeTarget &target, NativeOperatingSystem platform, std::string_view resolvedName = {})
   {
+    if (platform == NativeOperatingSystem::windows)
+    {
+      auto stem = target.outputName.value_or(std::string{resolvedName.empty() ? std::string_view{target.name} : resolvedName});
+      if (target.kind != TargetKind::executable) stem = target.libraryPrefix.value_or("") + stem;
+      const auto suffix = target.kind == TargetKind::static_library ? ".lib" : target.kind == TargetKind::shared_library ? ".dll" : ".exe";
+      return {stem + suffix, stem + suffix, {}};
+    }
     if (platform == NativeOperatingSystem::macos && target.kind == TargetKind::shared_library)
     {
       const auto stem = target.libraryPrefix.value_or("lib") +
@@ -81,10 +88,11 @@ namespace vix::engine::native::detail
   inline bool reserve_native_artifact_names(const NativeArtifactNames &names,
       const std::filesystem::path &root, std::set<std::filesystem::path> &destinations)
   {
-    const auto primary = root / names.primary;
-    if (!destinations.insert(primary).second || !destinations.insert(primary.string() + ".vix-signature").second) return false;
+    const auto nativePath = [](const std::string &value) { return std::filesystem::path{std::u8string{value.begin(), value.end()}}; };
+    const auto primary = root / nativePath(names.primary);
+    if (!destinations.insert(primary).second || !destinations.insert(std::filesystem::path{primary}.concat(".vix-signature")).second) return false;
     for (const auto &alias : names.aliases)
-      if (!destinations.insert(root / alias).second) return false;
+      if (!destinations.insert(root / nativePath(alias)).second) return false;
     return true;
   }
 }

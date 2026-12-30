@@ -765,3 +765,21 @@ foreach(_target IN LISTS _engine_test_targets)
     endif()
   endif()
 endforeach()
+
+# Real runtime-free COFF/PE integration on a non-Windows host. The dependency
+# report adapter is test-only; actual Windows/MSVC qualification is separate.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  find_program(VIX_ENGINE_TEST_CLANG_CL_DRIVER NAMES clang-17 clang)
+  find_program(VIX_ENGINE_TEST_LLD_LINK NAMES lld-link)
+  find_program(VIX_ENGINE_TEST_LLVM_LIB NAMES llvm-lib)
+  if(VIX_ENGINE_TEST_CLANG_CL_DRIVER AND VIX_ENGINE_TEST_LLD_LINK AND VIX_ENGINE_TEST_LLVM_LIB)
+    add_executable(vix_engine_native_msvc_planning_tests NativeMsvcPlanningTests.cpp)
+    target_link_libraries(vix_engine_native_msvc_planning_tests PRIVATE vix::engine)
+    target_compile_definitions(vix_engine_native_msvc_planning_tests PRIVATE
+      VIX_ENGINE_TEST_CLANG="${VIX_ENGINE_TEST_CLANG_CL_DRIVER}"
+      VIX_ENGINE_TEST_LLD_LINK="${VIX_ENGINE_TEST_LLD_LINK}"
+      VIX_ENGINE_TEST_LLVM_LIB="${VIX_ENGINE_TEST_LLVM_LIB}")
+    add_test(NAME vix_engine_native_msvc_planning_tests COMMAND vix_engine_native_msvc_planning_tests)
+    set_tests_properties(vix_engine_native_msvc_planning_tests PROPERTIES TIMEOUT 90)
+  endif()
+endif()

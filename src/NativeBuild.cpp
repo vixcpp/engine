@@ -486,7 +486,8 @@ namespace vix::engine
       { languages.c = false; languages.cxx = true; } // Preserve format 1's C++ backend contract.
       const bool targetRuntimeLink = (sourcePlatform.operatingSystem == native::NativeOperatingSystem::android ||
           sourcePlatform.operatingSystem == native::NativeOperatingSystem::wasi ||
-          sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos) && languages.linkRequired;
+          sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos ||
+          sourcePlatform.operatingSystem == native::NativeOperatingSystem::windows) && languages.linkRequired;
       const bool runtimeFreeTarget = (sourcePlatform.operatingSystem == native::NativeOperatingSystem::wasi ||
           sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos) && native::native_disables_default_libraries(request.controls,
           split_compile_command(native::native_environment_value(environment, "LDFLAGS").value_or("")));
@@ -518,9 +519,9 @@ namespace vix::engine
           "WASI target SDK headers or compiler facts could not be observed; compiler-only emission does not establish final-link support", ExecutionStatus::Unsupported, 2); return result; }
       const auto platform = native::native_host_toolchain_compatible(tools)
           ? native::native_platform_identity() : tools.compilerTarget;
-      if (request.targetTriple ? (!native::native_compiler_targets_equivalent(*request.targetTriple, tools.compilerTarget) || !native::native_gnu_toolchain_matches(tools, sourcePlatform)) :
+      if (request.targetTriple ? (!native::native_compiler_targets_equivalent(*request.targetTriple, tools.compilerTarget) || !native::native_toolchain_matches(tools, sourcePlatform)) :
           !native::native_host_toolchain_compatible(tools))
-      { fail(result, "native compiler target and observed data layout must match the declared targetTriple; without it GCC or Clang must target the supported host", ExecutionStatus::Unsupported, 2); return result; }
+      { fail(result, "native compiler target and observed data layout must match the declared targetTriple; without it the selected native compiler must target the supported host", ExecutionStatus::Unsupported, 2); return result; }
       if (const auto issue = native::native_toolchain_instrumentation_issue(tools, request.diagnosticMode); !issue.empty())
       { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
@@ -554,7 +555,7 @@ namespace vix::engine
         { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (cTools && (!cTools->dataLayout.valid() || cTools->dataLayout != tools.dataLayout))
       { fail(result, "native C and C++ compiler data layouts must match the selected build context", ExecutionStatus::Unsupported, 2); return result; }
-      if (cTools && request.targetTriple && (!native::native_compiler_targets_equivalent(*request.targetTriple, cTools->compilerTarget) || !native::native_gnu_toolchain_matches(*cTools, sourcePlatform)))
+      if (cTools && request.targetTriple && (!native::native_compiler_targets_equivalent(*request.targetTriple, cTools->compilerTarget) || !native::native_toolchain_matches(*cTools, sourcePlatform)))
       { fail(result, "native C compiler does not match targetTriple", ExecutionStatus::Unsupported, 2); return result; }
       const auto compiler = tools.compilerPath;
       const auto identity = native::native_toolchain_identity_material(tools);
