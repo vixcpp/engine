@@ -986,6 +986,11 @@ namespace vix::engine::native
     if (const auto issue = native_toolchain_build_controls_issue(controls, diagnostics,
         targetToolchain ? targetToolchain->compilerFamily : "gcc"); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
+    const auto selectedPolicy = resolve_native_compilation_policy(
+        targetToolchain ? targetToolchain->compilerFamily : "gcc", profile, diagnostics);
+    if (!selectedPolicy)
+    { plan.issues.push_back("native compilation policy is incompatible with the selected compiler dialect, profile or sanitizer"); return plan; }
+    const auto &compilationPolicy = *selectedPolicy;
     const auto selectedPlatform = targetToolchain ? native_source_platform_from_compiler_target(targetToolchain->compilerTarget) : native_host_source_platform();
     std::optional<detail::MsvcCompilerEnvironment> msvcEnvironment;
     if (targetToolchain && targetToolchain->compilerFamily == "msvc")
@@ -1546,8 +1551,6 @@ namespace vix::engine::native
     detail::IncludeNamespaceSession includeNamespaces(*namespacePolicy, inputFingerprints);
     const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints, selectedPlatform, targetToolchain, *compilerObservations) : detail::ImportedRuntimeLibraries{};
     if (!plan.issues.empty()) return plan;
-    const auto compilationPolicy =
-        vix::engine::resolve_gnu_compilation_policy(profile, diagnostics);
     std::map<std::tuple<std::string, NativeLanguage, bool, std::vector<std::string>, NativeArtifactKind>, detail::NativeLtoTools> ltoTools;
     const auto observeLto = [&](NativeLanguage language, bool linking,
         const std::vector<std::string> &toolOptions,
@@ -1902,8 +1905,12 @@ namespace vix::engine::native
       plan.compileRequirements.emplace(name, compile);
       const auto warningMode = compile.warnings == NativeWarningMode::omit ?
           DefaultWarningMode::Omitted : DefaultWarningMode::Enabled;
-      const auto cxxPolicy = resolve_gnu_compilation_policy(profile, diagnostics, warningMode, CompilationLanguage::Cxx);
-      const auto cPolicy = resolve_gnu_compilation_policy(profile, diagnostics, warningMode, CompilationLanguage::C);
+      const auto cxxPolicy = resolve_native_compilation_policy(targetToolchain ? targetToolchain->compilerFamily : "gcc",
+          profile, diagnostics, warningMode, CompilationLanguage::Cxx);
+      const auto cPolicy = resolve_native_compilation_policy(cToolchain ? cToolchain->compilerFamily :
+          targetToolchain ? targetToolchain->compilerFamily : "gcc", profile, diagnostics, warningMode, CompilationLanguage::C);
+      if (!cxxPolicy || !cPolicy)
+      { plan.issues.push_back("target " + name + ": unsupported native compiler/profile/sanitizer policy"); return false; }
 
       if (sdkUsage &&
           std::any_of(visitedSdkComponents.begin(), visitedSdkComponents.end(),
@@ -1987,7 +1994,7 @@ namespace vix::engine::native
             .language = language, .forceLanguage = isC || target.language.has_value(),
             .cxxStandard = cxxStandard,
             .cStandard = cStandard,
-            .policy = isC ? cPolicy : cxxPolicy, .options = compile, .threads = threads,
+            .policy = isC ? *cPolicy : *cxxPolicy, .options = compile, .threads = threads,
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
             .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,

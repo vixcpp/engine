@@ -62,6 +62,38 @@ int main()
       "invalid typed MSVC policy settings silently changed language or warning behavior");
   const auto omitted = resolve_msvc_compilation_policy("debug", SanitizerMode::None, DefaultWarningMode::Omitted);
   require(omitted && !contains(omitted->compileOptions, "/W4") && !contains(omitted->compileOptions, "/W0"), "explicit warning omission forced a different warning policy");
+  for (const auto *family : {"gcc", "clang", "apple-clang", "msvc"})
+    for (const auto *profile : {"debug", "development", "release"})
+      for (const auto language : {CompilationLanguage::C, CompilationLanguage::Cxx})
+        for (const auto warnings : {DefaultWarningMode::Enabled, DefaultWarningMode::Omitted})
+          for (const auto mode : {SanitizerMode::None, SanitizerMode::Address, SanitizerMode::Undefined,
+              SanitizerMode::Thread, SanitizerMode::AddressUndefined})
+          {
+            const auto selected = resolve_native_compilation_policy(family, profile, mode, warnings, language);
+            if (std::string_view{family} == "msvc")
+            {
+              const auto expectedPolicy = resolve_msvc_compilation_policy(profile, mode, warnings, language);
+              require(selected.has_value() == expectedPolicy.has_value() && (!selected ||
+                  (selected->compileOptions == expectedPolicy->compileOptions && selected->linkOptions == expectedPolicy->linkOptions)),
+                  "common policy dispatch changed MSVC profile/language/warning/sanitizer semantics");
+            }
+            else
+            {
+              const auto expectedPolicy = resolve_gnu_compilation_policy(profile, mode, warnings, language);
+              require(selected && selected->compileOptions == expectedPolicy.compileOptions && selected->linkOptions == expectedPolicy.linkOptions,
+                  "common policy dispatch changed GNU profile/language/warning/sanitizer semantics");
+            }
+          }
+  for (const auto *family : {"gcc", "clang", "apple-clang", "msvc", "unknown"})
+  {
+    require(!resolve_native_compilation_policy(family, "unknown", SanitizerMode::None), "unknown profile became a native Debug policy");
+    require(!resolve_native_compilation_policy(family, "release", static_cast<SanitizerMode>(999)), "invalid native sanitizer became an uninstrumented policy");
+    require(!resolve_native_compilation_policy(family, "release", SanitizerMode::None, static_cast<DefaultWarningMode>(999)),
+        "invalid native warning policy was silently accepted");
+    require(!resolve_native_compilation_policy(family, "release", SanitizerMode::None, DefaultWarningMode::Enabled, static_cast<CompilationLanguage>(999)),
+        "invalid native language received a compiler policy");
+  }
+  require(!resolve_native_compilation_policy("unknown", "release", SanitizerMode::None), "unknown compiler received a GNU policy");
   auto policy = *release;
   d::NativeCompileCommandInput input{.compiler="selected cl.exe", .language=n::NativeLanguage::cxx, .forceLanguage=false,
       .cxxStandard=n::CxxStandard::cxx20, .cStandard=n::CStandard::c17, .policy=policy, .options=options,

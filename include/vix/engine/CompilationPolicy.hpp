@@ -164,6 +164,22 @@ namespace vix::engine
     }
     return policy;
   }
+
+  // Dispatch only after identifying the actual command dialect. SDK/runtime
+  // capability admission remains the responsibility of toolchain observation.
+  [[nodiscard]] inline std::optional<CompilationPolicy> resolve_native_compilation_policy(
+      std::string_view compilerFamily, std::string_view profile, SanitizerMode sanitizer,
+      DefaultWarningMode warnings = DefaultWarningMode::Enabled,
+      CompilationLanguage language = CompilationLanguage::Cxx)
+  {
+    if (compilerFamily == "msvc") return resolve_msvc_compilation_policy(profile, sanitizer, warnings, language);
+    if (compilerFamily != "gcc" && compilerFamily != "clang" && compilerFamily != "apple-clang") return std::nullopt;
+    if ((profile != "debug" && profile != "development" && profile != "release") ||
+        (warnings != DefaultWarningMode::Enabled && warnings != DefaultWarningMode::Omitted) ||
+        (language != CompilationLanguage::C && language != CompilationLanguage::Cxx) ||
+        validate_gnu_sanitizer_options(sanitizer, {})) return std::nullopt;
+    return resolve_gnu_compilation_policy(profile, sanitizer, warnings, language);
+  }
 }
 
 #endif

@@ -1,4 +1,7 @@
 #include <vix/engine/NativeBuildControls.hpp>
+#include <vix/engine/NativeBuildPlanner.hpp>
+#include <vix/engine/NativeToolchain.hpp>
+#include <chrono>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <iostream>
 #include <stdexcept>
@@ -67,6 +70,21 @@ int main()
         !validate().empty(), "compiler dialect dispatch lost GNU compatibility or translated GNU link flags into MSVC");
     require(n::native_toolchain_build_controls_issue({}, SanitizerMode::None, "unknown").find("dialect") != std::string::npos,
         "unknown command dialect silently became GNU");
+    const auto unopened = std::filesystem::temp_directory_path() / ("vix invalid policy " +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    for (const auto *family : {"gcc", "clang", "apple-clang", "msvc"})
+    {
+      n::NativeToolchainIdentity toolchain;
+      toolchain.compilerFamily = family;
+      toolchain.compilerTarget = std::string_view{family} == "msvc" ? "x86_64-pc-windows-msvc" : "x86_64-linux-gnu";
+      const auto rejected = n::plan_native_project({}, unopened, unopened / "build", "tool-must-not-run", "unobserved",
+          "invalid-profile", SanitizerMode::None, std::nullopt, {}, {}, std::nullopt, nullptr, nullptr, nullptr,
+          nullptr, nullptr, n::NativeBuildRole::target, nullptr, {}, nullptr, &toolchain);
+      require(!rejected.valid() && rejected.issues.size() == 1 &&
+          rejected.issues.front().find("native compilation policy") != std::string::npos &&
+          rejected.tasks.empty() && !std::filesystem::exists(unopened),
+          "invalid profile reached source, tool, SDK or output preparation before policy admission");
+    }
     std::cout << checks << " MSVC native argument admission checks passed; no tool or SDK was executed\n";
     return 0;
   }
