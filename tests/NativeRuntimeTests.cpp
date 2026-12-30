@@ -116,6 +116,11 @@ int main()
     const auto executable = inspect(2, false);
     require(executable && !executable->sharedLibrary && !executable->name, "runtime image kind was invented from dependency commands");
     require(!inspect(1, false) && issue.find("image") != issue.npos, "object file became a runtime image");
+    for (const auto *name : {"libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1", "ld-musl-x86_64.so.1", "ld-musl-aarch64.so.1"})
+      require(n::native_platform_runtime_name(name, {n::NativeOperatingSystem::linux_, n::NativeArchitecture::x86_64}),
+          "known Linux musl runtime family was omitted from bounded runtime recognition");
+    require(!n::native_platform_runtime_name("libc.musl-unrecognized.so.1", {n::NativeOperatingSystem::linux_, n::NativeArchitecture::x86_64}),
+        "musl runtime recognition became an arbitrary provider-name wildcard");
     require(n::native_platform_runtime_name("KERNEL32.DLL", {n::NativeOperatingSystem::windows, n::NativeArchitecture::x86_64}) &&
         !n::native_platform_runtime_name("third-party.dll", {n::NativeOperatingSystem::windows, n::NativeArchitecture::x86_64}),
         "Windows platform runtime policy lost case semantics or admitted a third-party provider");

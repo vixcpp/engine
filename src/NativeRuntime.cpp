@@ -51,7 +51,8 @@ namespace vix::engine::native
       return name == "libSystem.B.dylib" || name == "libc++.1.dylib" || name == "libc++abi.dylib";
     if (platform.operatingSystem != NativeOperatingSystem::linux_) return false;
     constexpr std::array names{"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
-        "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1"};
+        "libgcc_s.so.1", "libstdc++.so.6", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1",
+        "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1", "ld-musl-x86_64.so.1", "ld-musl-aarch64.so.1"};
     return std::find(names.begin(), names.end(), name) != names.end();
   }
 
