@@ -11,6 +11,9 @@ namespace vix::engine::bootstrap
   // and order are never maintained independently by the bootstrap frontend.
   // Format 1 covers compile/archive/link graphs. Generated inputs, aliases,
   // inspections and runtime bundles require a prepared source closure first.
+  // Observed tool files retain byte identities, while their lookup directories
+  // retain structural witnesses, including missing candidates and symlinks.
+  // Inherited native snapshots are rejected until they can be exported in full.
   [[nodiscard]] ReadResult export_native_plan(const NativeBuildResult &build);
 }
 #endif

@@ -2,14 +2,18 @@
 #include <vix/engine/NativeBootstrapPlan.hpp>
 #include <vix/engine/BootstrapLauncher.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/ObjectCache.hpp>
 #include <vix/env/GetNative.hpp>
 #include <vix/env/Set.hpp>
 #include <vix/env/Unset.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include "../src/PhysicalPath.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <memory>
 
 namespace
 {
@@ -37,12 +41,96 @@ int main()
   require(locator && b::path_to_utf8(*locator) == "nested/../main.cpp", "source locator lost parent/symlink semantics during relocation");
   const auto exported = b::export_native_plan(cold);
   require(exported.plan.has_value(), exported.issue);
+  const auto records_file = [&](const b::Plan &plan, const std::filesystem::path &path) {
+    return std::any_of(plan.inputs.begin(), plan.inputs.end(), [&](const auto &input) {
+      return b::path_from_utf8(b::expand(input.path, source.path, state.path)) == path;
+    });
+  };
+  require(cold.plan.compilerObservations != nullptr, "native compiler observations are missing");
+  for (const auto &[path, identity] : *cold.plan.compilerObservations)
+  {
+    (void)identity;
+    std::error_code error;
+    if (std::filesystem::is_regular_file(path, error) && !error)
+      require(records_file(*exported.plan, path), "bootstrap export dropped an observed compiler program input");
+  }
   std::string issue;
   const auto encoded = b::encode(*exported.plan, issue);
   require(encoded.has_value(), issue);
   const auto decoded = b::decode(*encoded);
   require(decoded.plan.has_value(), decoded.issue);
   require(b::encode(*decoded.plan, issue) == encoded, "bootstrap wire round trip changed ordered arguments or evidence");
+
+  // These additional observations exercise the export boundary independently
+  // of the installed compiler layout. They are ordinary native file witnesses,
+  // not an attestation that a particular compiler uses the fixture files.
+  const auto toolDirectory = state.path / "tool inputs";
+  std::filesystem::create_directory(toolDirectory);
+  const auto backend = toolDirectory / "backend data";
+  const auto candidate = toolDirectory / "not-yet-installed" / "backend";
+  write(backend, "tool input A");
+  auto observed = cold;
+  auto witnesses = std::make_shared<std::map<std::filesystem::path, std::string>>(*cold.plan.compilerObservations);
+  e::InputFingerprintSession fingerprints;
+  for (const auto &path : {backend, candidate})
+  {
+    const auto witness = fingerprints.file_observation_identity(path);
+    require(witness.has_value(), "cannot observe synthetic tool input");
+    witnesses->emplace(path, *witness);
+  }
+  observed.plan.compilerObservations = witnesses;
+  const auto withTools = b::export_native_plan(observed);
+  require(withTools.plan.has_value(), withTools.issue);
+  require(records_file(*withTools.plan, backend), "export dropped explicit compiler input bytes");
+  require(std::any_of(withTools.plan->directories.begin(), withTools.plan->directories.end(), [&](const auto &directory) {
+    return b::path_from_utf8(b::expand(directory.path, source.path, state.path)) == toolDirectory;
+  }), "export dropped the namespace of an absent compiler search candidate");
+  const auto backendTime = std::filesystem::last_write_time(backend);
+  write(backend, "tool input B");
+  std::filesystem::last_write_time(backend, backendTime);
+  const auto changedTool = b::launch(*withTools.plan, source.path, state.path / "changed-tool");
+  require(!changedTool.succeeded && changedTool.artifacts.empty() &&
+      changedTool.issue.find("input identity mismatch") != std::string::npos,
+      "changed compiler input was not rejected before bootstrap execution");
+  write(backend, "tool input A");
+  std::filesystem::last_write_time(backend, backendTime);
+  std::filesystem::create_directory(candidate.parent_path());
+  const auto changedSearch = b::launch(*withTools.plan, source.path, state.path / "changed-search");
+  require(!changedSearch.succeeded && changedSearch.artifacts.empty() &&
+      changedSearch.issue.find("namespace changed") != std::string::npos,
+      "new compiler search candidate was not rejected before bootstrap execution");
+  std::filesystem::remove(candidate.parent_path());
+  const auto backendCopy = toolDirectory / "backend copy";
+  const auto alias = toolDirectory / "driver alias";
+  write(backendCopy, "tool input A");
+  std::error_code symlinkError;
+  std::filesystem::create_symlink(backend.filename(), alias, symlinkError);
+  if (!symlinkError)
+  {
+    e::InputFingerprintSession aliasFingerprints;
+    const auto witness = aliasFingerprints.file_observation_identity(alias, false);
+    require(witness.has_value(), "cannot observe tool symlink");
+    auto aliasWitnesses = std::make_shared<std::map<std::filesystem::path, std::string>>(*cold.plan.compilerObservations);
+    aliasWitnesses->emplace(alias, *witness);
+    auto aliasBuild = cold;
+    aliasBuild.plan.inputSnapshot.toolFileObservations = aliasWitnesses;
+    const auto aliasPlan = b::export_native_plan(aliasBuild);
+    require(aliasPlan.plan.has_value(), aliasPlan.issue);
+    require(records_file(*aliasPlan.plan, alias), "export dropped a snapshot-owned tool locator");
+    std::filesystem::remove(alias);
+    std::filesystem::create_symlink(backendCopy.filename(), alias);
+    const auto changedAlias = b::launch(*aliasPlan.plan, source.path, state.path / "changed-alias");
+    require(!changedAlias.succeeded && changedAlias.artifacts.empty() &&
+        changedAlias.issue.find("namespace changed") != std::string::npos,
+        "retargeted tool symlink with identical file bytes was accepted");
+  }
+  else
+  {
+    require(symlinkError == std::errc::operation_not_permitted || symlinkError == std::errc::permission_denied ||
+        symlinkError == std::errc::function_not_supported,
+        "unexpected tool symlink fixture error");
+    std::cout << "tool symlink fixture: NOT RUN (filesystem capability unavailable)\n";
+  }
   std::atomic<bool> stop{true};
   b::LaunchOptions options; options.stopRequested = &stop;
   const auto cancelled = b::launch(*exported.plan, source.path, state.path / "cancelled-launch", options);
@@ -57,6 +145,10 @@ int main()
   incomplete = cold;
   incomplete.execution.tasksSkipped = 1;
   require(b::export_native_plan(incomplete).issue.find("cold") != std::string::npos, "incomplete cold graph was exported");
+  incomplete = cold;
+  incomplete.plan.inheritedInputSnapshots.push_back(cold.plan.inputSnapshot);
+  require(b::export_native_plan(incomplete).issue.find("inherited") != std::string::npos,
+      "export silently dropped an inherited native snapshot");
   const auto warm = e::Engine{}.build(request);
   require(warm.success() && warm.execution.tasksRun == 0, "unchanged native graph did unnecessary work");
   require(b::export_native_plan(warm).issue.find("cold") != std::string::npos, "cache-only graph lost prerequisite commands during export");

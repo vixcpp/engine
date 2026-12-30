@@ -44,6 +44,8 @@ namespace vix::engine::bootstrap
         !build.plan.configuredHeaders.empty() || !build.plan.configuredSources.empty() || !build.plan.inspections.empty() ||
         !build.plan.runtimeRequirements.empty() || !build.plan.compilerChecks.empty())
       return {{}, "bootstrap format 1 requires a prepared compile/archive/link source closure"};
+    if (!build.plan.inheritedInputSnapshots.empty())
+      return {{}, "bootstrap format 1 cannot discard inherited native input snapshots"};
     try
     {
       const auto &native = build.plan;
@@ -66,6 +68,54 @@ namespace vix::engine::bootstrap
       std::map<std::string, std::string> substitutions;
       std::map<std::string, const native::NativeBuildPlan::Publication *> publications;
       std::set<fs::path> files;
+      std::set<fs::path> directories;
+      const auto existing_parent = [&](fs::path path) {
+        for (std::size_t depth = 0; depth < 256; ++depth)
+        {
+          std::error_code error;
+          const auto status = fs::status(path, error);
+          if (!error && fs::is_directory(status)) { directories.insert(path); return; }
+          if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory)
+            throw std::runtime_error("cannot observe bootstrap compiler search namespace");
+          const auto parent = path.parent_path();
+          if (parent.empty() || parent == path) break;
+          path = parent;
+        }
+        throw std::runtime_error("bootstrap compiler search namespace is unavailable or too deep");
+      };
+      const auto observe_tools = [&](const auto &observations) {
+        if (!observations) return;
+        if (observations->size() > maximum_entries)
+          throw std::runtime_error("bootstrap compiler observation count exceeds its limit");
+        for (const auto &[locator, identity] : *observations)
+        {
+          (void)identity; // Native validation checks the operation-scoped witness.
+          const auto path = fs::absolute(locator);
+          if (below(path, output))
+            throw std::runtime_error("bootstrap compiler observations contain an unprepared build input");
+          std::error_code error;
+          const auto binding = fs::symlink_status(path, error);
+          if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory)
+            throw std::runtime_error("cannot observe bootstrap compiler input binding");
+          // Persist a symlink's literal target through its parent's structural
+          // witness, in addition to the bytes reached through that locator.
+          if (!error && fs::is_symlink(binding)) existing_parent(path.parent_path());
+          error.clear();
+          const auto status = fs::status(path, error);
+          if (!error && fs::is_regular_file(status)) files.insert(path);
+          else if (!error && fs::is_directory(status)) directories.insert(path);
+          else if ((!error && !fs::exists(status)) || error == std::errc::no_such_file_or_directory ||
+                   error == std::errc::not_a_directory)
+          {
+            // An absent candidate has no bytes to hash. Its nearest existing
+            // parent records insertion of the first missing path component.
+            existing_parent(path.parent_path());
+          }
+          else throw std::runtime_error("bootstrap compiler input has an unsupported type or cannot be read");
+        }
+      };
+      observe_tools(native.compilerObservations);
+      observe_tools(native.inputSnapshot.toolFileObservations);
       const auto input_name = [&](const fs::path &path) {
         const auto absolute = fs::absolute(path);
         if (below(absolute, output)) throw std::runtime_error("bootstrap source closure contains an unprepared build input");
@@ -205,7 +255,6 @@ namespace vix::engine::bootstrap
         if (!inserted && previous->second != *hash) return {{}, "bootstrap source aliases have contradictory content identities"};
       }
       for (const auto &[path, hash] : inputRecords) plan.inputs.push_back({path, hash});
-      std::set<fs::path> directories;
       if (native.includeNamespaceDirectoryObservations)
         for (const auto &[path, identity] : *native.includeNamespaceDirectoryObservations)
         { (void)identity; if (detail::source_relative_locator(path, declaredSource, source) && !below(path.lexically_normal(), output)) directories.insert(path); }
