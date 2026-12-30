@@ -820,3 +820,12 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME vix_engine_native_sdk_runtime_tests COMMAND vix_engine_native_sdk_runtime_tests)
   set_tests_properties(vix_engine_native_sdk_runtime_tests PROPERTIES TIMEOUT 90)
 endif()
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(vix_engine_native_sdk_archive_admission_tests NativeSdkArchiveAdmissionTests.cpp)
+  target_link_libraries(vix_engine_native_sdk_archive_admission_tests PRIVATE vix::engine)
+  target_compile_definitions(vix_engine_native_sdk_archive_admission_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}" VIX_ENGINE_TEST_ARCHIVER="${CMAKE_AR}")
+  add_test(NAME vix_engine_native_sdk_archive_admission_tests COMMAND vix_engine_native_sdk_archive_admission_tests)
+  set_tests_properties(vix_engine_native_sdk_archive_admission_tests PROPERTIES TIMEOUT 60)
+endif()

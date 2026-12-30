@@ -489,7 +489,10 @@ library with its PE DLL rather than copying a `.lib` as a runtime. Static SDK
 archives need no runtime image. Legacy host ELF/Mach-O providers can retain their
 same-file runtime contract. These inputs join the same bounded native import
 inspection, transitive runtime closure, private content-identified bundle and
-publication checks as project imports. There is no second SDK runtime cache.
+publication checks as project imports. SDK link operands are bounded to 256 MiB
+per file and 1 GiB per selected closure; copied runtime images retain the separate
+64 MiB/file and 256 MiB/closure limit. Backend-specific linker input limits still
+apply. There is no second SDK runtime cache.
 Foreign platform libraries never fall back to host SDK lookup. Platform runtime
 families are recognized narrowly; Android availability is additionally checked
 against the selected NDK's API-specific stubs. This is not a full runtime ABI

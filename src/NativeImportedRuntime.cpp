@@ -16,6 +16,8 @@ namespace vix::engine::native::detail
   namespace
   {
     constexpr std::uintmax_t libraryLimit = 64 * 1024 * 1024;
+    constexpr std::uintmax_t linkLibraryLimit = 256 * 1024 * 1024;
+    constexpr std::uintmax_t linkClosureLimit = 1024ull * 1024 * 1024;
     // These are platform/compiler runtimes, not a fallback package provider.
     // Other backends must define their own explicit platform policy.
     std::string runtime_key(std::string name, const NativeSourcePlatform &platform)
@@ -48,7 +50,7 @@ namespace vix::engine::native::detail
       return result;
     }
     bool retain(NativeBuildPlan &plan, const fs::path &file, const std::string &sha,
-        bool snapshot)
+        bool snapshot, std::uintmax_t maximumBytes = libraryLimit)
     {
       std::error_code error;
       const auto resolved = fs::canonical(file, error);
@@ -59,13 +61,13 @@ namespace vix::engine::native::detail
       {
         if (previous->sha256 != sha || previous->resolvedPathAtLoad != resolved) return false;
       }
-      else plan.configurationInputs.push_back({file, sha, false, {}, resolved, {}, libraryLimit});
+      else plan.configurationInputs.push_back({file, sha, false, {}, resolved, {}, maximumBytes});
       if (snapshot)
       {
         const auto found = std::find_if(plan.inputSnapshot.configurationInputs.begin(), plan.inputSnapshot.configurationInputs.end(),
             [&](const auto &input) { return input.path == file; });
         if (found == plan.inputSnapshot.configurationInputs.end())
-          plan.inputSnapshot.configurationInputs.push_back({file, sha, false, {}, resolved, {}, libraryLimit});
+          plan.inputSnapshot.configurationInputs.push_back({file, sha, false, {}, resolved, {}, maximumBytes});
         else if (found->sha256 != sha || found->resolvedPathAtLoad != resolved) return false;
       }
       return true;
@@ -94,7 +96,7 @@ namespace vix::engine::native::detail
       pending.insert(pending.end(), component.requiresComponents.begin(), component.requiresComponents.end());
       needsManaged = needsManaged || !component.managedRequirements.empty();
     }
-    std::uintmax_t bytes = 0;
+    std::uintmax_t bytes = 0, imageBytes = 0;
     const auto key = [](bool managed, const std::string &name) { return std::string{managed ? "@sdk-managed:" : "@sdk-component:"} + name; };
     const auto fail = [&](const std::string &message) { plan.issues.push_back("resolved SDK runtime: " + message); return false; };
     const auto add = [&](bool managed, const std::string &name, const fs::path &library,
@@ -106,15 +108,18 @@ namespace vix::engine::native::detail
       if (!library.empty())
       {
         if (!library.is_absolute()) return fail("library locator must be absolute: " + name);
+        const auto inputMaximum = shared && platform.operatingSystem != NativeOperatingSystem::windows ? libraryLimit : linkLibraryLimit;
         std::error_code sizeError; const auto size = fs::file_size(library, sizeError);
-        if (sizeError || size > libraryLimit || size > 256 * 1024 * 1024 - bytes)
-          return fail("library exceeds the 64 MiB/file or 256 MiB/closure budget: " + name);
+        if (sizeError || size > inputMaximum)
+          return fail(std::string{inputMaximum == libraryLimit ? "runtime image exceeds the 64 MiB/file budget: " :
+              "link library exceeds the 256 MiB/file budget: "} + name);
+        if (size > linkClosureLimit - bytes) return fail("link libraries exceed the 1 GiB/closure budget: " + name);
         bytes += size;
-        const auto before = observations.sha256_file_identity_bounded(library, libraryLimit);
+        const auto before = observations.sha256_file_identity_bounded(library, inputMaximum);
         const auto info = inspect_native_artifact(library);
-        const auto after = sha256_file_bounded(library, libraryLimit);
+        const auto after = sha256_file_bounded(library, inputMaximum);
         if (!before || before != after || !native_artifact_target_issue(info, platform).empty() ||
-            (!shared && !info.archive) || !retain(plan, library, *before, true))
+            (!shared && !info.archive) || !retain(plan, library, *before, true, inputMaximum))
           return fail("library content or target machine cannot be verified: " + name);
         if (managed && usage.managedLibraryDigests.at(name) != *before)
           return fail("managed link library changed: " + name);
@@ -127,13 +132,10 @@ namespace vix::engine::native::detail
             std::any_of(runtime->name.begin(), runtime->name.end(), [](unsigned char byte) { return byte < 32 || byte == 127; }) ||
             !runtime->file.is_absolute())
           return fail("shared library requires a safe runtime identity and absolute image locator: " + name);
-        if (runtime->file != library)
-        {
-          std::error_code sizeError; const auto size = fs::file_size(runtime->file, sizeError);
-          if (sizeError || size > libraryLimit || size > 256 * 1024 * 1024 - bytes)
-            return fail("runtime image exceeds the 64 MiB/file or 256 MiB/closure budget: " + name);
-          bytes += size;
-        }
+        std::error_code sizeError; const auto imageSize = fs::file_size(runtime->file, sizeError);
+        if (sizeError || imageSize > libraryLimit || imageSize > 256 * 1024 * 1024 - imageBytes)
+          return fail("runtime image exceeds the 64 MiB/file or 256 MiB/closure budget: " + name);
+        imageBytes += imageSize;
         const auto digest = sha256_file_bounded(runtime->file, libraryLimit);
         if (!digest || *digest != runtime->sha256 || !retain(plan, runtime->file, *digest, true)) return fail("runtime image differs from its expected content: " + name);
         const bool windows = platform.operatingSystem == NativeOperatingSystem::windows;
@@ -295,10 +297,10 @@ namespace vix::engine::native::detail
       const auto file = windows ? (plan.projectRoot / native_environment_path(*declaration.file)).lexically_normal() : linkFile;
       if (windows)
       {
-        const auto beforeImport = observations.sha256_file_identity_bounded(linkFile, libraryLimit);
+        const auto beforeImport = observations.sha256_file_identity_bounded(linkFile, linkLibraryLimit);
         const auto imports = inspect_native_artifact(linkFile);
-        const auto afterImport = sha256_file_bounded(linkFile, libraryLimit);
-        if (!beforeImport || beforeImport != afterImport || !retain(plan, linkFile, *beforeImport, true) ||
+        const auto afterImport = sha256_file_bounded(linkFile, linkLibraryLimit);
+        if (!beforeImport || beforeImport != afterImport || !retain(plan, linkFile, *beforeImport, true, linkLibraryLimit) ||
             !native_artifact_target_issue(imports, platform).empty() || !imports.archive || imports.machines.empty() ||
             std::any_of(imports.machines.begin(), imports.machines.end(), [](const auto &machine) { return machine.format != NativeObjectFormat::coff; }) ||
             std::any_of(imports.coffImportLibraries.begin(), imports.coffImportLibraries.end(),
