@@ -147,7 +147,15 @@ namespace vix::engine
     }
     if (ordered != request.plan.selection.selected)
     { fail(result, "native preparation order does not cover its selected graph"); return result; }
-    const auto hostPlatform = native::native_host_source_platform();
+    auto hostPlatform = request.host.targetTriple ? native::native_source_platform_from_compiler_target(*request.host.targetTriple) :
+        native::native_host_source_platform();
+    if (request.host.targetTriple)
+    {
+      const auto host = native::native_host_source_platform();
+      if (!hostPlatform.operatingSystem || !hostPlatform.architecture || hostPlatform.operatingSystem != host.operatingSystem ||
+          hostPlatform.architecture != host.architecture)
+      { fail(result, "host targetTriple must identify the native host operating system and architecture"); return result; }
+    }
     const bool needsHost = std::any_of(request.plan.selection.selected.begin(), request.plan.selection.selected.end(),
         [&](const auto &node) { return request.plan.hostNodes.contains(node); });
     native::NativeToolchainEnvironment hostEnvironment;
@@ -175,7 +183,7 @@ namespace vix::engine
         if (!hostEnvironment.value(name).value_or("").empty())
         { fail(result, std::string{"host "} + name + " requires typed compilation requirements"); return result; }
       native::NativeProject hostProject; hostProject.format = 2; hostProject.name = "native-host-tools";
-      const auto languages = native::native_source_languages(hostProject, request.plan.targets, {}, hostRoots);
+      const auto languages = native::native_source_languages(hostProject, request.plan.targets, {}, hostRoots, false, &hostPlatform);
       if (!languages.valid()) { fail(result, languages.issues.front()); return result; }
       const auto cxx = request.host.compiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CXX").value_or("")) : request.host.compiler;
       const auto c = request.host.cCompiler.empty() ? (request.host.environment ? std::string{} : native::native_environment_value(nullptr, "HOST_CC").value_or("")) : request.host.cCompiler;
@@ -185,11 +193,16 @@ namespace vix::engine
       const auto hostIdentity = native::native_platform_identity();
       if (!native::native_host_toolchain_compatible(hostTools))
       { fail(result, "host tool compiler must target the supported host; target artifacts cannot be executed as host tools"); return result; }
+      if (request.host.targetTriple && !native::native_compiler_targets_equivalent(*request.host.targetTriple, hostTools.compilerTarget))
+      { fail(result, "host compiler does not match the declared host targetTriple"); return result; }
+      hostPlatform = native::native_source_platform_from_compiler_target(hostTools.compilerTarget);
       if (languages.c)
         hostCTools = languages.cxx ? native::native_toolchain_identity(request.projectRoot, c, &observation, native::NativeLanguage::c, &hostEnvironment, request.stateDirectory, &hostProbeInputs, native::NativeToolchainProbeMode::standard_library, request.host.sysroot) : hostTools;
       if (cancelled()) return result;
       if (hostCTools && !native::native_host_toolchain_compatible(*hostCTools))
       { fail(result, "host C compiler must target the supported host"); return result; }
+      if (hostCTools && request.host.targetTriple && !native::native_compiler_targets_equivalent(*request.host.targetTriple, hostCTools->compilerTarget))
+      { fail(result, "host C compiler does not match the declared host targetTriple"); return result; }
       auto contextTools = hostTools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(hostTools.compilerPath,
           &observation, request.projectRoot, hostCTools ? &*hostCTools : nullptr, &hostEnvironment, &hostProbeInputs, nullptr, hostTools.compilerTarget, hostTools.sysroot, hostTools.compilerFamily));

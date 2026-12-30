@@ -147,6 +147,11 @@ target_link_libraries(vix_engine_native_source_selection_tests PRIVATE vix::engi
 add_test(NAME vix_engine_native_source_selection_tests COMMAND vix_engine_native_source_selection_tests)
 set_tests_properties(vix_engine_native_source_selection_tests PROPERTIES TIMEOUT 120)
 
+add_executable(vix_engine_native_compiler_target_condition_tests NativeCompilerTargetConditionTests.cpp)
+target_link_libraries(vix_engine_native_compiler_target_condition_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_compiler_target_condition_tests COMMAND vix_engine_native_compiler_target_condition_tests)
+set_tests_properties(vix_engine_native_compiler_target_condition_tests PROPERTIES TIMEOUT 120)
+
 add_executable(vix_engine_native_configured_header_tests NativeConfiguredHeaderTests.cpp)
 target_link_libraries(vix_engine_native_configured_header_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_native_configured_header_tests COMMAND vix_engine_native_configured_header_tests)
@@ -158,6 +163,12 @@ add_test(NAME vix_engine_native_compile_fail_tests COMMAND vix_engine_native_com
 set_tests_properties(vix_engine_native_compile_fail_tests PROPERTIES TIMEOUT 120)
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_definitions(vix_engine_native_compiler_target_condition_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  find_program(VIX_ENGINE_CONDITION_CROSS_COMPILER NAMES clang++ clang++-20 clang++-19 clang++-18 clang++-17)
+  if (VIX_ENGINE_CONDITION_CROSS_COMPILER)
+    target_compile_definitions(vix_engine_native_compiler_target_condition_tests PRIVATE
+      VIX_ENGINE_TEST_CROSS_COMPILER="${VIX_ENGINE_CONDITION_CROSS_COMPILER}")
+  endif()
   add_executable(vix_engine_native_bootstrap_plan_tests NativeBootstrapPlanTests.cpp)
   target_compile_definitions(vix_engine_native_bootstrap_plan_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_link_libraries(vix_engine_native_bootstrap_plan_tests PRIVATE vix::engine vix::env)

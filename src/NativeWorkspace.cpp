@@ -155,7 +155,7 @@ namespace vix::engine::native
   }
 
   NativeWorkspaceLoadResult resolve_native_workspace(NativeWorkspaceProject root,
-      const process::ObservationOptions *observation)
+      const process::ObservationOptions *observation, const NativeSourcePlatform *platform, ConditionalInputAvailability conditional)
   {
     NativeWorkspaceLoadResult result;
     if (stopped(observation)) { result.cancelled = true; return result; }
@@ -222,7 +222,7 @@ namespace vix::engine::native
         }
         project.project = std::move(*configured.project);
       }
-      const auto paths = validate_native_build_paths(project.project, project.root);
+      const auto paths = validate_native_build_paths(project.project, project.root, platform, conditional);
       if (!paths.valid())
       { fail(result, paths.issues.front().subject, paths.issues.front().message, project.root / "vix.toml"); return result; }
       if (!project.project.packages.empty())
@@ -325,12 +325,12 @@ namespace vix::engine::native
   }
 
   NativeWorkspaceLoadResult load_native_workspace(const fs::path &root,
-      const process::ObservationOptions *observation)
+      const process::ObservationOptions *observation, const NativeSourcePlatform *platform, ConditionalInputAvailability conditional)
   {
     NativeWorkspaceLoadResult result;
     auto project = read_project(root, ".", result, observation);
     if (!project) return result;
-    return resolve_native_workspace(std::move(*project), observation);
+    return resolve_native_workspace(std::move(*project), observation, platform, conditional);
   }
 
   NativeProjectReadResult read_native_project(const fs::path &root,

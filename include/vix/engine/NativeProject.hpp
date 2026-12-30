@@ -304,6 +304,8 @@ namespace vix::engine::native
     std::vector<CompileDefinitions> definitions;
     std::vector<SystemRequirement> systemRequirements;
     std::vector<NativeCompileRequirement> compileRequirements;
+    std::vector<std::string> compilerTargets{};
+    std::optional<unsigned> minimumAndroidApi{};
   };
 
   struct NativeSharedVersion
@@ -360,6 +362,8 @@ namespace vix::engine::native
       std::vector<std::string> sources;
       std::vector<NativeOperatingSystem> operatingSystems;
       std::vector<NativeArchitecture> architectures;
+      std::vector<std::string> compilerTargets{};
+      std::optional<unsigned> minimumAndroidApi{};
     };
     std::vector<SourceGroup> sourceGroups{};
     std::vector<std::string> requiresFeatures{}; // All named features must be enabled.

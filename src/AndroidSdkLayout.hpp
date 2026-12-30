@@ -3,7 +3,6 @@
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/DependencyFile.hpp>
 #include <algorithm>
-#include <charconv>
 #include <optional>
 #include <string>
 #include <vector>
@@ -18,17 +17,14 @@ namespace vix::engine::native::detail
   {
     const auto platform = native_source_platform_from_compiler_target(target);
     if (platform.operatingSystem != NativeOperatingSystem::android) return std::nullopt;
-    const auto marker = target.rfind("android"); if (marker == target.npos) return std::nullopt;
-    auto version = target.substr(marker + 7); if (version.starts_with("eabi")) version.remove_prefix(4);
-    unsigned api = 0;
-    const auto parsed = std::from_chars(version.data(), version.data() + version.size(), api);
-    if (version.empty() || parsed.ec != std::errc{} || parsed.ptr != version.data() + version.size() || api == 0) return std::nullopt;
+    const auto api = platform.androidApi;
+    if (!api) return std::nullopt;
     const auto triple = platform.architecture == NativeArchitecture::aarch64 ? "aarch64-linux-android" :
         platform.architecture == NativeArchitecture::arm32 ? "arm-linux-androideabi" :
         platform.architecture == NativeArchitecture::x86_32 ? "i686-linux-android" :
         platform.architecture == NativeArchitecture::x86_64 ? "x86_64-linux-android" : "";
     if (!*triple) return std::nullopt;
-    return AndroidSdkLayout{triple, api};
+    return AndroidSdkLayout{triple, *api};
   }
   // Android Clang can omit a sysroot option in both cc1 and ld arguments.
   // Require its complete API/ABI/general search tuple AND actual CRT operands;

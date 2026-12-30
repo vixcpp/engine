@@ -67,15 +67,21 @@ namespace vix::engine::native
   // a selected platform projection. No file access or dependency resolution.
   [[nodiscard]] ProjectValidationResult validate_native_usage_requirements(
       const NativeTarget &target, std::int64_t format);
+  // Deferral preserves containment/syntax checks for every declared locator.
+  // Use it only when a later native plan checks selected inputs with resolved
+  // host/target roles. Package-content authentication is a separate prerequisite.
+  enum class ConditionalInputAvailability { selected_platform, deferred_to_native_plan };
   [[nodiscard]] ProjectValidationResult validate_native_project_paths(
       const NativeProject &project, const std::filesystem::path &root,
       bool requireExistingSources = true,
-      const NativeSourcePlatform *platform = nullptr);
+      const NativeSourcePlatform *platform = nullptr,
+      ConditionalInputAvailability conditional = ConditionalInputAvailability::selected_platform);
   // Checks declared paths and source availability before build selection.
   // Import availability/content belongs to the selected native planning closure.
   // Publication/package validation retains validate_native_project_paths.
   [[nodiscard]] ProjectValidationResult validate_native_build_paths(
       const NativeProject &project, const std::filesystem::path &root,
-      const NativeSourcePlatform *platform = nullptr);
+      const NativeSourcePlatform *platform = nullptr,
+      ConditionalInputAvailability conditional = ConditionalInputAvailability::selected_platform);
 }
 #endif

@@ -2101,6 +2101,12 @@ namespace vix::engine::native
       {
         const fs::path source =
             (plan.projectRoot / detail::native_environment_path(sources[index])).lexically_normal();
+        if (!fs::is_regular_file(source, ec) || ec)
+        {
+          plan.issues.emplace_back("source file does not exist or is not regular: " + detail::native_command_path(source));
+          ec.clear();
+          return false;
+        }
         const auto language = source_language(target, sources[index]);
         const bool isC = language == NativeLanguage::c;
         if (isC) plan.minimumCStandards.emplace(name, cStandard);
@@ -3153,6 +3159,8 @@ namespace vix::engine::native
     std::map<std::string, fs::path> argumentRoots;
     std::set<std::string> legacyCTargets;
     std::map<std::string, std::optional<CStandard>> ownerCMinima;
+    const auto pathPlatform = targetToolchain ? native_source_platform_from_compiler_target(targetToolchain->compilerTarget) :
+        usage && !usage->compilerTarget.empty() ? native_source_platform_from_compiler_target(usage->compilerTarget) : native_host_source_platform();
     {
       std::map<std::pair<std::string, fs::path>, NativeProject> projects;
       std::map<std::pair<std::string, fs::path>, std::shared_ptr<const NativeGenerationCatalog>> generationOwners;
@@ -3188,7 +3196,8 @@ namespace vix::engine::native
       {
         for (const auto &issue : validate_native_project(local).issues)
           invalid.issues.push_back(issue.message);
-        for (const auto &issue : validate_native_build_paths(local, key.second).issues)
+        for (const auto &issue : validate_native_build_paths(local, key.second, &pathPlatform,
+            ConditionalInputAvailability::deferred_to_native_plan).issues)
           invalid.issues.push_back(issue.message);
       }
     }

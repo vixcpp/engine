@@ -1,6 +1,7 @@
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include "NativeSourceSelectionInternal.hpp"
+#include "CompilerTargetName.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
@@ -21,7 +22,7 @@ namespace vix::engine::native
     }
     template<class T> bool overlaps(const std::vector<T> &a, const std::vector<T> &b) noexcept
     {
-      return a.empty() || b.empty() || std::any_of(a.begin(), a.end(), [&](T value) {
+      return a.empty() || b.empty() || std::any_of(a.begin(), a.end(), [&](const T &value) {
         return std::find(b.begin(), b.end(), value) != b.end();
       });
     }
@@ -38,8 +39,16 @@ namespace vix::engine::native
     if (!detail::valid_source_group_condition(group)) return std::nullopt;
     const auto os = matches(group.operatingSystems, platform.operatingSystem);
     const auto arch = matches(group.architectures, platform.architecture);
-    if ((os && !*os) || (arch && !*arch)) return false;
-    if (!os || !arch) return std::nullopt;
+    const std::optional<bool> triple = group.compilerTargets.empty() ? std::optional<bool>{true} :
+        !detail::valid_compiler_target_name(platform.compilerTarget) ? std::nullopt :
+        std::optional<bool>{std::any_of(group.compilerTargets.begin(), group.compilerTargets.end(), [&](const auto &value) {
+          return detail::compiler_target_name_parts(value) == detail::compiler_target_name_parts(platform.compilerTarget);
+        })};
+    const std::optional<bool> api = !group.minimumAndroidApi ? std::optional<bool>{true} :
+        !platform.androidApi || *platform.androidApi == 0 ? std::nullopt :
+        std::optional<bool>{*platform.androidApi >= *group.minimumAndroidApi};
+    if ((os && !*os) || (arch && !*arch) || (triple && !*triple) || (api && !*api)) return false;
+    if (!os || !arch || !triple || !api) return std::nullopt;
     return true;
   }
   NativeSourceSelection select_native_sources(const NativeTarget &target, const NativeSourcePlatform &platform)
@@ -52,7 +61,7 @@ namespace vix::engine::native
     {
       const auto matched = native_source_group_matches(group, platform);
       if (!matched)
-      { result.issues.push_back("source-group condition requires a valid, known target OS and architecture: " + target.name); return result; }
+      { result.issues.push_back("source-group condition requires valid, known target OS, architecture and declared compiler target/API facts: " + target.name); return result; }
       if (*matched) result.sources.insert(result.sources.end(), group.sources.begin(), group.sources.end());
     }
     std::set<std::string> seen;
@@ -74,7 +83,7 @@ namespace vix::engine::native
     result.target->platformRequirements.clear();
     for (const auto &requirements : target.platformRequirements)
     {
-      const auto matched = native_source_group_matches({{}, requirements.operatingSystems, requirements.architectures}, platform);
+      const auto matched = native_source_group_matches({{}, requirements.operatingSystems, requirements.architectures, requirements.compilerTargets, requirements.minimumAndroidApi}, platform);
       if (!matched)
       { result.issues.push_back("platform-requirements.when requires valid, known target platform facts: " + target.name); result.target.reset(); return result; }
       if (!*matched) continue;
@@ -93,25 +102,44 @@ namespace vix::engine::native
   {
     bool valid_source_group_condition(const NativeTarget::SourceGroup &group) noexcept
     {
-      return (!group.operatingSystems.empty() || !group.architectures.empty()) &&
+      if (group.compilerTargets.size() > 16) return false;
+      if (group.minimumAndroidApi && (*group.minimumAndroidApi == 0 || group.operatingSystems.size() != 1 ||
+          group.operatingSystems.front() != NativeOperatingSystem::android)) return false;
+      for (std::size_t index = 0; index < group.compilerTargets.size(); ++index)
+      {
+        const auto &value = group.compilerTargets[index];
+        if (!detail::valid_compiler_target_name(value)) return false;
+        for (std::size_t previous = 0; previous < index; ++previous)
+          if (detail::compiler_target_name_parts(group.compilerTargets[previous]) == detail::compiler_target_name_parts(value)) return false;
+      }
+      return (!group.operatingSystems.empty() || !group.architectures.empty() || !group.compilerTargets.empty()) &&
           group.operatingSystems.size() <= systems.size() && group.architectures.size() <= architectures.size() &&
           valid_axis(group.operatingSystems) && valid_axis(group.architectures);
     }
     bool source_group_conditions_overlap(const NativeTarget::SourceGroup &a, const NativeTarget::SourceGroup &b) noexcept
     { return valid_source_group_condition(a) && valid_source_group_condition(b) &&
-        overlaps(a.operatingSystems, b.operatingSystems) && overlaps(a.architectures, b.architectures); }
+        overlaps(a.operatingSystems, b.operatingSystems) && overlaps(a.architectures, b.architectures) &&
+        (a.compilerTargets.empty() || b.compilerTargets.empty() || std::any_of(a.compilerTargets.begin(), a.compilerTargets.end(), [&](const auto &left) {
+          return std::any_of(b.compilerTargets.begin(), b.compilerTargets.end(), [&](const auto &right) {
+            return detail::compiler_target_name_parts(left) == detail::compiler_target_name_parts(right);
+          });
+        })); }
     bool compile_test_has_single_platform_source(const NativeTarget &target)
     {
       if (target.sourceGroups.empty()) return target.sources.size() + target.configuredSources.size() + target.generatedSources.size() == 1;
       if (target.sourceGroups.size() > 256) return false;
-      bool some = false;
-      for (const auto system : systems)
-        for (const auto architecture : architectures)
-        {
-          const auto selected = select_native_sources(target, {system, architecture});
-          if (!selected.valid() || selected.sources.size() + target.configuredSources.size() + target.generatedSources.size() > 1) return false;
-          some = some || !selected.sources.empty() || !target.configuredSources.empty() || !target.generatedSources.empty();
-        }
+      const auto fixed = target.sources.size() + target.configuredSources.size() + target.generatedSources.size();
+      if (fixed > 1) return false;
+      bool some = fixed != 0;
+      for (std::size_t index = 0; index < target.sourceGroups.size(); ++index)
+      {
+        const auto &group = target.sourceGroups[index];
+        if (!valid_source_group_condition(group) || group.sources.size() > 1 || (fixed && !group.sources.empty())) return false;
+        if (group.sources.empty()) continue;
+        some = true;
+        for (std::size_t previous = 0; previous < index; ++previous)
+          if (!target.sourceGroups[previous].sources.empty() && source_group_conditions_overlap(group, target.sourceGroups[previous])) return false;
+      }
       return some;
     }
   }

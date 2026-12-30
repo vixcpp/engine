@@ -3,6 +3,7 @@
 #include "CompilerProbeInputs.hpp"
 #include "CompilerDriverCommand.hpp"
 #include "AndroidSdkLayout.hpp"
+#include "CompilerTargetName.hpp"
 #include "NativePlatformEnvironment.hpp"
 #include "NativeLtoTools.hpp"
 #include "CompilerToolQueryDirectory.hpp"
@@ -90,10 +91,7 @@ namespace vix::engine::native
     NativeSourcePlatform native_source_platform_from_compiler_target(std::string_view triple)
     {
       NativeSourcePlatform result;
-      if (triple.empty() || triple.size() > 256 || triple.front() == '-' || triple.back() == '-' || triple.find("--") != std::string_view::npos || !std::all_of(triple.begin(), triple.end(), [](char value) {
-          return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') ||
-              (value >= '0' && value <= '9') || value == '_' || value == '-' || value == '.' || value == '+';
-        })) return result;
+      if (!detail::valid_compiler_target_name(triple)) return result;
       const auto separator = triple.find('-');
       if (separator == std::string_view::npos) return result;
       const auto architecture = triple.substr(0, separator);
@@ -152,6 +150,8 @@ namespace vix::engine::native
         offset = end + 1;
       }
       if (conflict) result.operatingSystem.reset();
+      if (result.operatingSystem && result.architecture) result.compilerTarget = triple;
+      if (result.operatingSystem == NativeOperatingSystem::android) result.androidApi = detail::android_target_api(triple);
       return result;
     }
 
@@ -161,19 +161,7 @@ namespace vix::engine::native
       const auto right = native_source_platform_from_compiler_target(observed);
       if (!left.operatingSystem || !left.architecture || left.operatingSystem != right.operatingSystem ||
           left.architecture != right.architecture) return false;
-      const auto normalized = [](std::string_view triple) {
-        const auto first = triple.find('-');
-        const auto remaining = triple.substr(first + 1);
-        const auto next = remaining.find('-');
-        if (next == remaining.npos) return std::string{triple};
-        const auto token = remaining.substr(0, next);
-        // Only syntactically conventional vendor positions are omitted. Do
-        // not normalize CPU variants or infer equivalence between runtimes.
-        if (token == "unknown" || token == "none" || token == "pc" || token == "apple" || token == "w64")
-          return std::string{triple.substr(0, first + 1)} + std::string{remaining.substr(next + 1)};
-        return std::string{triple};
-      };
-      return normalized(declared) == normalized(observed);
+      return detail::compiler_target_names_equivalent(declared, observed);
     }
 
     static bool native_data_layout_matches(const NativeToolchainIdentity &identity, const NativeSourcePlatform &platform)

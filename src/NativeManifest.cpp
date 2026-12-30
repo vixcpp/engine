@@ -2,6 +2,8 @@
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/detail/ManifestReader.hpp>
+#include "CompilerTargetName.hpp"
+#include <algorithm>
 #include <limits>
 namespace vix::engine::native
 {
@@ -172,11 +174,14 @@ namespace vix::engine::native
     }
 
     void parse_platform_condition(const Node &condition, const std::string &field,
-        std::vector<NativeOperatingSystem> &systems, std::vector<NativeArchitecture> &architectures)
+        std::vector<NativeOperatingSystem> &systems, std::vector<NativeArchitecture> &architectures,
+        std::vector<std::string> *compilerTargets = nullptr, std::optional<unsigned> *minimumAndroidApi = nullptr)
     {
       NativeTarget::SourceGroup result;
       const auto &when = as_table(condition, field + ".when");
-      strict_keys(when, {"os", "architecture"}, field + ".when");
+      if (minimumAndroidApi) strict_keys(when, {"os", "architecture", "triple", "android-api-min"}, field + ".when");
+      else if (compilerTargets) strict_keys(when, {"os", "architecture", "triple"}, field + ".when");
+      else strict_keys(when, {"os", "architecture"}, field + ".when");
       for (const auto key : {"os", "architecture"})
         if (const auto *node = when.get(key))
         {
@@ -204,8 +209,37 @@ namespace vix::engine::native
             }
           }
         }
-      if (result.operatingSystems.empty() && result.architectures.empty())
-        fail(ParseErrorCode::invalid_value, field + ".when", "a condition requires an OS or architecture selection", &condition);
+      if (compilerTargets)
+        if (const auto *node = when.get("triple"))
+        {
+          const auto name = field + ".when.triple";
+          const auto &values = as_array(*node, name);
+          if (values.empty() || values.size() > 16)
+            fail(ParseErrorCode::invalid_value, name, "a triple condition requires 1 to 16 distinct target spellings", node);
+          for (const auto &entry : values)
+          {
+            auto value = string_value(entry, name);
+            if (!detail::valid_compiler_target_name(value))
+              fail(ParseErrorCode::invalid_value, name, "expected a bounded literal compiler target triple", &entry);
+            if (std::any_of(compilerTargets->begin(), compilerTargets->end(), [&](const auto &previous) {
+                  return detail::compiler_target_name_parts(previous) == detail::compiler_target_name_parts(value);
+                }))
+              fail(ParseErrorCode::invalid_value, name, "duplicate or equivalent compiler target triple", &entry);
+            compilerTargets->push_back(std::move(value));
+          }
+        }
+      if (minimumAndroidApi)
+        if (const auto *node = when.get("android-api-min"))
+        {
+          const auto name = field + ".when.android-api-min";
+          *minimumAndroidApi = static_cast<unsigned>(bounded_integer(*node, 1, std::numeric_limits<unsigned>::max(), name));
+          if (result.operatingSystems != std::vector<NativeOperatingSystem>{NativeOperatingSystem::android})
+            fail(ParseErrorCode::invalid_value, name, "android-api-min requires os = ['android']", node);
+        }
+      if (result.operatingSystems.empty() && result.architectures.empty() && (!compilerTargets || compilerTargets->empty()))
+        fail(ParseErrorCode::invalid_value, field + ".when", compilerTargets ?
+            "a condition requires an OS, architecture or compiler triple selection" :
+            "a condition requires an OS or architecture selection", &condition);
       systems = std::move(result.operatingSystems);
       architectures = std::move(result.architectures);
     }
@@ -410,7 +444,7 @@ namespace vix::engine::native
           [&](const Table &group, const std::string &field) {
             strict_keys(group, {"when", "includes", "definitions", "system", "compile"}, field);
             NativePlatformRequirements requirements;
-            parse_platform_condition(required(group, "when", field), field, requirements.operatingSystems, requirements.architectures);
+            parse_platform_condition(required(group, "when", field), field, requirements.operatingSystems, requirements.architectures, &requirements.compilerTargets, &requirements.minimumAndroidApi);
             requirements.includes = include_requirements(group, field);
             requirements.definitions = definitions(group, field);
             requirements.systemRequirements = system_requirements(group, field);
@@ -450,7 +484,7 @@ namespace vix::engine::native
             strict_keys(group, {"sources", "when"}, field);
             NativeTarget::SourceGroup result;
             result.sources = string_array(required(group, "sources", field), field + ".sources");
-            parse_platform_condition(required(group, "when", field), field, result.operatingSystems, result.architectures);
+            parse_platform_condition(required(group, "when", field), field, result.operatingSystems, result.architectures, &result.compilerTargets, &result.minimumAndroidApi);
             return result;
           });
       if (const auto standard = optional_string(table, "cxx-standard", path))

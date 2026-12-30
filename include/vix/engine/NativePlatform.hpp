@@ -18,6 +18,10 @@ namespace vix::engine::native
   {
     std::optional<NativeOperatingSystem> operatingSystem;
     std::optional<NativeArchitecture> architecture;
+    // Exact caller-supplied or compiler-observed spelling; empty is unknown.
+    // OS/architecture alone cannot establish a WASI environment or target ABI.
+    std::string compilerTarget{};
+    std::optional<unsigned> androidApi{};
   };
   [[nodiscard]] std::string native_platform_identity();
   [[nodiscard]] NativeSourcePlatform native_host_source_platform();

@@ -12,6 +12,7 @@
 #include <map>
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cctype>
 #include <iterator>
 #include <unordered_map>
@@ -198,10 +199,19 @@ namespace vix::engine::native
           if (normalized.empty()) add(result, ProjectValidationCode::invalid_path, target.name, "source must be a normalized project-relative path that stays within the project root");
           else if (!sources.insert(normalized).second) add(result, ProjectValidationCode::duplicate_source, target.name, "duplicate normalized source path: " + normalized);
         }
-        std::map<std::string, std::vector<const NativeTarget::SourceGroup *>> conditionalSources;
+        std::map<std::string, std::bitset<256>> conditionalSources;
         if (target.sourceGroups.size() <= 256)
         {
-          for (const auto &group : target.sourceGroups)
+          // Compare bounded predicates once, rather than revalidating every
+          // triple list for every source repeated across platform providers.
+          std::array<std::bitset<256>, 256> overlaps;
+          for (std::size_t index = 0; index < target.sourceGroups.size(); ++index)
+            for (std::size_t previous = 0; previous <= index; ++previous)
+              if (detail::source_group_conditions_overlap(target.sourceGroups[index], target.sourceGroups[previous]))
+              { overlaps[index].set(previous); overlaps[previous].set(index); }
+          for (std::size_t index = 0; index < target.sourceGroups.size(); ++index)
+          {
+            const auto &group = target.sourceGroups[index];
             for (const auto &source : group.sources)
             {
               const auto normalized = normalize_project_relative_path(source);
@@ -210,12 +220,11 @@ namespace vix::engine::native
               if (sources.contains(normalized))
                 add(result, ProjectValidationCode::duplicate_source, target.name, "conditional source duplicates an unconditional source: " + normalized);
               auto &previous = conditionalSources[normalized];
-              if (std::any_of(previous.begin(), previous.end(), [&](const auto *other) {
-                    return detail::source_group_conditions_overlap(group, *other);
-                  }))
+              if ((previous & overlaps[index]).any())
                 add(result, ProjectValidationCode::duplicate_source, target.name, "conditional source groups overlap for source: " + normalized);
-              previous.push_back(&group);
+              previous.set(index);
             }
+          }
         }
         if (target.artifact && normalize_project_relative_path(*target.artifact).empty())
           add(result, ProjectValidationCode::invalid_path, target.name + ".artifact",
@@ -347,9 +356,9 @@ namespace vix::engine::native
       {
         const auto &requirements = target.platformRequirements[index];
         const auto field = target.name + ".platform-requirements[" + std::to_string(index) + "]";
-        if (!detail::valid_source_group_condition({{}, requirements.operatingSystems, requirements.architectures}))
+        if (!detail::valid_source_group_condition({{}, requirements.operatingSystems, requirements.architectures, requirements.compilerTargets, requirements.minimumAndroidApi}))
           add(result, ProjectValidationCode::invalid_source_condition, field + ".when",
-              "platform requirements need known, unique OS/architecture values and at least one condition");
+              "platform requirements need bounded, unique OS/architecture/triple values and valid Android API constraints");
         if (requirements.includes.empty() && requirements.definitions.empty() && requirements.systemRequirements.empty() && requirements.compileRequirements.empty())
           add(result, ProjectValidationCode::invalid_compile_requirement, field, "a platform requirement group must declare usage requirements");
         validate_usage(result, format, target.kind, target.artifact.has_value(), field, requirements);
@@ -470,7 +479,7 @@ namespace vix::engine::native
           if (group.sources.empty())
             add(result, ProjectValidationCode::invalid_target_sources, target.name + ".source-groups", "source groups require a nonempty source list");
           if (!detail::valid_source_group_condition(group))
-            add(result, ProjectValidationCode::invalid_source_condition, target.name + ".source-groups.when", "source groups require known, unique OS/architecture values and at least one condition");
+            add(result, ProjectValidationCode::invalid_source_condition, target.name + ".source-groups.when", "source groups require bounded, unique OS/architecture/triple values and valid Android API constraints");
         }
       }
       auto requirements = validate_native_usage_requirements(target, project.format);
@@ -714,9 +723,11 @@ namespace vix::engine::native
                                                  const std::filesystem::path &projectRoot,
                                                  bool requireExistingSources,
                                                  const NativeSourcePlatform *platform,
-                                                 bool requireImports)
+                                                 bool requireImports, ConditionalInputAvailability conditional)
   {
     ProjectValidationResult result;
+    if (conditional != ConditionalInputAvailability::selected_platform && conditional != ConditionalInputAvailability::deferred_to_native_plan)
+    { add(result, ProjectValidationCode::invalid_source_condition, "source-groups", "unknown conditional input availability policy"); return result; }
     std::error_code ec;
     const auto root = std::filesystem::weakly_canonical(projectRoot, ec);
     if (ec)
@@ -775,10 +786,17 @@ namespace vix::engine::native
       bool active = true;
       if (!generator.operatingSystems.empty() || !generator.architectures.empty())
       {
-        if (!platform && !host) host = native_host_source_platform();
-        const auto selected = native_source_group_matches({{}, generator.operatingSystems, generator.architectures}, platform ? *platform : *host);
-        if (!selected) add(result, ProjectValidationCode::invalid_generator, "generators." + generator.name + ".when", "generator selection requires known target platform facts");
-        active = selected.value_or(false);
+        const NativeTarget::SourceGroup condition{{}, generator.operatingSystems, generator.architectures};
+        if (!detail::valid_source_group_condition(condition))
+          add(result, ProjectValidationCode::invalid_generator, "generators." + generator.name + ".when", "invalid generator platform condition");
+        active = false;
+        if (conditional == ConditionalInputAvailability::selected_platform)
+        {
+          if (!platform && !host) host = native_host_source_platform();
+          const auto selected = native_source_group_matches(condition, platform ? *platform : *host);
+          if (!selected) add(result, ProjectValidationCode::invalid_generator, "generators." + generator.name + ".when", "generator selection requires known target platform facts");
+          active = selected.value_or(false);
+        }
       }
       for (const auto &input : generator.inputs)
         if (!input.path.empty()) check(input.path, true, "generators." + generator.name + ".inputs", "generator input", active);
@@ -796,12 +814,19 @@ namespace vix::engine::native
       { add(result, ProjectValidationCode::invalid_source_condition, target.name, "a target supports at most 256 source groups"); continue; }
       for (const auto &group : target.sourceGroups)
       {
-        if (!platform && !host) host = native_host_source_platform();
-        const auto selected = native_source_group_matches(group, platform ? *platform : *host);
-        if (!selected)
-        { add(result, ProjectValidationCode::invalid_source_condition, target.name, "source-group selection requires known target platform facts"); continue; }
+        if (!detail::valid_source_group_condition(group))
+        { add(result, ProjectValidationCode::invalid_source_condition, target.name, "invalid source-group condition"); continue; }
+        bool required = false;
+        if (conditional == ConditionalInputAvailability::selected_platform)
+        {
+          if (!platform && !host) host = native_host_source_platform();
+          const auto selected = native_source_group_matches(group, platform ? *platform : *host);
+          if (!selected)
+          { add(result, ProjectValidationCode::invalid_source_condition, target.name, "source-group selection requires known target platform facts"); continue; }
+          required = *selected;
+        }
         for (const auto &source : group.sources)
-          check(source, true, target.name + ".source-groups", "source", *selected);
+          check(source, true, target.name + ".source-groups", "source", required);
       }
       if (target.artifact) check(*target.artifact, true, target.name + ".artifact", "imported artifact", requireImports);
       if (target.runtime && target.runtime->file) check(*target.runtime->file, true, target.name + ".runtime.file", "imported runtime", requireImports);
@@ -817,11 +842,11 @@ namespace vix::engine::native
 
   ProjectValidationResult validate_native_project_paths(const NativeProject &project,
       const std::filesystem::path &root, bool requireExistingSources,
-      const NativeSourcePlatform *platform)
-  { return validate_native_paths_impl(project, root, requireExistingSources, platform, true); }
+      const NativeSourcePlatform *platform, ConditionalInputAvailability conditional)
+  { return validate_native_paths_impl(project, root, requireExistingSources, platform, true, conditional); }
 
   ProjectValidationResult validate_native_build_paths(const NativeProject &project,
-      const std::filesystem::path &root, const NativeSourcePlatform *platform)
-  { return validate_native_paths_impl(project, root, true, platform, false); }
+      const std::filesystem::path &root, const NativeSourcePlatform *platform, ConditionalInputAvailability conditional)
+  { return validate_native_paths_impl(project, root, true, platform, false, conditional); }
 
 }

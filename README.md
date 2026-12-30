@@ -144,11 +144,14 @@ The triple does not install a compiler, inject opaque target flags or select a
 runner. Both selected target drivers must match that triple, allowing only
 conventional optional vendor spelling differences. Architecture, ABI, Android
 API and WASI environment remain significant; contexts use observed target facts.
-Their
-source groups, language discovery, platform requirements and generator
+Their source groups, language discovery, platform requirements and generator
 conditions use target facts. Host tools keep their own host compiler, profile
 and context; target artifacts are never run by `build`. An explicit assertion
 matching an already selected host compiler retains the compatible host context.
+`request.host.targetTriple` supplies a separate native-host assertion when host
+sources require compiler-target predicates. It must match the observed host
+compiler and the running Engine's OS and architecture; it cannot select a
+foreign executable for use as a host generator.
 Compiler observations also retain pointer/`long` widths, character bit width,
 byte order and the reported ARM calling convention. These data-layout facts
 participate in toolchain and build-context identities. Host-tool admission
@@ -1143,7 +1146,23 @@ A group requires nonempty sources and at least one predicate. `os` accepts
 `arm64` is an input alias for `aarch64`. Values on one axis are alternatives;
 different axes must both match. Empty explicit lists, unknown values, duplicate
 values, unknown fields, and conditions outside format 2 are rejected. There
-are at most 256 groups per target.
+are at most 256 groups per target. Source groups and platform usage requirements
+also accept `triple = ["wasm32-wasip2"]`: 1 to 16 distinct compiler-target
+spellings, each at most 256 ASCII bytes. Matching uses the same nominal
+equivalence as Engine's selected-tool validation: one conventional vendor token
+(`unknown`, `none`, `pc`, `apple` or `w64`) may be omitted. CPU variants, OS
+versions, ABI, Android API and WASI environment remain significant. Equivalent
+entries are duplicates; `wasm32-wasip2` also matches `wasm32-unknown-wasip2`.
+This spelling equivalence does not establish SDK/runtime compatibility. A generic
+`os = ["wasi"]` is insufficient to select a Preview 2-only implementation.
+
+Android source groups and platform usage requirements may additionally declare
+`when = { os = ["android"], android-api-min = 21 }`. The positive unsigned API
+minimum requires exactly the Android OS condition. It compares the supplied
+Android API fact, derived from an explicit compiler target's API suffix; a
+missing level remains unknown. The selected compiler must still match the
+request, and SDK/runtime input validation remains mandatory. This predicate
+neither provisions nor authenticates an SDK and does not qualify a device.
 
 Unconditional sources come first, followed by matched groups in declaration
 order. Source order remains significant. A path cannot occur unconditionally
@@ -1166,15 +1185,26 @@ required facts produce an incomplete-selection error; they are not guessed.
 A known exclusion on another axis suffices to exclude a group. The host helper
 uses Engine's canonical platform identity, including distinct Android and WASI
 identities. Compiler triples require toolchain resolution; the identity decoder
-is not a triple parser.
+is not a triple parser. `native_source_platform_from_compiler_target` preserves
+the supplied triple in the returned facts. An Engine request with triple-based
+conditions must provide `targetTriple` when the required fact is not otherwise
+available; Engine verifies the selected compiler against that assertion before
+execution. Workspace loading accepts the same explicit platform for source-path
+checks. Declared facts alone do not authenticate a compiler, SDK or source tree.
+During build graph loading, conditional-source presence checks are deferred
+until the planner knows each target's host or target role. Every declared path
+still undergoes syntax and containment checks. Selected inputs must exist as
+regular files before compilation, including dependencies of host generators.
+Standalone path-validation APIs retain their strict selected-platform default.
 
 Ordinary native builds apply their verified host platform. An explicit Engine
 cross request applies the selected target compiler's platform instead. Source
 selection alone does not establish platform execution support. Explicit Windows, macOS,
 Android, and WASI contexts can be analyzed independently; executing native builds
 on those platforms still requires their toolchain qualification. These source
-groups currently support OS and architecture predicates, without profile,
-compiler, feature, ABI, or expression evaluation.
+groups support OS, architecture and nominal target-triple predicates, without
+profile, compiler-family, inferred ABI or expression evaluation. Generator
+conditions retain their OS/architecture contract; they do not accept `triple`.
 
 ## Compilation Tests
 
@@ -1466,7 +1496,8 @@ requirements and do not receive RTTI/exception compiler flags.
 `warnings` accepts `default`, `strict`, or `omit`. The last omits Vix's default warning groups;
 it does not suppress the compiler's own diagnostics. Strict mode additionally
 enables conversion, shadowing, unused-parameter, non-virtual-destructor (C++),
-and pedantic warnings. `warnings-as-errors` explicitly requests `-Werror` or
+and pedantic warnings. GNU-compatible strict commands also enable full format
+checking with `-Wformat=2`. `warnings-as-errors` explicitly requests `-Werror` or
 `-Wno-error`; source attributes, pragmas and category-specific policies retain
 their compiler-defined semantics. Warning policies can be shared explicitly
 through interface targets. Inherited policies combine deterministically

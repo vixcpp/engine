@@ -150,3 +150,21 @@ compile = { private = { assertions = true } }
 name = "diagnostics-consumer-test"
 target = "diagnostics-consumer-test"
 timeout-ms = 30000
+
+[[targets]]
+name = "compiler-target-condition-test"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeCompilerTargetConditionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "compiler-target-condition-test"
+target = "compiler-target-condition-test"
+timeout-ms = 120000

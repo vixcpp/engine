@@ -15,6 +15,9 @@ namespace vix::engine
     std::optional<native::NativeToolchainEnvironment> environment;
     // Explicit host SDK root, independent of the target request's sysroot.
     std::filesystem::path sysroot{};
+    // Optional native-host assertion for compiler-target source predicates.
+    // It must match the observed host compiler; it cannot select a foreign host.
+    std::optional<std::string> targetTriple{};
   };
   struct NativeBuildRequest
   {

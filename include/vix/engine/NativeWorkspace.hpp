@@ -2,6 +2,7 @@
 #define VIX_ENGINE_NATIVE_WORKSPACE_HPP
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include <vix/engine/NativeManifest.hpp>
+#include <vix/engine/NativeValidation.hpp>
 #include <map>
 #include <set>
 #include <vector>
@@ -64,15 +65,21 @@ namespace vix::engine::native
 
   // root must be the unmodified observation from read_native_project. Takes
   // ownership to keep its parsed data stable during member resolution.
+  // An optional explicit platform selects conditional source-path checks;
+  // it is caller evidence, not authentication of a compiler or target SDK.
   [[nodiscard]] NativeWorkspaceLoadResult resolve_native_workspace(NativeWorkspaceProject root,
-      const process::ObservationOptions *observation = nullptr);
+      const process::ObservationOptions *observation = nullptr,
+      const NativeSourcePlatform *platform = nullptr,
+      ConditionalInputAvailability conditional = ConditionalInputAvailability::selected_platform);
 
   // Loads a flat, local, package-free workspace without processes or network.
   // Members must remain physically inside its root. The caller owns returned
   // models and must bind configurationInputs to any subsequent build plan.
   [[nodiscard]] NativeWorkspaceLoadResult load_native_workspace(
       const std::filesystem::path &root,
-      const process::ObservationOptions *observation = nullptr);
+      const process::ObservationOptions *observation = nullptr,
+      const NativeSourcePlatform *platform = nullptr,
+      ConditionalInputAvailability conditional = ConditionalInputAvailability::selected_platform);
 
   // Task and publication IDs remain internal. Artifact identities and the
   // selected-target label expose source-level names to all frontends.

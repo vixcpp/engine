@@ -404,6 +404,8 @@ namespace vix::engine
       const bool workspaceDeclared = !result.project.members.empty() || std::any_of(result.project.targets.begin(), result.project.targets.end(),
           [](const auto &target) { return !target.localUses.empty(); });
       const bool featuresInWorkspace = workspaceDeclared && native::has_native_feature_configuration(result.project);
+      const auto sourcePlatform = request.targetTriple
+          ? native::native_source_platform_from_compiler_target(*request.targetTriple) : native::native_host_source_platform();
       if (!featuresInWorkspace && native::has_native_feature_configuration(result.project))
       {
         auto configured = native::configure_native_features(result.project);
@@ -412,7 +414,8 @@ namespace vix::engine
       }
       if (!featuresInWorkspace)
       {
-        const auto paths = native::validate_native_build_paths(result.project, root);
+        const auto paths = native::validate_native_build_paths(result.project, root, &sourcePlatform,
+            native::ConditionalInputAvailability::deferred_to_native_plan);
         if (!paths.valid())
         { constraint_failure(result, paths); return result; }
       }
@@ -428,7 +431,8 @@ namespace vix::engine
         if (!request.resolvedTargets.empty())
         { fail(result, "local workspace loading cannot be combined with an external dependency graph", ExecutionStatus::Unsupported, 2); return result; }
         auto loaded = native::resolve_native_workspace(
-            {".", root, result.project, documentIdentity, manifestBytes}, &observation);
+            {".", root, result.project, documentIdentity, manifestBytes}, &observation, &sourcePlatform,
+            native::ConditionalInputAvailability::deferred_to_native_plan);
         if (loaded.cancelled)
         { fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130); return result; }
         if (!loaded.valid())
@@ -471,8 +475,6 @@ namespace vix::engine
         { fail(result, "compiler-check test registration was not found", ExecutionStatus::Unsupported, 2); return result; }
         requestedTarget = compileTest->target;
       }
-      const auto sourcePlatform = request.targetTriple
-          ? native::native_source_platform_from_compiler_target(*request.targetTriple) : native::native_host_source_platform();
       const bool foreignIntermediate = sourcePlatform.operatingSystem &&
           sourcePlatform.operatingSystem != native::NativeOperatingSystem::linux_;
       if (const auto issue = native::gnu_native_target_capability_issue(sourcePlatform, request.controls, request.diagnosticMode, compileTest.has_value()); !issue.empty())

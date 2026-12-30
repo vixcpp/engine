@@ -161,6 +161,7 @@ expected-diagnostic="source_group_negative"
     write(root / "c-main.c", "int main(void){return 53;}\n");
     write(root / "negative.cpp", "static_assert(false,\"source_group_negative\");\n");
     NativeBuildRequest request; request.projectRoot = root; request.profile = "release";
+    request.jobs = 1;
     request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
     Engine engine;
     const auto initial = engine.build(request); check(initial); run(initial, "app", 41);
@@ -201,6 +202,7 @@ expected-diagnostic="source_group_negative"
     write(root / "core.c", "int libvalue(void){return 13;}\n");
     write(root / "main.cpp", "extern \"C\" int libvalue(void); int main(){return libvalue();}\n");
     NativeBuildRequest request; request.projectRoot = root; request.profile = "release";
+    request.jobs = 1;
     request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
     const auto initial = Engine{}.build(request); check(initial); run(initial, "app", 13);
     const auto date = fs::last_write_time(root / "core.c");

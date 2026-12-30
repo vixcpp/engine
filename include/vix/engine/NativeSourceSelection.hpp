@@ -8,6 +8,8 @@
 namespace vix::engine::native
 {
   // Explicit target facts, not an inference that the host and target agree.
+  // Triple predicates use Engine's existing nominal vendor equivalence, without
+  // inferring CPU, OS version, ABI, Android API or WASI-environment compatibility.
   // nullopt means the condition cannot be decided from the supplied facts.
   // A known mismatching axis excludes the group even if another is unknown.
   [[nodiscard]] std::optional<bool> native_source_group_matches(
