@@ -66,6 +66,11 @@ namespace vix::engine::native
   // without implying linkage. Disassembly alone retains final-artifact semantics.
   [[nodiscard]] bool native_disassembly_uses_objects(const NativeBuildControls &controls) noexcept;
   [[nodiscard]] std::string native_build_controls_issue(const NativeBuildControls &controls);
+  // Dispatch an already observed compiler command dialect. Validation is pure;
+  // availability of tools, SDKs, sanitizers and output backends is checked by
+  // the build planner. Unknown dialects are never treated as GNU implicitly.
+  [[nodiscard]] std::string native_toolchain_build_controls_issue(const NativeBuildControls &controls,
+      SanitizerMode mode, std::string_view compilerFamily);
   // Pure capability validation of the current GCC/Clang backend, before
   // starting host tools or generators. Target-specific requirements follow
   // normal target resolution; no process or filesystem read occurs here.

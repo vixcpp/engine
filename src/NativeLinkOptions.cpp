@@ -3,6 +3,8 @@
 #include <initializer_list>
 #include <string_view>
 #include <utility>
+#include <charconv>
+#include <cstdint>
 
 namespace vix::engine
 {
@@ -18,6 +20,78 @@ namespace vix::engine
           std::to_string(argument + 1) +
           "; declare file and library inputs as native targets instead of raw flags"};
     }
+  }
+
+  std::optional<NativeLinkOptionIssue> validate_msvc_native_link_options(const std::vector<std::string> &arguments)
+  {
+    const auto rejected = [](std::size_t index) {
+      return NativeLinkOptionIssue{index, "unsupported or untracked MSVC link option at argument " + std::to_string(index + 1) +
+          "; declare native library inputs and use Engine profiles/emission for output controls"};
+    };
+    if (arguments.size() > 4096) return rejected(4096);
+    const auto decimal = [](std::string_view value, std::uint32_t maximum) {
+      std::uint32_t number = 0;
+      const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
+      return !value.empty() && parsed.ec == std::errc{} && parsed.ptr == value.data() + value.size() && number <= maximum;
+    };
+    std::size_t bytes = 0;
+    for (std::size_t index = 0; index < arguments.size(); ++index)
+    {
+      const auto &argument = arguments[index];
+      if (argument.empty() || argument.size() > 1024 * 1024 - bytes ||
+          std::any_of(argument.begin(), argument.end(), [](unsigned char value) { return value < 32 || value == 127; })) return rejected(index);
+      bytes += argument.size();
+      std::string option = argument;
+      if (option.front() == '-') option.front() = '/';
+      for (auto &value : option) if (value >= 'a' && value <= 'z') value = static_cast<char>(value - 'a' + 'A');
+      if (one_of(option, {"/NOLOGO", "/WX", "/WX:NO", "/INCREMENTAL:NO", "/DYNAMICBASE", "/DYNAMICBASE:NO",
+          "/NXCOMPAT", "/NXCOMPAT:NO", "/HIGHENTROPYVA", "/HIGHENTROPYVA:NO", "/FIXED", "/FIXED:NO",
+          "/LARGEADDRESSAWARE", "/LARGEADDRESSAWARE:NO", "/NODEFAULTLIB"})) continue;
+      if (option.starts_with("/NODEFAULTLIB:") && option.size() > 14 &&
+          option.find_first_of("/\\\"", 14) == option.npos) continue;
+      if (option.starts_with("/OPT:"))
+      {
+        std::string_view remaining{option}; remaining.remove_prefix(5);
+        bool valid = !remaining.empty();
+        while (valid)
+        {
+          const auto comma = remaining.find(','); const auto part = remaining.substr(0, comma);
+          valid = one_of(part, {"REF", "NOREF", "ICF", "NOICF", "LBR", "NOLBR"}) ||
+              (part.starts_with("ICF=") && decimal(part.substr(4), 0xffffffffu));
+          if (comma == remaining.npos) break;
+          remaining.remove_prefix(comma + 1);
+        }
+        if (valid) continue;
+      }
+      if (option.starts_with("/WX:") && option.size() > 4)
+      {
+        std::string_view remaining{option}; remaining.remove_prefix(4);
+        bool valid = true;
+        while (valid)
+        {
+          const auto comma = remaining.find(','); const auto part = remaining.substr(0, comma);
+          valid = part.size() == 4 && part.front() == '4' && decimal(part, 4999);
+          if (comma == remaining.npos) break;
+          remaining.remove_prefix(comma + 1);
+        }
+        if (valid) continue;
+      }
+      if (option.starts_with("/SUBSYSTEM:"))
+      {
+        auto remaining = std::string_view{option}.substr(11);
+        const auto comma = remaining.find(','); const auto name = remaining.substr(0, comma);
+        if (name == "CONSOLE" || name == "WINDOWS")
+        {
+          if (comma == remaining.npos) continue;
+          remaining.remove_prefix(comma + 1);
+          const auto dot = remaining.find('.');
+          if (decimal(remaining.substr(0, dot), 65535) &&
+              (dot == remaining.npos || decimal(remaining.substr(dot + 1), 65535))) continue;
+        }
+      }
+      return rejected(index);
+    }
+    return std::nullopt;
   }
 
   std::optional<NativeLinkOptionIssue> validate_gnu_native_link_options(

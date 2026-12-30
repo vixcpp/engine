@@ -542,6 +542,14 @@ impersonation and AppContainer execution are explicitly unsupported for this
 observation backend; a child compiler uses the primary process token. Unknown
 or inaccessible security metadata fails observation instead of implying trust.
 
+`native_toolchain_build_controls_issue` dispatches an observed compiler dialect
+without treating MSVC arguments as GNU options. The MSVC LINK validator admits
+bounded scalar tuning such as `/OPT`, `/WX`, desktop `/SUBSYSTEM` and mitigation
+switches. Undeclared libraries/search paths, response files, target selection,
+LTCG, debug sidecars and output controls remain outside raw argument admission.
+Sanitizer argument policy is separate from actual SDK/runtime availability.
+These pure checks do not establish an operational Windows final-link backend.
+
 On Windows, the compiler identity observer uses an owned metadata translation
 unit, `sourceDependencies` 1.2 and a produced COFF object. Two successful
 observations must agree on compiler facts, header bytes and lookup bindings;

@@ -19,5 +19,10 @@ namespace vix::engine
   // dependency or replace the artifact/publication mode. No process or I/O.
   [[nodiscard]] std::optional<NativeLinkOptionIssue> validate_gnu_native_link_options(
       const std::vector<std::string> &arguments);
+  // MSVC LINK tuning only. Tool/target selection, output files, incremental
+  // databases and undeclared library/script inputs remain Engine-controlled.
+  // This validates argument syntax, not the selected SDK/linker's capabilities.
+  [[nodiscard]] std::optional<NativeLinkOptionIssue> validate_msvc_native_link_options(
+      const std::vector<std::string> &arguments);
 }
 #endif

@@ -980,7 +980,8 @@ namespace vix::engine::native
     { plan.issues.push_back(issue); return plan; }
     if (compileTest && !controls.empty())
     { plan.issues.push_back("registered compiler checks cannot override their emission or tool arguments"); return plan; }
-    if (const auto issue = gnu_native_build_controls_issue(controls, diagnostics); !issue.empty())
+    if (const auto issue = native_toolchain_build_controls_issue(controls, diagnostics,
+        targetToolchain ? targetToolchain->compilerFamily : "gcc"); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
     const auto selectedPlatform = targetToolchain ? native_source_platform_from_compiler_target(targetToolchain->compilerTarget) : native_host_source_platform();
     std::optional<detail::MsvcCompilerEnvironment> msvcEnvironment;

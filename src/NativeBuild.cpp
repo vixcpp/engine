@@ -523,7 +523,7 @@ namespace vix::engine
       if (const auto issue = native::native_toolchain_instrumentation_issue(tools, request.diagnosticMode); !issue.empty())
       { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       if (!request.controls.empty())
-        if (const auto issue = native::gnu_native_build_controls_issue(request.controls, request.diagnosticMode); !issue.empty())
+        if (const auto issue = native::native_toolchain_build_controls_issue(request.controls, request.diagnosticMode, tools.compilerFamily); !issue.empty())
         { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)

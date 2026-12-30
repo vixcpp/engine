@@ -5,6 +5,7 @@
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompilationPolicy.hpp>
 #include "NativeCompilerArguments.hpp"
+#include "MsvcNativeArguments.hpp"
 
 namespace vix::engine::native
 {
@@ -108,6 +109,21 @@ namespace vix::engine::native
         return "native linker arguments cannot add tool search roots or ambiguous relative tool paths; select a toolchain explicitly";
     for (const auto *arguments : {&controls.compilerArguments, &controls.linkerArguments})
       if (const auto issue = validate_gnu_sanitizer_options(mode, *arguments)) return std::string{sanitizer_option_issue_message(*issue)};
+    return {};
+  }
+  std::string native_toolchain_build_controls_issue(const NativeBuildControls &controls, SanitizerMode mode,
+      std::string_view compilerFamily)
+  {
+    if (compilerFamily == "gcc" || compilerFamily == "clang" || compilerFamily == "apple-clang")
+      return gnu_native_build_controls_issue(controls, mode);
+    if (compilerFamily != "msvc") return "unsupported native compiler command dialect";
+    if (const auto issue = native_build_controls_issue(controls); !issue.empty()) return issue;
+    if (!resolve_msvc_compilation_policy("debug", mode)) return "selected sanitizer policy is unsupported by the MSVC command dialect";
+    if (const auto parsed = detail::resolve_msvc_native_compiler_arguments(controls.compilerArguments, {}); !parsed.issue.empty()) return parsed.issue;
+    for (const auto &argument : controls.compilerArguments)
+      if ((argument == "/fsanitize=address" || argument == "-fsanitize=address") && mode != SanitizerMode::Address)
+        return "raw MSVC sanitizer option conflicts with the effective diagnostic mode";
+    if (const auto issue = validate_msvc_native_link_options(controls.linkerArguments)) return "linker arguments: " + issue->message;
     return {};
   }
   std::string gnu_native_target_capability_issue(const NativeSourcePlatform &platform,
