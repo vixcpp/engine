@@ -36,6 +36,13 @@ namespace vix::engine::native
     std::vector<NativeAppleBuildVersion> appleBuildVersions{};
     std::vector<NativeAppleLibraryReference> appleLibraries{};
   };
+  struct NativePeImage
+  {
+    bool dynamicLibrary{false};
+    std::optional<std::string> exportName{};
+    // Observed import and delay-import DLL names. Never opened by this reader.
+    std::vector<std::string> imports{};
+  };
   struct NativeArtifactInfo
   {
     std::vector<NativeMachineInfo> machines;
@@ -50,6 +57,7 @@ namespace vix::engine::native
     // never filesystem paths to open. Traditional .idata objects and PE import
     // tables require separate runtime analysis; this is not a complete closure.
     std::vector<std::string> coffImportLibraries{};
+    std::vector<NativePeImage> peImages{};
     // Raw .drectve sections, in object/archive-member order. These are owned
     // linker evidence, not commands to execute or an assertion that every
     // archive member will be selected. Preserve duplicates and original bytes;
@@ -62,6 +70,8 @@ namespace vix::engine::native
   // 256 distinct machine variants, 32 Apple platform facts, 16 MiB read.
   // WebAssembly: 65,536 sections/imports/memories, 4,096 bytes/import name.
   // COFF short imports: 4,096 bytes/string, 256 distinct DLL names.
+  // PE: 64 images, 65,536 sections, 64 data directories, 256 import names,
+  // 4,096 bytes/name and RVA-based delay imports; no loader/ABI simulation.
   // COFF: 65,536 section headers, 4,096 directive sections / 1 MiB combined
   // directive bytes, 4,096 bytes per indirect section name.
   // Mach-O: 256 library/path commands per variant, 4,096 bytes/string.

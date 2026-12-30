@@ -25,6 +25,11 @@ int main()
         "default-library order, duplication, quote boundaries, suppression or export evidence was lost");
     require(parsed.arguments.size() == 12 && parsed.arguments[1] == "/FAILIFMISMATCH:RuntimeLibrary=MD_DynamicRelease" &&
         parsed.arguments[7] == "/EXPORT:@fastcall@8", "compatibility or decorated symbol evidence was rewritten or misclassified as a response file");
+    const auto inference = d::interpret_msvc_coff_link_evidence({"/INFERASANLIBS"});
+    require(inference.valid() && inference.addressRuntimeInference == true &&
+        d::interpret_msvc_coff_link_evidence({"/INFERASANLIBS:NO"}).addressRuntimeInference == false &&
+        !d::interpret_msvc_coff_link_evidence({"/INFERASANLIBS /INFERASANLIBS:NO"}).valid(),
+        "object sanitizer inference was lost or conflicting evidence was silently accepted");
     const auto paths = d::interpret_msvc_coff_link_evidence({"/DEFAULTLIB:\"C:\\SDK files\\runtime.lib\" /DEFAULTLIB:\"..\\libraries\\part.lib\""});
     require(paths.valid() && paths.defaultLibraries == std::vector<std::string>{"C:\\SDK files\\runtime.lib", "..\\libraries\\part.lib"},
         "literal default-library path evidence was normalized, opened or lost");

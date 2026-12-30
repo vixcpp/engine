@@ -56,6 +56,7 @@ namespace vix::engine::native::detail
     if (input.operands.empty() || input.operands.size() > 8192)
       return reject("MSVC linkage requires between 1 and 8192 resolved operands");
     if (const auto issue = validate_msvc_native_link_options(input.options)) return reject(issue->message);
+    if (const auto issue = validate_msvc_sanitizer_options(input.sanitizer, input.options)) return reject(std::string{sanitizer_option_issue_message(*issue)});
     const auto validPath = [](const fs::path &path) {
       return path.is_absolute() && path.has_filename() && path.native().size() <= 32766 &&
           path.filename() != "." && path.filename() != ".." &&
@@ -78,6 +79,9 @@ namespace vix::engine::native::detail
     MsvcNativeLinkCommand result;
     result.arguments = {text(input.linker), "/NOLOGO", "/INCREMENTAL:NO", std::string{"/MACHINE:"} + machine};
     result.arguments.insert(result.arguments.end(), policy->linkOptions.begin(), policy->linkOptions.end());
+    // Uninstrumented builds must not acquire hidden ASan libraries through
+    // LINK's default inference. Address builds explicitly retain that closure.
+    if (input.sanitizer == SanitizerMode::None) result.arguments.push_back("/INFERASANLIBS:NO");
     if (input.kind == TargetKind::shared_library) result.arguments.push_back("/DLL");
     for (const auto &operand : input.operands)
     {

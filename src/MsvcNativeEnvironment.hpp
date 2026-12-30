@@ -120,6 +120,15 @@ namespace vix::engine::native::detail
       }
     return result;
   }
+  inline std::string msvc_link_environment_sanitizer_issue(const MsvcLinkEnvironment &environment, SanitizerMode mode)
+  {
+    if (!environment.valid()) return environment.issue;
+    if (const auto issue = validate_msvc_sanitizer_options(mode, environment.prependArguments))
+      return "LINK: " + std::string{sanitizer_option_issue_message(*issue)};
+    if (const auto issue = validate_msvc_sanitizer_options(mode, environment.appendArguments))
+      return "_LINK_: " + std::string{sanitizer_option_issue_message(*issue)};
+    return {};
+  }
   inline std::string msvc_environment_sanitizer_issue(const MsvcCompilerEnvironment &environment, SanitizerMode mode)
   {
     if (!environment.valid()) return environment.issue;

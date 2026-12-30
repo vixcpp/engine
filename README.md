@@ -199,8 +199,13 @@ their string extents and type flags. A `.lib` containing these imports cannot
 stand in for a declared static archive: it requires an explicit shared-library
 and runtime contract. DLL names remain evidence and are never opened during
 inspection. Names are bounded to 4,096 bytes each and 256 distinct DLLs. This
-does not enumerate legacy `.idata` objects or PE import tables and does not
-prove a complete runtime closure or the availability of a Windows SDK.
+does not enumerate legacy `.idata` objects and does not prove a complete
+runtime closure or the availability of a Windows SDK. `peImages` records PE
+DLL/executable kind, optional export identity, ordinary imports and RVA-based
+delay-import names. The reader validates file-backed section/RVA bounds and
+rejects ambiguous overlaps, malformed tables and excessive names without opening
+any referenced DLL. VA-based legacy delay-import descriptors fail explicitly.
+This metadata is not a Windows loader or a proof of C++ ABI compatibility.
 COFF objects and archive members also retain their raw `.drectve` sections in
 `coffLinkerDirectives`, including ordinary/bigobj and indirect section names.
 Evidence preserves member order and duplicate directives; only trailing NUL
@@ -581,13 +586,24 @@ machines, opaque bitcode and incomplete observations fail explicitly. An absent
 reference from a potentially unselected member is retained as uncertain evidence;
 it is not reported as a proven link failure. This observer does not select archive
 members, deploy runtime DLLs or establish operational Windows linkage by itself.
+Native MSVC AddressSanitizer linkage retains finite documented installed runtime
+library families and their required PE DLLs for x86/x86-64. Candidate lookup uses
+the selected tool directory, declared library roots and bounded native PATH
+entries, without a recursive SDK scan. Their bytes and path bindings join the
+existing input evidence; missing or incompatible runtimes fail explicitly. The
+[MSVC runtime reference](https://learn.microsoft.com/en-us/cpp/sanitizers/asan-building)
+describes the modern and older runtime layouts. This is a conservative finite
+closure, not a reimplementation of LINK inference or runtime provisioning.
+Uninstrumented native LINK commands disable ASan inference. Raw options,
+`LINK`/`_LINK_` and object directives cannot contradict the selected sanitizer
+policy. Real sanitizer execution and Windows SDK qualification are separate.
 The provisional `BuildTask::nativeLinkInputs` contract requests COFF observation
 after producer dependencies finish and before Engine-owned LINK execution.
 The command must match its explicit machine, ordered operands and complete
 declared output set. Output files must initially be absent in staging; multiple
 producers cannot share a native linker output slot. External task executors
 cannot supply these observations.
-Engine freezes the consumed `LIB`/`LINK`/`_LINK_` variables, retains native read
+Engine freezes the consumed `LIB`/`LINK`/`_LINK_`/`PATH` variables, retains native read
 leases where available and validates input snapshots again after the process.
 Successful task results own their structured snapshot; it remains independently
 verifiable after execution. Completed outputs also receive bounded SHA-256

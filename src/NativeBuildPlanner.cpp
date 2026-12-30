@@ -1058,6 +1058,8 @@ namespace vix::engine::native
         {
           const auto linkEnvironment = detail::resolve_msvc_link_environment(fs::absolute(projectRoot), environment);
           if (!linkEnvironment.valid()) { plan.issues.push_back(linkEnvironment.issue); return plan; }
+          if (const auto issue = detail::msvc_link_environment_sanitizer_issue(linkEnvironment, diagnostics); !issue.empty())
+          { plan.issues.push_back(issue); return plan; }
         }
       }
     }
@@ -1550,6 +1552,7 @@ namespace vix::engine::native
     { plan.issues.push_back("compiler metadata inputs changed after their observed probe"); return plan; }
     const std::string buildFingerprint = sha256_hex(
         std::string{"native-machine-output-validation-v1\n"} +
+        (selectedPlatform.operatingSystem == NativeOperatingSystem::windows ? std::string{"native-pe-runtime-metadata-validation-v1\n"} : std::string{}) +
         (selectedPlatform.operatingSystem == NativeOperatingSystem::wasi ? std::string{"native-wasm-memory-validation-v1\n"} : std::string{}) +
         // Older receipts did not validate Mach-O loader strings. Requalify
         // those objects/artifacts once before retaining the stronger contract.
@@ -2767,8 +2770,10 @@ namespace vix::engine::native
       std::string implicitIdentity;
       if (msvcLink && std::all_of(plannedInputs.begin(), plannedInputs.end(), [](const auto &input) { return !input.contentIdentityAtPlan.empty(); }))
       {
+        auto observedOptions = msvcLink->options;
+        observedOptions.insert(observedOptions.begin(), diagnostics == SanitizerMode::Address ? "/INFERASANLIBS" : "/INFERASANLIBS:NO");
         const auto implicit = detail::observe_msvc_native_link_inputs(msvcLink->operands, plan.projectRoot, selectedPlatform,
-            msvcLink->options, toolFingerprints, environment, observation);
+            observedOptions, toolFingerprints, environment, observation, msvcLink->linker.parent_path());
         if (!implicit.valid()) { plan.issues.push_back(implicit.issue); return false; }
         implicitIdentity = implicit.identity;
         for (const auto &input : implicit.files) plan.toolchainInputs.push_back(input);
@@ -3266,6 +3271,14 @@ namespace vix::engine::native
       return true;
     };
     std::map<std::string, AdditionalOutputEvidence> additionalEvidence;
+    std::map<fs::path, TargetKind> publishedKinds;
+    for (const auto &artifact : plan.artifacts)
+      if (!artifact.imported)
+      {
+        const auto [known, inserted] = publishedKinds.emplace(artifact.path, artifact.kind);
+        if (!inserted && known->second != artifact.kind)
+        { diagnostic = "native output has contradictory target kinds"; discard_unpublished(); return false; }
+      }
     for (const auto &publication : plan.publications)
     {
       std::error_code ec;
@@ -3303,10 +3316,13 @@ namespace vix::engine::native
             (info.archive || info.machines.empty() || std::any_of(info.machines.begin(), info.machines.end(), [](const auto &machine) {
               return machine.format != NativeObjectFormat::pe;
             }));
-        if (!issue.empty() || invalidLinkImage)
+        const auto declaredKind = publishedKinds.find(publication.finalPath);
+        const bool invalidPeRole = lateInputs.identities.contains(publication.taskId) && declaredKind != publishedKinds.end() &&
+            (info.peImages.size() != 1 || info.peImages.front().dynamicLibrary != (declaredKind->second == TargetKind::shared_library));
+        if (!issue.empty() || invalidLinkImage || invalidPeRole)
         {
           diagnostic = "native output is incompatible with its declared target: " + publication.taskId + ": " +
-              (invalidLinkImage ? "MSVC LINK did not produce a PE image" : issue);
+              (invalidPeRole ? "PE image kind contradicts its executable or DLL target" : invalidLinkImage ? "MSVC LINK did not produce a PE image" : issue);
           discard_unpublished(); return false;
         }
       }

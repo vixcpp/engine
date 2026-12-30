@@ -536,6 +536,8 @@ namespace vix::engine
         {
           const auto linkEnvironment = native::detail::resolve_msvc_link_environment(root, environment);
           if (!linkEnvironment.valid()) { fail(result, linkEnvironment.issue, ExecutionStatus::Unsupported, 2); return result; }
+          if (const auto issue = native::detail::msvc_link_environment_sanitizer_issue(linkEnvironment, request.diagnosticMode); !issue.empty())
+          { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
         }
       }
       std::optional<native::NativeToolchainIdentity> cTools;

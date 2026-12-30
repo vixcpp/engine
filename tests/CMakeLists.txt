@@ -783,3 +783,8 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(vix_engine_native_msvc_planning_tests PROPERTIES TIMEOUT 90)
   endif()
 endif()
+
+add_executable(vix_engine_native_pe_runtime_tests NativePeRuntimeTests.cpp)
+target_link_libraries(vix_engine_native_pe_runtime_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_pe_runtime_tests COMMAND vix_engine_native_pe_runtime_tests)
+set_tests_properties(vix_engine_native_pe_runtime_tests PROPERTIES TIMEOUT 30)

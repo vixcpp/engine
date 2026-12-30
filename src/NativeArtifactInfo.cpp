@@ -5,6 +5,7 @@
 #include <charconv>
 #include <cstddef>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -86,6 +87,109 @@ namespace vix::engine::native
         budget -= bytes.size(); input.clear(); input.seekg(static_cast<std::streamoff>(offset));
         input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         return (input.gcount() == static_cast<std::streamsize>(bytes.size()) && !input.bad()) || fail("cannot read native artifact header");
+      }
+      bool pe_runtime(std::uint64_t base, std::uint64_t length, std::uint64_t pe, Bytes header, std::uint64_t optionalSize)
+      {
+        if (result.peImages.size() >= 64) return fail("native PE exceeds 64 image records");
+        const bool wide = integer(header, 24, 2) == 0x20b;
+        std::vector<unsigned char> optional(static_cast<std::size_t>(optionalSize));
+        if (!read(base + pe + 24, optional)) return false;
+        const auto directoryOffset = wide ? 112u : 96u;
+        const auto directoryCount = integer(optional, wide ? 108 : 92, 4);
+        if (directoryCount > 64 || directoryCount > (optionalSize - directoryOffset) / 8)
+          return fail("native PE data directory table is invalid");
+        const auto sectionCount = integer(header, 6, 2);
+        const auto sectionTable = pe + 24 + optionalSize;
+        if (sectionTable > length || sectionCount > (length - sectionTable) / 40 || sectionCount > 65536 - coffSections)
+          return fail("native PE section table is truncated or excessive");
+        coffSections += static_cast<std::size_t>(sectionCount);
+        struct Region { std::uint64_t rva, offset, bytes; };
+        std::vector<Region> regions;
+        const auto headerBytes = integer(optional, 60, 4);
+        if (headerBytes > length) return fail("native PE header extent is invalid");
+        if (headerBytes) regions.push_back({0, 0, headerBytes});
+        for (std::uint64_t index = 0; index < sectionCount; ++index)
+        {
+          std::array<unsigned char, 40> section{};
+          if (!read(base + sectionTable + index * 40, section)) return false;
+          const auto rva = integer(section, 12, 4), count = integer(section, 16, 4), offset = integer(section, 20, 4);
+          if (offset > length || count > length - offset || count > 0x100000000ull - rva)
+            return fail("native PE section raw extent is invalid");
+          if (count) regions.push_back({rva, offset, count});
+        }
+        std::sort(regions.begin(), regions.end(), [](const auto &left, const auto &right) { return left.rva < right.rva; });
+        for (std::size_t index = 1; index < regions.size(); ++index)
+          if (regions[index].rva < regions[index - 1].rva + regions[index - 1].bytes)
+            return fail("native PE file-backed RVA regions overlap");
+        const auto regionAt = [&](std::uint64_t rva) -> const Region * {
+          const auto next = std::upper_bound(regions.begin(), regions.end(), rva,
+              [](std::uint64_t value, const Region &region) { return value < region.rva; });
+          if (next == regions.begin()) return nullptr;
+          const auto &region = *std::prev(next);
+          return rva - region.rva < region.bytes ? &region : nullptr;
+        };
+        const auto locate = [&](std::uint64_t rva, std::uint64_t count) -> std::optional<std::uint64_t> {
+          const auto *region = regionAt(rva);
+          if (!region || count > region->bytes - (rva - region->rva)) return std::nullopt;
+          return region->offset + rva - region->rva;
+        };
+        const auto string = [&](std::uint64_t rva, std::string &value) {
+          value.clear();
+          const auto *region = regionAt(rva);
+          if (!region) return false;
+          std::array<unsigned char, 4096> bytes{};
+          const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(bytes.size(), region->bytes - (rva - region->rva)));
+          if (!read(base + region->offset + rva - region->rva, std::span{bytes}.first(count))) return false;
+          for (std::size_t index = 0; index < count; ++index)
+          {
+            if (!bytes[index]) return !value.empty();
+            if (bytes[index] < 32 || bytes[index] == 127) return false;
+            value.push_back(static_cast<char>(bytes[index]));
+          }
+          return false;
+        };
+        NativePeImage image; image.dynamicLibrary = (integer(header, 22, 2) & 0x2000u) != 0;
+        const auto directory = [&](unsigned index) -> std::pair<std::uint64_t, std::uint64_t> {
+          return index < directoryCount ? std::pair{integer(optional, directoryOffset + index * 8, 4),
+              integer(optional, directoryOffset + index * 8 + 4, 4)} : std::pair<std::uint64_t, std::uint64_t>{0, 0};
+        };
+        const auto [exports, exportBytes] = directory(0);
+        if (exports || exportBytes)
+        {
+          const auto offset = locate(exports, 40);
+          std::array<unsigned char, 40> table{};
+          std::string name;
+          if (!exports || exportBytes < 40 || !offset || !read(base + *offset, table) || !string(integer(table, 12, 4), name))
+            return fail("native PE export name metadata is invalid");
+          image.exportName = std::move(name);
+        }
+        for (const auto index : {1u, 13u})
+        {
+          const auto [rva, count] = directory(index);
+          if (!rva && !count) continue;
+          const std::uint64_t recordSize = index == 1 ? 20 : 32;
+          if (!rva || count < recordSize || count > 16 * 1024 * 1024)
+            return fail("native PE import directory extent is invalid");
+          bool terminated = false;
+          for (std::uint64_t position = 0; position + recordSize <= count; position += recordSize)
+          {
+            if (position / recordSize > 256) return fail("native PE exceeds its import descriptor budget");
+            const auto offset = locate(rva + position, recordSize);
+            std::array<unsigned char, 32> table{};
+            if (!offset || !read(base + *offset, std::span{table}.first(static_cast<std::size_t>(recordSize))))
+              return fail("native PE import descriptor is outside file-backed data");
+            if (std::all_of(table.begin(), table.end(), [](unsigned char byte) { return byte == 0; })) { terminated = true; break; }
+            if (index == 13 && integer(table, 0, 4) != 1)
+              return fail("native PE delay imports require the supported RVA-based descriptor contract");
+            std::string name;
+            if (!string(integer(table, index == 1 ? 12 : 4, 4), name)) return fail("native PE import name is invalid or excessive");
+            if (image.imports.size() >= 256) return fail("native PE exceeds 256 runtime import names");
+            image.imports.push_back(std::move(name));
+          }
+          if (!terminated) return fail("native PE import directory has no bounded terminator");
+        }
+        result.peImages.push_back(std::move(image));
+        return true;
       }
       bool machine(NativeObjectFormat format, std::optional<NativeArchitecture> architecture,
           std::optional<std::uint32_t> width, std::string order,
@@ -470,7 +574,8 @@ namespace vix::engine::native
           const auto optionalSize = integer(header, 20, 2);
           if (optionalSize < (optionalMagic == 0x20b ? 112u : 96u) || optionalSize > length - pe - 24)
             return fail("native PE optional header is truncated");
-          return machine(NativeObjectFormat::pe, coff_arch(integer(header, 4, 2)), optionalMagic == 0x20b ? 8u : 4u, "little");
+          return pe_runtime(base, length, pe, header, optionalSize) &&
+              machine(NativeObjectFormat::pe, coff_arch(integer(header, 4, 2)), optionalMagic == 0x20b ? 8u : 4u, "little");
         }
         if (integer(bytes, 0, 2) == 0 && integer(bytes, 2, 2) == 0xffff)
         {

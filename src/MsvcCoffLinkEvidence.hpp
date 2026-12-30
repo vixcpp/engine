@@ -3,6 +3,7 @@
 #include "WindowsArguments.hpp"
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +16,7 @@ namespace vix::engine::native::detail
     // the linker's responsibility; this is not a symbol-resolution engine.
     std::vector<std::string> defaultLibraries, suppressedLibraries, arguments;
     bool suppressAllDefaultLibraries{false}, hasExports{false};
+    std::optional<bool> addressRuntimeInference{};
     std::string issue;
     [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
   };
@@ -57,6 +59,13 @@ namespace vix::engine::native::detail
           (option.starts_with("/DEFAULTLIB:") ? result.defaultLibraries : result.suppressedLibraries).emplace_back(value);
         }
         else if (option == "/NODEFAULTLIB") result.suppressAllDefaultLibraries = true;
+        else if (option == "/INFERASANLIBS" || option == "/INFERASANLIBS:NO")
+        {
+          const bool requested = option == "/INFERASANLIBS";
+          if (result.addressRuntimeInference && *result.addressRuntimeInference != requested)
+          { reject(section, "contradictory sanitizer runtime inference evidence"); return result; }
+          result.addressRuntimeInference = requested;
+        }
         else if (option.starts_with("/EXPORT:") || option.starts_with("/INCLUDE:") ||
             option.starts_with("/ALTERNATENAME:") || option.starts_with("/FAILIFMISMATCH:"))
         {

@@ -285,8 +285,17 @@ namespace vix::engine::native
 
     std::string native_toolchain_instrumentation_issue(const NativeToolchainIdentity &identity, SanitizerMode mode)
     {
-      if (mode == SanitizerMode::None ||
-          native_source_platform_from_compiler_target(identity.compilerTarget).operatingSystem != NativeOperatingSystem::android) return {};
+      const auto platform = native_source_platform_from_compiler_target(identity.compilerTarget);
+      if (platform.operatingSystem == NativeOperatingSystem::windows && mode != SanitizerMode::None)
+      {
+        if (identity.compilerFamily != "msvc" || mode != SanitizerMode::Address ||
+            (platform.architecture != NativeArchitecture::x86_32 && platform.architecture != NativeArchitecture::x86_64))
+          return "selected Windows compiler and architecture do not provide the requested sanitizer contract";
+        // Compiler command support is checked by actual compilation. Final
+        // links additionally retain the finite installed ASan runtime closure.
+        return {};
+      }
+      if (mode == SanitizerMode::None || platform.operatingSystem != NativeOperatingSystem::android) return {};
       const auto sdk = detail::android_sdk_layout(identity.compilerTarget);
       if (identity.compilerFamily != "clang" || !sdk || !identity.observedSysroot || identity.observedSysroot->empty() ||
           !identity.resolvedSysroot || identity.resolvedSysroot->empty())

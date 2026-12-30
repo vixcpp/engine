@@ -103,12 +103,30 @@ int engine_test_main(int argc, char **argv)
         if (task.kind == BuildTaskKind::Link) require(static_cast<bool>(task.nativeLinkInputs), "LINK lacks owned late input evidence");
         require(std::none_of(task.command.begin(), task.command.end(), [](const auto &arg) { return arg == "-pthread" || arg == "-shared" || arg.starts_with("-Wl,"); }), "GNU-only option leaked into MSVC graph");
       }
+      if (std::string_view{profile} == "release")
+      {
+        auto wrongRole = first;
+        for (auto &artifact : wrongRole.artifacts) if (artifact.target == "library") artifact.kind = n::TargetKind::executable;
+        Options options; options.tasks = wrongRole.tasks; options.jobs = 1;
+        const auto executed = Engine{}.execute(options); require(executed.success(), "role admission fixture did not reach publication");
+        std::string issue;
+        require(!n::publish_native_plan_outputs(wrongRole, executed, issue) && issue.find("PE image kind") != issue.npos && !fs::exists(build / "library.dll"),
+            "DLL output was published under a contradictory executable target contract");
+        first = makePlan();
+      }
       run(first);
       for (const auto &name : {"app.exe", "library.dll", "library.dll.lib", "extra.lib"})
       {
         require(fs::is_regular_file(build / name), "native primary or import artifact was not published");
         const auto info = n::inspect_native_artifact(build / name);
         require(n::native_artifact_target_issue(info, n::native_source_platform_from_compiler_target(identity.compilerTarget), std::string_view{name} == "extra.lib").empty(), "published artifact has the wrong machine");
+        if (std::string_view{name} == "app.exe")
+          require(info.peImages.size() == 1 && !info.peImages.front().dynamicLibrary &&
+              std::find(info.peImages.front().imports.begin(), info.peImages.front().imports.end(), "library.dll") != info.peImages.front().imports.end(),
+              "PE consumer import metadata did not preserve the actual DLL dependency");
+        if (std::string_view{name} == "library.dll")
+          require(info.peImages.size() == 1 && info.peImages.front().dynamicLibrary && info.peImages.front().exportName == "library.dll",
+              "PE DLL metadata lost its kind or export identity");
       }
       require(fs::exists(build / "app.exe.pdb") == (std::string_view{profile} == "debug"), "PDB publication does not match the requested profile");
       auto warm = makePlan(); require(warm.valid() && warm.tasks.empty(), warm.issues.empty() ? "unchanged MSVC graph performed new work" : warm.issues.front());

@@ -16,7 +16,7 @@ namespace vix::engine::detail
     bool absolute_file(const fs::path &file)
     { return file.is_absolute() && file.has_filename() && file.filename() != "." && file.filename() != ".." &&
         file.native().find(fs::path::value_type{}) == fs::path::string_type::npos; }
-    constexpr std::array<std::string_view, 3> consumedVariables{"LIB", "LINK", "_LINK_"};
+    constexpr std::array<std::string_view, 4> consumedVariables{"LIB", "LINK", "_LINK_", "PATH"};
     struct LinkArguments { std::vector<std::string> tuning; std::string issue; fs::path output, debugDatabase, importLibrary, map; };
     LinkArguments inspect(const BuildTask &task)
     {
@@ -151,7 +151,7 @@ namespace vix::engine::detail
     });
     prepared_.environment.insert(prepared_.environment.end(), effective.variables.begin(), effective.variables.end());
     const auto inputs = native::detail::observe_msvc_native_link_inputs(task.nativeLinkInputs->operands, task.workingDirectory,
-        task.nativeLinkInputs->platform, arguments.tuning, fingerprints_, &effective, &observation);
+        task.nativeLinkInputs->platform, arguments.tuning, fingerprints_, &effective, &observation, path(task.command.front()).parent_path());
     if (!inputs.valid()) { issue_ = inputs.issue; return; }
     auto snapshot = std::make_shared<native::NativeBuildInputSnapshot>();
     snapshot->configurationInputs = inputs.files;

@@ -3,6 +3,7 @@
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <atomic>
+#include <algorithm>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -126,6 +127,43 @@ int main()
 #endif
     const auto beforeUnrelated = observe(); write(second / "another unrelated.lib", "not a referenced provider");
     require(observe().identity == beforeUnrelated.identity, "unrelated SDK entries changed the selected library content identity");
+    {
+      write(source, object("/INFERASANLIBS"));
+      require(observe({"/INFERASANLIBS:NO"}).issue.find("sanitizer runtime inference") != std::string::npos,
+          "object-embedded sanitizer inference bypassed the selected native link policy");
+      write(source, object("/DEFAULTLIB:runtime.lib"));
+      require(observe({"/INFERASANLIBS"}).issue.find("AddressSanitizer runtime library") != std::string::npos,
+          "ASan inference was admitted without an installed runtime family");
+      for (const auto index : {1u, 2u})
+      {
+        const auto saved = environment.variables[index].second;
+        environment.variables[index].second = "/INFERASANLIBS";
+        require(observe({"/INFERASANLIBS:NO"}).issue.starts_with(environment.variables[index].first + ":"),
+            "inherited linker environment contradicted the native sanitizer policy");
+        environment.variables[index].second = saved;
+      }
+      write(first / "clang_rt.asan_dynamic-x86_64.lib", archive(""));
+      write(first / "clang_rt.asan_dynamic_runtime_thunk-x86_64.lib", archive(""));
+      require(observe({"/INFERASANLIBS"}).issue.find("runtime DLL") != std::string::npos,
+          "ASan import libraries were mistaken for an available dynamic runtime");
+      // A bounded PE metadata fixture exercises file admission, not execution.
+      std::string dll(256, '\0'); dll[0] = 'M'; dll[1] = 'Z'; number(dll, 60, 64, 4);
+      dll.replace(64, 4, "PE\0\0", 4); number(dll, 68, 0x8664, 2); number(dll, 84, 112, 2); number(dll, 86, 0x2000, 2); number(dll, 88, 0x20b, 2);
+      const auto runtimeDll = first / "clang_rt.asan_dynamic-x86_64.dll"; write(runtimeDll, dll);
+      const auto sanitizer = observe({"/INFERASANLIBS"});
+      require(sanitizer.valid() && std::any_of(sanitizer.files.begin(), sanitizer.files.end(), [&](const auto &file) { return file.path == runtimeDll; }),
+          "available ASan DLL/library inputs were not retained");
+      const auto timestamp = fs::last_write_time(runtimeDll); dll[240] = 1; write(runtimeDll, dll); fs::last_write_time(runtimeDll, timestamp);
+      require(observe({"/INFERASANLIBS"}).identity != sanitizer.identity, "runtime DLL mutation with restored time reused ASan identity");
+      dll[240] = 0; write(runtimeDll, dll); fs::last_write_time(runtimeDll, timestamp);
+      require(observe({"/INFERASANLIBS"}).identity == sanitizer.identity, "ASan runtime A-to-B-to-A reuse lost its content identity");
+      require(observe({"/INFERASANLIBS", "/INFERASANLIBS:NO"}).identity == observe().identity,
+          "disabled ASan inference still depended on unconsumed runtime candidates");
+      dll[69] = static_cast<char>(0xaa); write(runtimeDll, dll);
+      require(observe({"/INFERASANLIBS"}).issue.find("target") != std::string::npos,
+          "incompatible ASan runtime DLL architecture was admitted");
+      fs::remove(runtimeDll); fs::remove(first / "clang_rt.asan_dynamic-x86_64.lib"); fs::remove(first / "clang_rt.asan_dynamic_runtime_thunk-x86_64.lib");
+    }
     fs::remove(source);
     require(!observe().valid(), "missing primary object was accepted as an empty link closure");
     write(source, object("")); fs::resize_file(source, 256 * 1024 * 1024 + 1);

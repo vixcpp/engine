@@ -46,7 +46,7 @@ namespace vix::engine
       for (auto &value : option) if (value >= 'a' && value <= 'z') value = static_cast<char>(value - 'a' + 'A');
       if (one_of(option, {"/NOLOGO", "/WX", "/WX:NO", "/INCREMENTAL:NO", "/DYNAMICBASE", "/DYNAMICBASE:NO",
           "/NXCOMPAT", "/NXCOMPAT:NO", "/HIGHENTROPYVA", "/HIGHENTROPYVA:NO", "/FIXED", "/FIXED:NO",
-          "/LARGEADDRESSAWARE", "/LARGEADDRESSAWARE:NO", "/NODEFAULTLIB"})) continue;
+          "/LARGEADDRESSAWARE", "/LARGEADDRESSAWARE:NO", "/NODEFAULTLIB", "/INFERASANLIBS", "/INFERASANLIBS:NO"})) continue;
       if (option.starts_with("/NODEFAULTLIB:") && option.size() > 14 &&
           option.find_first_of("/\\\"", 14) == option.npos) continue;
       if (option.starts_with("/OPT:"))

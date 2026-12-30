@@ -67,6 +67,14 @@ namespace vix::engine
     for (const auto &option : options)
     {
       const std::string_view value{option};
+      std::string linkControl{value};
+      for (auto &character : linkControl) if (character >= 'a' && character <= 'z') character = static_cast<char>(character - 'a' + 'A');
+      if (linkControl.starts_with('-')) linkControl.front() = '/';
+      if (linkControl == "/INFERASANLIBS" || linkControl == "/INFERASANLIBS:NO")
+      {
+        if ((linkControl == "/INFERASANLIBS") != (mode == SanitizerMode::Address)) return SanitizerOptionIssue::conflict;
+        continue;
+      }
       if (!value.starts_with("/fsanitize=") && !value.starts_with("-fsanitize=")) continue;
       const auto names = value.substr(11);
       if (names.empty()) return SanitizerOptionIssue::empty;
