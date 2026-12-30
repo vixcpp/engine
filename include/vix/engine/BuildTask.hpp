@@ -26,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+namespace vix::engine::native { struct NativeLinkInputRequest; }
+
 namespace vix::engine
 {
   namespace fs = std::filesystem;
@@ -151,6 +153,9 @@ namespace vix::engine
     // {input:N}, {output:N}, and {output-root} placeholders. No shell expansion.
     std::shared_ptr<const GeneratedFilesTask> generation{};
     CompilerDependencyFormat dependencyFormat{CompilerDependencyFormat::make};
+    // Owned-process discovery of implicit linker inputs after dependencies
+    // produce their objects. Mutually exclusive with generated-file tasks.
+    std::shared_ptr<const native::NativeLinkInputRequest> nativeLinkInputs{};
 
     [[nodiscard]] bool accepts_exit_code(int value) const noexcept
     { return expectNonzeroExit ? value > 0 && value <= 255 : value == expectedExitCode; }

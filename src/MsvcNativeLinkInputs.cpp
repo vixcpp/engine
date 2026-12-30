@@ -85,7 +85,11 @@ namespace vix::engine::native::detail
     for (std::size_t index = 0; index < pending.size(); ++index)
     {
       const auto path = pending[index];
-      if (!visit() || !bindings(path) || !observe(path) || !directory(path.parent_path()))
+      // Explicit operands do not perform a library-name search in their parent.
+      // Their file identity and alias bindings suffice; unrelated outputs in
+      // the same build directory must not masquerade as changed link inputs.
+      // Implicit candidate directories retain their ordered search witnesses.
+      if (!visit() || !bindings(path) || !observe(path) || (!declared.contains(path) && !directory(path.parent_path())))
         return failed("cannot observe MSVC link input path bindings");
       std::error_code error; const auto resolved = fs::canonical(path, error);
       if (error || !fs::is_regular_file(path, error) || error) return failed("MSVC link input is not a readable regular file");

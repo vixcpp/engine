@@ -25,6 +25,7 @@
 
 #include <vix/engine/BuildTask.hpp>
 
+namespace vix::engine::native { struct NativeLinkInputEvidence; }
 namespace vix::engine
 {
   /**
@@ -47,6 +48,7 @@ namespace vix::engine
     std::string errorMessage;
     bool timedOut{false};
     std::shared_ptr<const GeneratedFileSet> generatedFiles{};
+    std::shared_ptr<const native::NativeLinkInputEvidence> nativeLinkInputs{};
   };
 
   /**

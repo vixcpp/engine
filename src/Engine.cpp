@@ -1,5 +1,6 @@
 #include "ProcessSignals.hpp"
 #include "GeneratedFilesOperation.hpp"
+#include "NativeLinkInputOperation.hpp"
 #include <map>
 #include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/Engine.hpp>
@@ -160,6 +161,11 @@ namespace vix::engine
       {
         if (options.taskExecutor) return invalid_plan("generated-file publication requires Engine-owned process execution");
         if (const auto issue = detail::generated_files_task_issue(task); !issue.empty()) return invalid_plan(issue);
+      }
+      if (task.nativeLinkInputs)
+      {
+        if (options.taskExecutor) return invalid_plan("native linker input evidence requires Engine-owned process execution");
+        if (const auto issue = detail::native_link_input_task_issue(task); !issue.empty()) return invalid_plan(issue);
       }
       if (!byId.emplace(task.id, IndexedTask{&task}).second)
         return invalid_plan("duplicate task id: " + task.id);
@@ -339,7 +345,24 @@ namespace vix::engine
             return out;
           }
           std::unique_ptr<detail::GeneratedFilesOperation> generation;
+          std::unique_ptr<detail::NativeLinkInputOperation> linkInputs;
+          process::ObservationOptions linkInputOptions;
+          linkInputOptions.stopContext = &stop; linkInputOptions.pollStop = poll_stop;
+          linkInputOptions.timeout = requested.timeout;
           const auto *processTask = &task;
+          if (requested.nativeLinkInputs)
+          {
+            try { linkInputs = std::make_unique<detail::NativeLinkInputOperation>(requested, linkInputOptions); }
+            catch (const std::exception &error) { out.errorMessage = std::string{"cannot observe native link inputs: "} + error.what(); }
+            if (linkInputs && !linkInputs->issue().empty()) out.errorMessage = linkInputs->issue();
+            if (!out.errorMessage.empty())
+            {
+              out.state = BuildTaskState::Failed; out.interrupted = poll_stop(&stop);
+              out.exitCode = out.interrupted ? 130 : 1; out.output = out.errorMessage;
+              emit({EventKind::TaskFinished, {}, requested.id}); return out;
+            }
+            processTask = &linkInputs->prepared_task();
+          }
           if (requested.generation)
           {
             auto dependencies = requested.generation->priorOutputs;
@@ -385,7 +408,7 @@ namespace vix::engine
           observationOptions.pollStop = poll_stop;
           observationOptions.ownProcessGroup = true;
           observationOptions.timeout = requested.timeout;
-          if (generation)
+          if (generation || linkInputs)
           {
             observationOptions.standardInput = std::string_view{};
             observationOptions.retireDescendantsOnExit = true;
@@ -435,6 +458,20 @@ namespace vix::engine
           {
             out.errorMessage = std::string{generation->capture_issue()};
             out.output += out.errorMessage;
+          }
+          if (linkInputs && out.state == BuildTaskState::Done)
+          {
+            bool verified = false;
+            try { verified = linkInputs->validate(linkInputOptions); }
+            catch (const std::exception &error) { out.errorMessage = error.what(); }
+            if (!verified)
+            {
+              out.state = BuildTaskState::Failed;
+              if (out.errorMessage.empty()) out.errorMessage = linkInputs->issue();
+              out.output += out.errorMessage;
+              if (poll_stop(&stop)) { out.interrupted = true; out.exitCode = 130; }
+            }
+            else out.nativeLinkInputs = linkInputs->evidence();
           }
           if (generation && out.state == BuildTaskState::Done)
           {

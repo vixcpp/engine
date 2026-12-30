@@ -572,6 +572,16 @@ machines, opaque bitcode and incomplete observations fail explicitly. An absent
 reference from a potentially unselected member is retained as uncertain evidence;
 it is not reported as a proven link failure. This observer does not select archive
 members, deploy runtime DLLs or establish operational Windows linkage by itself.
+The provisional `BuildTask::nativeLinkInputs` contract requests COFF observation
+after producer dependencies finish and before Engine-owned LINK execution.
+The command must match its explicit machine, ordered operands and complete
+declared output set. External task executors cannot supply these observations.
+Engine freezes the consumed `LIB`/`LINK`/`_LINK_` variables, retains native read
+leases where available and validates input snapshots again after the process.
+Successful task results own their structured snapshot; it remains independently
+verifiable after execution. This is input evidence, not a publication receipt or
+an assertion that every potential archive reference was used. Native artifact
+publication must revalidate it before certifying the corresponding output.
 
 On Windows, the compiler identity observer uses an owned metadata translation
 unit, `sourceDependencies` 1.2 and a produced COFF object. Two successful

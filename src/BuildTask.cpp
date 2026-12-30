@@ -15,6 +15,7 @@
  */
 
 #include <vix/engine/BuildTask.hpp>
+#include <vix/engine/NativeLinkInputs.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -313,6 +314,26 @@ namespace vix::engine
         task.dependencyFormat != CompilerDependencyFormat::make &&
         task.dependencyFormat != CompilerDependencyFormat::msvc_source_dependencies)) return {};
     std::vector<std::string> identity{task.commandHash};
+    if (task.nativeLinkInputs)
+    {
+      const auto &request = *task.nativeLinkInputs;
+      if (task.kind != BuildTaskKind::Link || request.dialect != native::NativeLinkInputDialect::msvc_coff ||
+          task.generation || task.expectedExitCode != 0 || task.expectNonzeroExit ||
+          request.platform.operatingSystem != native::NativeOperatingSystem::windows ||
+          (request.platform.architecture != native::NativeArchitecture::x86_32 &&
+              request.platform.architecture != native::NativeArchitecture::x86_64 &&
+              request.platform.architecture != native::NativeArchitecture::aarch64) ||
+          request.operands.empty() || request.operands.size() > 8192) return {};
+      identity.push_back("native-link-input-request-msvc-coff-v1");
+      identity.emplace_back(native::to_string(*request.platform.architecture));
+      for (const auto &operand : request.operands)
+      {
+        if (!operand.is_absolute() || operand.native().size() > 4096 ||
+            operand.native().find(fs::path::value_type{}) != fs::path::string_type::npos) return {};
+        try { const auto bytes = operand.u8string(); identity.emplace_back(bytes.begin(), bytes.end()); }
+        catch (const fs::filesystem_error &) { return {}; }
+      }
+    }
     if (task.kind == BuildTaskKind::Compile && task.dependencyFormat == CompilerDependencyFormat::msvc_source_dependencies)
       identity.push_back("msvc-source-dependencies-v1");
     if (!task.inheritEnvironment || !task.environment.empty())

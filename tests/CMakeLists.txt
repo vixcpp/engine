@@ -82,6 +82,13 @@ add_executable(vix_engine_msvc_link_inputs_tests MsvcNativeLinkInputsTests.cpp)
 target_link_libraries(vix_engine_msvc_link_inputs_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_msvc_link_inputs_tests COMMAND vix_engine_msvc_link_inputs_tests)
 set_tests_properties(vix_engine_msvc_link_inputs_tests PROPERTIES TIMEOUT 60)
+add_executable(vix_engine_native_link_input_execution_tests NativeLinkInputExecutionTests.cpp)
+target_link_libraries(vix_engine_native_link_input_execution_tests PRIVATE vix::engine vix::env)
+if(MINGW)
+  target_link_options(vix_engine_native_link_input_execution_tests PRIVATE -municode)
+endif()
+add_test(NAME vix_engine_native_link_input_execution_tests COMMAND vix_engine_native_link_input_execution_tests)
+set_tests_properties(vix_engine_native_link_input_execution_tests PROPERTIES TIMEOUT 60)
 if(MINGW)
   target_link_options(vix_engine_msvc_compiler_facts_tests PRIVATE -municode)
   target_link_options(vix_engine_msvc_compiler_probe_tests PRIVATE -municode)
@@ -462,6 +469,9 @@ if(VIX_ENGINE_TEST_FOREIGN_CLANG)
   find_program(VIX_ENGINE_TEST_COFF_LINKER NAMES lld-link lld-link-19 lld-link-18)
   find_program(VIX_ENGINE_TEST_COFF_ARCHIVER NAMES llvm-lib llvm-lib-19 llvm-lib-18)
   if(VIX_ENGINE_TEST_COFF_LINKER AND VIX_ENGINE_TEST_COFF_ARCHIVER)
+    target_compile_definitions(vix_engine_native_link_input_execution_tests PRIVATE
+      VIX_TEST_LINK_INPUT_COMPILER="${VIX_ENGINE_TEST_FOREIGN_CLANG}"
+      VIX_TEST_LINK_INPUT_LINKER="${VIX_ENGINE_TEST_COFF_LINKER}")
     target_compile_definitions(vix_engine_msvc_link_command_tests PRIVATE
       VIX_TEST_LINK_COFF_COMPILER="${VIX_ENGINE_TEST_FOREIGN_CLANG}"
       VIX_TEST_LINK_COFF_TOOL="${VIX_ENGINE_TEST_COFF_LINKER}")
