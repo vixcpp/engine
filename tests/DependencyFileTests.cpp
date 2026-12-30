@@ -86,6 +86,15 @@ int main()
   assert(vix::engine::dependency_file_matches(depfile, source, object,
                                               dependencies));
   assert((dependencies == std::vector<fs::path>{header}));
+  const auto initialReport = vix::engine::read_dependency_file(depfile);
+  assert(initialReport);
+  std::vector<fs::path> alreadyParsed;
+  assert(vix::engine::parsed_dependency_file_matches(*initialReport, source, object, alreadyParsed));
+  assert(alreadyParsed == dependencies);
+  auto missingBase = *initialReport;
+  missingBase.path.clear();
+  assert(!vix::engine::parsed_dependency_file_matches(missingBase, source, object, alreadyParsed));
+  assert(alreadyParsed == dependencies);
 
   std::error_code sourceError;
   std::error_code objectError;

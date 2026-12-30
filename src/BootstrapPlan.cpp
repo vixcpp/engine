@@ -3,6 +3,7 @@
 #include <vix/engine/NativePlatform.hpp>
 #include "PortableOutputPath.hpp"
 #include "BootstrapWire.hpp"
+#include "BootstrapDirectoryNamespace.hpp"
 #include "WindowsEnvironment.hpp"
 
 #include <algorithm>
@@ -229,19 +230,10 @@ namespace vix::engine::bootstrap
 
   ReadResult read(const std::filesystem::path &file)
   {
-    std::ifstream stream(file, std::ios::binary);
-    if (!stream) return {{}, "cannot open bootstrap plan"};
-    std::string bytes;
-    char buffer[8192];
-    while (stream)
-    {
-      stream.read(buffer, sizeof(buffer));
-      const auto count = static_cast<std::size_t>(stream.gcount());
-      if (count > maximum_plan_bytes - bytes.size()) return {{}, "bootstrap plan exceeds its byte limit"};
-      bytes.append(buffer, count);
-    }
-    if (!stream.eof()) return {{}, "cannot read complete bootstrap plan"};
-    return decode(bytes);
+    std::string issue;
+    const auto bytes = wire::read_document(file, "bootstrap plan", issue);
+    if (!bytes) return {{}, issue};
+    return decode(*bytes);
   }
 
   std::string expand(std::string_view value, const std::filesystem::path &source,
@@ -269,38 +261,7 @@ namespace vix::engine::bootstrap
   std::optional<std::string> directory_identity(const std::filesystem::path &directory, DirectoryBudget *shared)
   {
     DirectoryBudget local;
-    auto &budget = shared ? *shared : local;
-    std::error_code error;
-    std::vector<std::string> names;
-    std::size_t bytes = 0;
-    std::filesystem::directory_iterator iterator(directory, error), end;
-    if (error) return std::nullopt;
-    for (; iterator != end; iterator.increment(error))
-    {
-      if (error || names.size() == maximum_entries) return std::nullopt;
-      const auto name = path_to_utf8(iterator->path().filename());
-      if (name == ".git" || name == ".vix") continue;
-      if (budget.entries == 0) return std::nullopt;
-      --budget.entries;
-      const auto type = iterator->symlink_status(error).type();
-      if (error) return std::nullopt;
-      const auto role = type == std::filesystem::file_type::regular ? 'f' : type == std::filesystem::file_type::directory ? 'd' :
-          type == std::filesystem::file_type::symlink ? 'l' : 'x';
-      auto entry = std::to_string(name.size()) + ":" + name + ":" + role;
-      if (type == std::filesystem::file_type::symlink)
-      {
-        const auto target = std::filesystem::read_symlink(iterator->path(), error);
-        if (error) return std::nullopt;
-        entry += ":" + path_to_utf8(target);
-      }
-      if (entry.size() > maximum_plan_bytes - bytes || entry.size() > budget.bytes) return std::nullopt;
-      budget.bytes -= entry.size();
-      bytes += entry.size(); names.push_back(std::move(entry));
-    }
-    if (error) return std::nullopt;
-    std::sort(names.begin(), names.end());
-    std::string content;
-    for (const auto &name : names) { content += std::to_string(name.size()); content += ':'; content += name; }
-    return sha256_hex(content);
+    return namespace_observation::observe(directory, shared ? *shared : local);
   }
+
 }

@@ -4,6 +4,7 @@
 #include <vix/engine/NativeBuildState.hpp>
 #include <vix/engine/ObjectCache.hpp>
 #include "NativePathBindings.hpp"
+#include "CompilerIncludeSearch.hpp"
 #include <map>
 #include <set>
 #include <string>
@@ -81,30 +82,16 @@ namespace vix::engine::native::detail
       const auto parsed = read_dependency_file(report);
       if (!parsed || parsed->target != "vix-toolchain-probe" || parsed->dependencies.size() > fileLimit) return false;
       std::vector<fs::path> roots{normalize_dependency_path(workingDirectory)};
-      bool includes = false, searchComplete = false;
-      for (std::size_t begin = 0; begin < output.size();)
+      const auto search = compiler_include_search(output);
+      if (!search) return false;
+      // Preserve this probe's actually searched roots. The shared parser
+      // reports ignored candidates separately for local bootstrap resolution.
+      for (const auto &directory : search->directories)
       {
-        const auto end = output.find('\n', begin);
-        auto line = output.substr(begin, end == output.npos ? output.size() - begin : end - begin);
-        if (line.ends_with('\r')) line.remove_suffix(1);
-        if (line == "#include <...> search starts here:" || line == "#include \"...\" search starts here:") includes = true;
-        else if (line == "End of search list.") { searchComplete = includes; includes = false; }
-        else if (includes && !line.empty() && line.front() == ' ')
-        {
-          line.remove_prefix(1);
-          if (line.ends_with(" (framework directory)")) line.remove_suffix(std::string_view{" (framework directory)"}.size());
-          if (line.size() > pathLimit || roots.size() >= 64) return false;
-          const fs::path directory{std::u8string{line.begin(), line.end()}};
-          auto root = normalize_dependency_path(directory.is_absolute() ? directory : workingDirectory / directory);
-          // `.` and a trailing slash must denote the same directory while
-          // walking candidate parents; neither is a distinct lookup scope.
-          if (!root.has_filename() && root != root.root_path()) root = root.parent_path();
-          roots.push_back(std::move(root));
-        }
-        if (end == output.npos) break;
-        begin = end + 1;
+        auto root = normalize_dependency_path(directory.is_absolute() ? directory : workingDirectory / directory);
+        if (!root.has_filename() && root != root.root_path()) root = root.parent_path();
+        roots.push_back(std::move(root));
       }
-      if (!searchComplete || includes) return false;
       return capture_dependencies(parsed->dependencies, roots, workingDirectory, inputs);
     }
 

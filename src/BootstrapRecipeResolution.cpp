@@ -1,0 +1,393 @@
+#include <vix/engine/BootstrapRecipe.hpp>
+#include <vix/engine/ContentHash.hpp>
+#include <vix/engine/DependencyFile.hpp>
+#include <vix/engine/ExecutableLookup.hpp>
+#include <vix/engine/Process.hpp>
+#include "BootstrapDirectoryNamespace.hpp"
+#include "BootstrapInputVerification.hpp"
+#include "CompilerIncludeSearch.hpp"
+#include "MsvcArgumentFile.hpp"
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace vix::engine::bootstrap
+{
+  namespace
+  {
+    namespace fs = std::filesystem;
+    using input_verification::inside;
+    using input_verification::StopState;
+    using input_verification::InputObservations;
+    using input_verification::maximumFileBytes;
+    using input_verification::verify;
+    [[noreturn]] void reject(std::string message) { throw std::runtime_error(std::move(message)); }
+
+    struct Resolution
+    {
+      const StopState &stop;
+      fs::path source, operation;
+      std::map<std::string, fs::path> roots;
+      Plan plan;
+      InputObservations observations;
+      std::map<fs::path, std::string> sourceFiles;
+      std::map<fs::path, std::string> sourceNamespaces;
+      std::map<std::string, std::string> files, directories;
+      std::map<std::string, std::string> dependencyEvidence;
+      std::set<fs::path> walked;
+      DirectoryBudget namespaceBudget;
+      std::size_t pathBytes{0};
+      std::uintmax_t inputBytes{0};
+
+      std::string bind(std::string_view text) const
+      {
+        std::string result;
+        for (std::size_t offset = 0; offset < text.size();)
+        {
+          if (text.substr(offset).starts_with("@@")) { result += "@@"; offset += 2; }
+          else if (text.substr(offset).starts_with("@root:"))
+          {
+            const auto end = text.find('@', offset + 6);
+            if (end == text.npos) reject("invalid bootstrap root fragment");
+            const auto root = roots.find(std::string{text.substr(offset + 6, end - offset - 6)});
+            if (root == roots.end()) reject("bootstrap root has no local binding");
+            result += escape_literal(path_to_utf8(root->second)); offset = end + 1;
+          }
+          else result.push_back(text[offset++]);
+          if (result.size() > maximum_text_bytes) reject("resolved bootstrap field exceeds its byte limit");
+        }
+        return result;
+      }
+      fs::path physical(std::string_view locator) const
+      { return fs::weakly_canonical(path_from_utf8(expand(bind(locator), source, operation))); }
+      bool authorized(const fs::path &path) const
+      {
+        if (inside(path, source)) return true;
+        return std::any_of(roots.begin(), roots.end(), [&](const auto &root) { return inside(path, root.second); });
+      }
+      void authorize(const fs::path &path) const
+      {
+        if (!authorized(fs::weakly_canonical(path))) reject("bootstrap local input escapes its authorized roots: " + path_to_utf8(path));
+      }
+      void charge(std::string_view value)
+      {
+        if (value.size() > maximum_text_bytes || value.size() > maximum_plan_bytes / 2 - pathBytes)
+          reject("bootstrap local closure exceeds its path byte limit");
+        pathBytes += value.size();
+      }
+      void file(const std::string &locator, bool discovered)
+      {
+        stop.check();
+        const auto path = path_from_utf8(expand(locator, source, operation));
+        authorize(path);
+        const auto canonical = fs::canonical(path);
+        if (discovered && inside(canonical, source))
+        {
+          if (!sourceFiles.contains(canonical)) reject("compiler reported a source outside the verified recipe closure: " + path_to_utf8(path));
+          return;
+        }
+        if (files.contains(locator)) return;
+        if (files.size() >= maximum_entries) reject("bootstrap local closure exceeds its input count limit");
+        observations.check(path);
+        const auto size = fs::file_size(path);
+        if (!fs::is_regular_file(path) || size > maximumFileBytes || size > input_verification::maximumInputBytes - inputBytes)
+          reject("bootstrap local input exceeds its byte limit or is not a regular file");
+        inputBytes += size;
+        const auto hash = sha256_file_bounded(path, maximumFileBytes);
+        observations.check(path);
+        if (!hash) reject("cannot identify bootstrap local input");
+        charge(locator); files.emplace(locator, *hash); plan.inputs.push_back({locator, *hash});
+      }
+      void directory(const fs::path &path, bool recurse, unsigned depth = 0, bool negativeLookupParent = false)
+      {
+        stop.check();
+        if (!negativeLookupParent) authorize(path);
+        else if (recurse) reject("negative bootstrap lookup cannot authorize a recursive namespace walk");
+        if (depth > 256) reject("bootstrap lookup namespace exceeds its depth limit");
+        const auto canonical = fs::canonical(path);
+        const auto knownSource = sourceNamespaces.find(canonical);
+        if (inside(canonical, source) && knownSource == sourceNamespaces.end())
+          reject("compiler searched a source namespace outside the verified recipe closure");
+        const auto locator = knownSource != sourceNamespaces.end() ? knownSource->second : escape_literal(path_to_utf8(path));
+        std::vector<namespace_observation::Child> children;
+        if (!directories.contains(locator))
+        {
+          if (directories.size() >= maximum_entries) reject("bootstrap local closure exceeds its namespace limit");
+          observations.check(path);
+          const auto hash = namespace_observation::observe(path, namespaceBudget, recurse ? &children : nullptr);
+          observations.check(path);
+          if (!hash) reject("cannot identify bounded bootstrap lookup namespace");
+          charge(locator); directories.emplace(locator, *hash); plan.directories.push_back({locator, *hash});
+        }
+        else if (recurse && !walked.contains(canonical))
+        {
+          // Source namespaces are preparation-time expectations, never replaced
+          // by observations of the machine performing the resolution.
+          const auto hash = namespace_observation::observe(path, namespaceBudget, &children);
+          if (!hash || *hash != directories.at(locator)) reject("bootstrap lookup namespace changed during resolution");
+        }
+        if (!recurse || !walked.insert(canonical).second) return;
+        for (const auto &child : children)
+        {
+          stop.check();
+          const auto candidate = path / child.name;
+          std::error_code error;
+          const auto status = fs::status(candidate, error);
+          if (error == std::errc::no_such_file_or_directory) continue;
+          if (error) reject("cannot observe bootstrap lookup child");
+          if (fs::is_directory(status)) directory(candidate, true, depth + 1);
+        }
+      }
+      void lookup(fs::path path, bool ignored)
+      {
+        path = fs::absolute(path).lexically_normal();
+        std::error_code error;
+        bool missing = false;
+        unsigned depth = 0;
+        while (!fs::exists(path, error))
+        {
+          if (++depth > 256) reject("bootstrap missing lookup candidate exceeds its depth limit");
+          missing = true;
+          if (error && error != std::errc::no_such_file_or_directory) reject("cannot inspect bootstrap missing lookup candidate");
+          const auto parent = path.parent_path();
+          if (parent == path || parent.empty()) reject("bootstrap lookup candidate has no authorized ancestor");
+          path = parent; error.clear();
+        }
+        // Some driver defaults, such as Clang's absent /include, live outside
+        // the selected tool roots. Only an explicitly ignored, still-absent
+        // candidate permits its nearest parent's bounded name/type witness.
+        // This grants no file-content access and never walks that parent tree.
+        if (ignored && !missing) reject("compiler reported an ignored include directory that is now present");
+        directory(path, !missing, 0, ignored && missing);
+      }
+      Step step(const Step &original) const
+      {
+        auto result = original;
+        for (auto &argument : result.arguments) argument = bind(argument);
+        result.directory = bind(result.directory);
+        for (auto &[name, value] : result.environment) { (void)name; value = bind(value); }
+        return result;
+      }
+      void dependencies(const RecipeProbe &probe, const process::Observation &ran, bool initial)
+      {
+        const auto reportPath = operation / path_from_utf8(probe.expected);
+        const auto reportSize = fs::file_size(reportPath);
+        if (reportSize > maximum_plan_bytes) reject("bootstrap compiler dependency report exceeds its byte limit");
+        std::ifstream stream(reportPath, std::ios::binary);
+        std::string text(static_cast<std::size_t>(reportSize), '\0');
+        if (!stream.read(text.data(), static_cast<std::streamsize>(text.size())) ||
+            stream.peek() != std::char_traits<char>::eof() || stream.bad())
+          reject("bootstrap compiler dependency report changed during its bounded read");
+        const auto parsed = parse_dependency_file_text(text, reportPath);
+        std::vector<fs::path> reported;
+        if (!parsed || !parsed_dependency_file_matches(*parsed, physical(probe.source),
+            operation / path_from_utf8(probe.dependencyTarget), reported) || reported.size() > maximum_entries)
+          reject("bootstrap compiler dependency evidence does not match its declared source and output");
+        const auto search = native::detail::compiler_include_search(ran.stderrEvidence);
+        if (!search) reject("bootstrap compiler did not provide complete include-search evidence");
+        const auto working = physical(probe.step.directory);
+        std::string evidence;
+        const auto append = [&](std::string_view kind, const fs::path &path) {
+          const auto value = path_to_utf8(path);
+          evidence += std::string{kind} + std::to_string(value.size()) + ":" + value;
+        };
+        for (const auto &path : reported) append("dependency:", fs::weakly_canonical(path.is_absolute() ? path : working / path));
+        for (const auto &path : search->directories) append("search:", path);
+        for (const auto &path : search->ignoredDirectories) append("missing:", path);
+        const auto evidenceHash = sha256_hex(evidence);
+        const auto [previous, inserted] = dependencyEvidence.emplace(probe.step.id, evidenceHash);
+        if ((!initial && inserted) || (!inserted && previous->second != evidenceHash))
+          reject("bootstrap compiler dependency evidence changed between observations");
+        for (const auto &path : reported)
+        {
+          const auto full = path.is_absolute() ? path : working / path;
+          const auto locator = escape_literal(path_to_utf8(fs::absolute(full).lexically_normal()));
+          if (!initial && !inside(fs::canonical(full), source) && !files.contains(locator))
+            reject("bootstrap compiler dependency closure changed between observations");
+          file(locator, true);
+        }
+        if (initial)
+        {
+          for (const auto &path : search->directories) lookup(path.is_absolute() ? path : working / path, false);
+          for (const auto &path : search->ignoredDirectories) lookup(path.is_absolute() ? path : working / path, true);
+        }
+      }
+      void query(const RecipeProbe &probe, bool initial)
+      {
+        stop.check();
+        const auto resolved = step(probe.step);
+        process::Command command;
+        command.mergeStdErr = false;
+        command.inheritEnvironment = resolved.inheritEnvironment;
+        for (const auto &argument : resolved.arguments) command.argv.push_back(expand(argument, source, operation));
+        command.workingDirectory = path_from_utf8(expand(resolved.directory, source, operation));
+        if (!inside(fs::canonical(command.workingDirectory), source)) reject("bootstrap query working directory escapes its source root");
+        for (const auto &[name, value] : resolved.environment)
+          command.environment.emplace_back(name, expand(value, source, operation));
+        for (const auto &output : resolved.outputs)
+        {
+          const auto path = operation / path_from_utf8(output);
+          if (fs::exists(path)) fs::remove(path);
+          fs::create_directories(path.parent_path());
+        }
+        detail::MsvcArgumentFile transport(command, resolved.msvcArgumentFile);
+        if (!transport.issue().empty()) reject(transport.issue());
+        process::ObservationOptions options;
+        options.ownProcessGroup = true; options.retireDescendantsOnExit = true;
+        options.standardInput = probe.standardInput; options.retainedBytes = 1024 * 1024;
+        options.timeout = std::chrono::seconds{60}; options.stopContext = const_cast<StopState *>(&stop); options.pollStop = &StopState::poll;
+        const auto ran = process::observe(command, options);
+        stop.check();
+        if (ran.interrupted) reject("bootstrap query interrupted");
+        if (!transport.validate()) reject("bootstrap query argument transport changed");
+        if (!ran.started || ran.exitCode || ran.terminatingSignal || ran.timedOut || !ran.captureComplete || !ran.evidenceComplete || !ran.inputComplete)
+          reject("bootstrap compatibility query failed: " + probe.step.id + ": " + ran.errorMessage + "\n" + ran.stderrEvidence);
+        if (probe.kind == RecipeProbeKind::content_identity)
+        {
+          if (sha256_hex(ran.stdoutEvidence) != probe.expected) reject("local toolchain does not match the bootstrap recipe compatibility evidence");
+        }
+        else if (probe.kind == RecipeProbeKind::executable_location)
+        {
+          auto evidence = ran.stdoutEvidence;
+          while (!evidence.empty() && (evidence.back() == '\n' || evidence.back() == '\r')) evidence.pop_back();
+          if (evidence.empty() || evidence.find_first_of("\n\r") != std::string::npos) reject("invalid bootstrap executable-location evidence");
+          ExecutableSearchEnvironment environment;
+          if (command.inheritEnvironment)
+          { environment.path = native::detail::inherited_environment_value("PATH"); environment.pathExtensions = native::detail::inherited_environment_value("PATHEXT"); }
+          for (const auto &[name, value] : command.environment)
+          {
+            if (name == "PATH") environment.path = value;
+            if (name == "PATHEXT") environment.pathExtensions = value;
+          }
+          const auto executable = resolve_executable_on_path(path_from_utf8(evidence), command.workingDirectory, environment);
+          if (!executable || fs::canonical(*executable) != physical(probe.expected))
+            reject("local toolchain selected a different bootstrap executable");
+        }
+        else dependencies(probe, ran, initial);
+        if (probe.kind != RecipeProbeKind::make_dependencies)
+        {
+          if (resolved.outputs.size() != 1) reject("bootstrap text query requires one declared evidence output");
+          std::ofstream stream(operation / path_from_utf8(resolved.outputs.front()), std::ios::binary);
+          stream << ran.stdoutEvidence; stream.close();
+          if (!stream) reject("cannot retain bootstrap compatibility evidence");
+        }
+        for (const auto &output : resolved.outputs)
+        {
+          const auto path = operation / path_from_utf8(output);
+          if (fs::symlink_status(path).type() != fs::file_type::regular || !inside(fs::canonical(path), operation) ||
+              fs::file_size(path) > maximumFileBytes) reject("bootstrap query did not produce complete regular outputs");
+        }
+      }
+    };
+  }
+
+  RecipeResolution resolve_recipe(const Recipe &recipe, const fs::path &sourceRoot, const fs::path &stateRoot,
+      const std::vector<RecipeRoot> &bindings, const LaunchOptions &options)
+  {
+    RecipeResolution result;
+    if (const auto issue = validate_recipe_document(recipe); !issue.empty()) { result.issue = issue; return result; }
+    if (recipe.host != host_identity()) { result.issue = "bootstrap recipe requires a different host"; return result; }
+    InterruptionScope signals(options.forwardInterrupts);
+    if (!signals.valid()) { result.issue = "cannot own bootstrap recipe interruption policy"; return result; }
+    const StopState stop{signals, options.stopRequested};
+    try
+    {
+      stop.check();
+      const auto source = fs::canonical(sourceRoot);
+      if (!fs::is_directory(source)) reject("bootstrap recipe source root is not a directory");
+      Resolution state{stop, source, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 0, 0};
+      if (bindings.size() != recipe.roots.size()) reject("bootstrap recipe root bindings do not match its declared roots");
+      for (const auto &binding : bindings)
+      {
+        if (std::find(recipe.roots.begin(), recipe.roots.end(), binding.name) == recipe.roots.end()) reject("undeclared bootstrap root binding");
+        const auto root = fs::canonical(binding.directory);
+        if (!fs::is_directory(root) || root == root.root_path() || inside(root, source) || inside(source, root))
+          reject("bootstrap tool root must be a separate bounded directory");
+        if (!state.roots.emplace(binding.name, root).second) reject("duplicate bootstrap root binding");
+      }
+      const auto requestedState = fs::weakly_canonical(fs::absolute(stateRoot));
+      if (inside(requestedState, source) || inside(source, requestedState) || state.authorized(requestedState))
+        reject("bootstrap recipe state must be separate from its source and tool roots");
+      for (const auto &[name, root] : state.roots)
+      { (void)name; if (inside(root, requestedState)) reject("bootstrap state contains a tool root"); }
+      fs::create_directories(requestedState);
+      for (unsigned attempt = 0; attempt < 100; ++attempt)
+      {
+        const auto candidate = requestedState / ("resolve-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(attempt));
+        if (fs::create_directory(candidate)) { state.operation = candidate; result.operation = candidate; break; }
+      }
+      if (state.operation.empty()) reject("cannot create private bootstrap recipe operation");
+      fs::permissions(state.operation, fs::perms::owner_all, fs::perm_options::replace);
+      state.plan.host = recipe.host;
+      std::string issue;
+      const auto document = encode_recipe(recipe, issue);
+      if (!document) reject(issue);
+      state.plan.configuration = sha256_hex(*document);
+      for (const auto &input : recipe.sourceInputs)
+      {
+        state.charge(input.path); state.plan.inputs.push_back(input); state.files.emplace(input.path, input.sha256);
+        const auto path = state.physical(input.path);
+        if (!inside(path, source)) reject("bootstrap recipe source input escapes its root");
+        const auto [previous, inserted] = state.sourceFiles.emplace(path, input.sha256);
+        if (!inserted && previous->second != input.sha256) reject("bootstrap source aliases have contradictory identities");
+      }
+      for (const auto &directory : recipe.sourceDirectories)
+      {
+        state.charge(directory.path); state.plan.directories.push_back(directory); state.directories.emplace(directory.path, directory.sha256);
+        const auto path = state.physical(directory.path);
+        if (!inside(path, source)) reject("bootstrap source namespace escapes its root");
+        state.sourceNamespaces.emplace(path, directory.path);
+      }
+      for (const auto &input : recipe.localInputs) state.file(state.bind(input), false);
+      for (const auto &directory : recipe.localDirectories) state.directory(state.physical(directory), false);
+      for (const auto &name : recipe.inheritedEnvironment)
+        state.plan.environment.push_back({name, native::detail::inherited_environment_identity(name)});
+      for (const auto &step : recipe.steps) state.plan.steps.push_back(state.step(step));
+      state.plan.artifacts = recipe.artifacts;
+      // Admission includes every probe and final step before the first tool is
+      // executed, including output geometry, order and declared executables.
+      Plan admission = state.plan;
+      std::vector<Step> ordered;
+      for (const auto &probe : recipe.probes) ordered.push_back(state.step(probe.step));
+      ordered.insert(ordered.end(), admission.steps.begin(), admission.steps.end()); admission.steps = std::move(ordered);
+      if (!encode(admission, issue)) reject(issue);
+      for (const auto &step : admission.steps)
+        for (const auto &output : step.outputs)
+        {
+          auto first = path_to_utf8(*path_from_utf8(output).begin());
+          std::transform(first.begin(), first.end(), first.begin(), [](char c) {
+            return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+          });
+          if (first == "bootstrap.plan" || first == ".bootstrap-plan.tmp")
+            reject("bootstrap query or build output collides with local plan publication");
+        }
+      verify(state.plan, source, state.operation, stop, state.observations);
+      for (const auto &probe : recipe.probes) state.query(probe, true);
+      verify(state.plan, source, state.operation, stop, state.observations);
+      for (const auto &probe : recipe.probes) state.query(probe, false);
+      verify(state.plan, source, state.operation, stop, state.observations);
+      stop.check();
+      const auto encoded = encode(state.plan, issue);
+      if (!encoded) reject(issue);
+      const auto temporary = state.operation / ".bootstrap-plan.tmp";
+      if (fs::exists(fs::symlink_status(temporary))) reject("bootstrap query contaminated local plan publication");
+      std::ofstream stream(temporary, std::ios::binary); stream << *encoded; stream.close();
+      if (!stream) reject("cannot write complete local bootstrap plan");
+      stop.check();
+      const auto published = state.operation / "bootstrap.plan";
+      if (fs::exists(fs::symlink_status(published))) reject("bootstrap query contaminated local plan publication");
+      fs::rename(temporary, published);
+      result.planFile = published; result.plan = std::move(state.plan);
+    }
+    catch (const std::exception &error)
+    {
+      result.cancelled = stop.stopped(); result.issue = result.cancelled ? "bootstrap recipe resolution interrupted" : error.what();
+      result.plan.reset(); result.planFile.clear();
+    }
+    return result;
+  }
+}

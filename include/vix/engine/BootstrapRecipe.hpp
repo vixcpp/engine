@@ -2,6 +2,7 @@
 #define VIX_ENGINE_BOOTSTRAP_RECIPE_HPP
 
 #include <vix/engine/BootstrapPlan.hpp>
+#include <vix/engine/BootstrapLauncher.hpp>
 #include <cstdint>
 
 namespace vix::engine::bootstrap
@@ -55,5 +56,34 @@ namespace vix::engine::bootstrap
   [[nodiscard]] std::string validate_recipe_document(const Recipe &recipe);
   [[nodiscard]] std::optional<std::string> encode_recipe(const Recipe &recipe, std::string &issue);
   [[nodiscard]] RecipeReadResult decode_recipe(std::string_view bytes);
+  [[nodiscard]] RecipeReadResult read_recipe(const std::filesystem::path &file);
+
+  struct RecipeRoot
+  {
+    std::string name;
+    std::filesystem::path directory;
+  };
+  struct RecipeResolution
+  {
+    std::optional<Plan> plan;
+    std::filesystem::path operation;
+    std::filesystem::path planFile;
+    bool cancelled{false};
+    std::string issue;
+  };
+
+  // Resolve a trusted finite recipe against explicitly authorized local roots.
+  // No manifests, target resolution, scheduler, cache, provisioning or network.
+  // Queries run in order through the ordinary process provider. GNU dependency
+  // probes are repeated after observing their reported local closure, refusing
+  // changing dependencies rather than certifying an incomplete local plan.
+  // A compiler-reported absent search candidate can retain a bounded structural
+  // witness of its nearest parent outside those roots. This permits neither
+  // content reads nor a recursive walk outside the authorized tool/source roots.
+  // A plan file is published only after complete input and query validation;
+  // it does not certify that any final build artifact has been produced.
+  [[nodiscard]] RecipeResolution resolve_recipe(const Recipe &recipe,
+      const std::filesystem::path &sourceRoot, const std::filesystem::path &stateRoot,
+      const std::vector<RecipeRoot> &roots, const LaunchOptions &options = {});
 }
 #endif

@@ -243,4 +243,12 @@ namespace vix::engine::bootstrap
     }
     catch (const std::exception &error) { return {{}, error.what()}; }
   }
+  RecipeReadResult read_recipe(const std::filesystem::path &file)
+  {
+    std::string issue;
+    const auto bytes = wire::read_document(file, "bootstrap recipe", issue);
+    if (!bytes) return {{}, issue};
+    return decode_recipe(*bytes);
+  }
+
 }

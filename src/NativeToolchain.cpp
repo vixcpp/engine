@@ -475,7 +475,9 @@ namespace vix::engine::native
       }
       // Include inherited search configuration too. A closed environment is
       // already bounded/validated; inherited values are hashed, never logged.
-      std::string probeEnvironment;
+      // Re-observe facts cached under older evidence parsing assumptions.
+      std::string probeEnvironment{detail::compiler_include_search_schema};
+      probeEnvironment.push_back('\n');
       for (const auto *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
           "GCC_EXEC_PREFIX", "COMPILER_PATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"})
       {

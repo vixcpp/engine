@@ -589,6 +589,10 @@ target_link_libraries(vix_engine_bootstrap_recipe_tests PRIVATE vix::engine Thre
 add_test(NAME vix_engine_bootstrap_recipe_tests COMMAND vix_engine_bootstrap_recipe_tests)
 set_tests_properties(vix_engine_bootstrap_recipe_tests PROPERTIES TIMEOUT 30)
 
+add_executable(vix_engine_compiler_include_search_tests CompilerIncludeSearchTests.cpp)
+add_test(NAME vix_engine_compiler_include_search_tests COMMAND vix_engine_compiler_include_search_tests)
+set_tests_properties(vix_engine_compiler_include_search_tests PROPERTIES TIMEOUT 15)
+
 add_executable(vix_engine_execution_tests EngineExecutionTests.cpp)
 target_link_libraries(vix_engine_execution_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_execution_tests COMMAND vix_engine_execution_tests)
@@ -888,3 +892,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME vix_engine_native_sdk_archive_admission_tests COMMAND vix_engine_native_sdk_archive_admission_tests)
   set_tests_properties(vix_engine_native_sdk_archive_admission_tests PROPERTIES TIMEOUT 60)
 endif()
+
+add_executable(vix_engine_bootstrap_recipe_resolution_tests BootstrapRecipeResolutionTests.cpp)
+target_link_libraries(vix_engine_bootstrap_recipe_resolution_tests PRIVATE vix::engine Threads::Threads)
+add_test(NAME vix_engine_bootstrap_recipe_resolution_tests COMMAND vix_engine_bootstrap_recipe_resolution_tests)
+set_tests_properties(vix_engine_bootstrap_recipe_resolution_tests PROPERTIES TIMEOUT 30)

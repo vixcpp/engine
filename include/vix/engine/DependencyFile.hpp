@@ -120,6 +120,13 @@ namespace vix::engine
                                const fs::path &object,
                                std::vector<fs::path> &dependencies);
 
+  // Match an already parsed, caller-bounded report without reading it again.
+  // report.path establishes the base for relative dependency locators. Process
+  // provenance and source/dependency content checks remain with the caller.
+  bool parsed_dependency_file_matches(const DependencyFile &report, const fs::path &source,
+                               const fs::path &object,
+                               std::vector<fs::path> &dependencies);
+
   // The backend selects the evidence format explicitly. No content sniffing
   // can turn unrelated output into compiler dependency evidence. MSVC reports
   // are bound to the expected object by the successful compilation transaction.

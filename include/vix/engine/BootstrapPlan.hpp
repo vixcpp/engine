@@ -68,6 +68,9 @@ namespace vix::engine::bootstrap
     std::size_t entries{1024 * 1024};
     std::size_t bytes{64 * 1024 * 1024};
   };
+  // Structural names/types and link lookup targets, without timestamps. On
+  // Windows this includes directory reparse bindings not exposed as symlinks;
+  // older proofs omitting those bindings must be regenerated, not trusted.
   [[nodiscard]] std::optional<std::string> directory_identity(const std::filesystem::path &directory,
       DirectoryBudget *budget = nullptr);
   [[nodiscard]] std::string validate(const Plan &plan);

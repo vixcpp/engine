@@ -332,8 +332,16 @@ namespace vix::engine
                                const fs::path &object,
                                std::vector<fs::path> &dependencies)
   {
-    const auto parsed = read_dependency_file(path);
-    if (!parsed || !parsed->valid()) return false;
+    const auto report = read_dependency_file(path);
+    return report && parsed_dependency_file_matches(*report, source, object, dependencies);
+  }
+
+  bool parsed_dependency_file_matches(const DependencyFile &report, const fs::path &source,
+                               const fs::path &object,
+                               std::vector<fs::path> &dependencies)
+  {
+    if (!report.valid() || report.path.empty()) return false;
+    const auto &path = report.path;
 
     const auto absolute = [](const fs::path &value, const fs::path &base,
                              fs::path &resolved)
@@ -353,7 +361,7 @@ namespace vix::engine
     fs::path reportedObject;
     if (!absolute(object, {}, expectedObject) ||
         !absolute(source, {}, expectedSource) ||
-        !absolute(parsed->target, path.parent_path(), reportedObject))
+        !absolute(report.target, path.parent_path(), reportedObject))
       return false;
     if (reportedObject != expectedObject)
     {
@@ -365,9 +373,9 @@ namespace vix::engine
 
     bool foundSource = false;
     std::vector<fs::path> verified;
-    verified.reserve(parsed->dependencies.size());
+    verified.reserve(report.dependencies.size());
     bool firstDependency = true;
-    for (const auto &dependency : parsed->dependencies)
+    for (const auto &dependency : report.dependencies)
     {
       fs::path resolved;
       if (!absolute(dependency, path.parent_path(), resolved)) return false;

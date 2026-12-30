@@ -3,10 +3,30 @@
 
 #include <vix/engine/BootstrapPlan.hpp>
 #include <charconv>
+#include <fstream>
 #include <stdexcept>
 
 namespace vix::engine::bootstrap::wire
 {
+  inline std::optional<std::string> read_document(const std::filesystem::path &file,
+      std::string_view kind, std::string &issue)
+  {
+    std::ifstream stream(file, std::ios::binary);
+    if (!stream) { issue = "cannot open " + std::string{kind}; return std::nullopt; }
+    std::string bytes;
+    char buffer[8192];
+    while (stream)
+    {
+      stream.read(buffer, sizeof(buffer));
+      const auto count = static_cast<std::size_t>(stream.gcount());
+      if (count > maximum_plan_bytes - bytes.size())
+      { issue = std::string{kind} + " exceeds its byte limit"; return std::nullopt; }
+      bytes.append(buffer, count);
+    }
+    if (!stream.eof()) { issue = "cannot read complete " + std::string{kind}; return std::nullopt; }
+    issue.clear(); return bytes;
+  }
+
   // Shared bounded primitives for Engine-generated bootstrap documents.
   // This reads literal fields; it interprets neither manifests nor commands.
   struct Reader
