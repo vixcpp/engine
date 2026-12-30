@@ -185,6 +185,38 @@ int engine_test_main(int argc, char **argv)
         require(!legacySdk.valid() && legacySdk.issues.front().find("target-aware") != std::string::npos,
             "host-only legacy SDK headers were reused in a foreign build");
         sdk.targetPlatform = {n::NativeOperatingSystem::windows, n::NativeArchitecture::x86_64};
+        {
+          auto sdkProject = imports;
+          sdkProject.targets[2].uses = {{n::UsageVisibility::private_, "local"}};
+          auto binarySdk = sdk;
+          binarySdk.cxxStandardLibrary = "msvc-stl";
+          n::NativeSdkComponent foundation; foundation.name = "Foundation"; foundation.kind = "shared";
+          foundation.library = owner / "prebuilt/library.lib";
+          foundation.runtime = n::NativeSdkRuntime{owner / "prebuilt/library.dll", "library.dll", *sha256_file(owner / "prebuilt/library.dll")};
+          binarySdk.components.emplace(foundation.name, foundation);
+          binarySdk.components.at("Headers").requiresComponents = {"Foundation"};
+          binarySdk.components.at("Headers").managedRequirements = {"Support"};
+          binarySdk.managedLibraries.emplace("Support", owner / "prebuilt/extra.lib");
+          binarySdk.managedLibraryDigests.emplace("Support", *sha256_file(owner / "prebuilt/extra.lib"));
+          auto sdkIdentity = identity; sdkIdentity.cxxStandardLibrary = "msvc-stl";
+          const auto sdkBuild = root / "SDK import library and DLL";
+          const auto sdkPlan = [&] { return n::plan_native_project(sdkProject, owner, sdkBuild, text(compiler),
+              "controlled-clang-cl-observation", "release", SanitizerMode::None, "app", owner, {}, binarySdk,
+              nullptr, &cIdentity, nullptr, nullptr, &environment, n::NativeBuildRole::target, &controls, {}, nullptr, &sdkIdentity); };
+          auto selectedSdk = sdkPlan(); run(selectedSdk);
+          require(selectedSdk.runtimeRequirements.size() == 1 && selectedSdk.runtimeRequirements.front().names == std::vector<std::string>{"library.dll"} &&
+              sha256_file(selectedSdk.runtimeRequirements.front().directory / "library.dll") == sha256_file(owner / "prebuilt/library.dll"),
+              "SDK runtime publication copied the import library or fabricated a runtime for a static archive");
+          auto reusedSdk = sdkPlan(); require(reusedSdk.valid() && reusedSdk.tasks.empty(), "unchanged SDK DLL graph performed new work");
+          const auto successful = sha256_file(sdkBuild / "app.exe");
+          binarySdk.components.at("Foundation").runtime->sha256 = std::string(64, '0');
+          const auto corruptSdk = sdkPlan();
+          require(!corruptSdk.valid() && corruptSdk.issues.front().find("expected content") != std::string::npos && sha256_file(sdkBuild / "app.exe") == successful,
+              "SDK DLL digest mismatch was accepted or damaged the last executable");
+          binarySdk.components.at("Foundation").runtime->sha256 = *sha256_file(owner / "prebuilt/library.dll");
+          binarySdk.targetPlatform.architecture = n::NativeArchitecture::aarch64;
+          require(!sdkPlan().valid(), "foreign SDK runtime was silently treated as a host dependency");
+        }
         imports.targets[0].runtime->name = "incorrect.dll";
         const auto mismatch = planImports(); require(!mismatch.valid() && !mismatch.issues.empty() && mismatch.issues.front().find("DLL") != std::string::npos,
             "import-library DLL identity contradiction was not rejected");

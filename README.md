@@ -481,6 +481,20 @@ the native context identity; no SDK filesystem inventory or network request is
 performed by this admission API. Binary input validation is still required and
 these facts alone do not prove a complete C++ ABI or runtime closure.
 
+Resolved SDK shared components supply `NativeSdkComponent::runtime` with the
+actual image's absolute path, loader name and expected SHA-256. Managed
+providers use `NativeSdkUsage::managedRuntimes`; their link operands and expected
+link-library digests remain separate. Windows therefore pairs a COFF import
+library with its PE DLL rather than copying a `.lib` as a runtime. Static SDK
+archives need no runtime image. Legacy host ELF/Mach-O providers can retain their
+same-file runtime contract. These inputs join the same bounded native import
+inspection, transitive runtime closure, private content-identified bundle and
+publication checks as project imports. There is no second SDK runtime cache.
+Foreign platform libraries never fall back to host SDK lookup. Platform runtime
+families are recognized narrowly; Android availability is additionally checked
+against the selected NDK's API-specific stubs. This is not a full runtime ABI
+compatibility proof or a replacement for platform execution qualification.
+
 `stopRequested` is borrowed until the call returns. Signal forwarding is
 explicitly opt-in and has single-owner process scope. `onEvent` callbacks run
 serially after the native transaction and signal ownership have ended, so

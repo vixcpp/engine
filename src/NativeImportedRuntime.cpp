@@ -1,5 +1,6 @@
 #include "NativeImportedRuntime.hpp"
 #include "NativeArtifactNaming.hpp"
+#include "NativeCompileCommand.hpp"
 #include "NativePathBindings.hpp"
 #include "AndroidSdkLayout.hpp"
 #include "NativeEnvironmentValue.hpp"
@@ -70,11 +71,143 @@ namespace vix::engine::native::detail
       return true;
     }
   }
+  bool append_sdk_runtime_targets(NativeBuildPlan &plan,
+      std::map<std::string, NativeTarget> &runtimeTargets, std::set<std::string> &sdkProviders,
+      NativeBuildRole role, InputFingerprintSession &observations, const NativeSourcePlatform &platform)
+  {
+    if (!plan.sdkUsage) return true;
+    const auto &usage = *plan.sdkUsage;
+    if (usage.components.size() > 256 || usage.managedLibraries.size() > 256)
+    { plan.issues.push_back("resolved SDK closure exceeds 256 components or managed libraries"); return false; }
+    for (const auto &[name, runtime] : usage.managedRuntimes)
+    { (void)runtime; if (!usage.managedLibraries.contains(name)) { plan.issues.push_back("resolved SDK runtime has no link provider: " + name); return false; } }
+    std::set<std::string> selectedComponents;
+    std::vector<std::string> pending;
+    for (const auto &[name, target] : runtimeTargets)
+    { (void)name; for (const auto &requirement : target.sdkRequirements) pending.push_back(requirement.component); }
+    bool needsManaged = false;
+    while (!pending.empty())
+    {
+      const auto name = std::move(pending.back()); pending.pop_back();
+      if (!selectedComponents.insert(name).second) continue;
+      const auto &component = usage.components.at(name);
+      pending.insert(pending.end(), component.requiresComponents.begin(), component.requiresComponents.end());
+      needsManaged = needsManaged || !component.managedRequirements.empty();
+    }
+    std::uintmax_t bytes = 0;
+    const auto key = [](bool managed, const std::string &name) { return std::string{managed ? "@sdk-managed:" : "@sdk-component:"} + name; };
+    const auto fail = [&](const std::string &message) { plan.issues.push_back("resolved SDK runtime: " + message); return false; };
+    const auto add = [&](bool managed, const std::string &name, const fs::path &library,
+        const std::optional<NativeSdkRuntime> &runtime, bool shared) {
+      const auto id = key(managed, name);
+      if (runtimeTargets.contains(id)) return fail("internal provider name collides with a native target: " + id);
+      NativeTarget node; node.name = id; node.artifactRole = role;
+      node.kind = library.empty() ? TargetKind::interface_library : shared ? TargetKind::shared_library : TargetKind::static_library;
+      if (!library.empty())
+      {
+        if (!library.is_absolute()) return fail("library locator must be absolute: " + name);
+        std::error_code sizeError; const auto size = fs::file_size(library, sizeError);
+        if (sizeError || size > libraryLimit || size > 256 * 1024 * 1024 - bytes)
+          return fail("library exceeds the 64 MiB/file or 256 MiB/closure budget: " + name);
+        bytes += size;
+        const auto before = observations.sha256_file_identity_bounded(library, libraryLimit);
+        const auto info = inspect_native_artifact(library);
+        const auto after = sha256_file_bounded(library, libraryLimit);
+        if (!before || before != after || !native_artifact_target_issue(info, platform).empty() ||
+            (!shared && !info.archive) || !retain(plan, library, *before, true))
+          return fail("library content or target machine cannot be verified: " + name);
+        if (managed && usage.managedLibraryDigests.at(name) != *before)
+          return fail("managed link library changed: " + name);
+        node.artifact = native_command_path(library);
+      }
+      if (shared)
+      {
+        if (!runtime || runtime->name.empty() || runtime->name == "." || runtime->name == ".." ||
+            runtime->name.size() > 255 || runtime->name.find_first_of("/\\:") != std::string::npos ||
+            std::any_of(runtime->name.begin(), runtime->name.end(), [](unsigned char byte) { return byte < 32 || byte == 127; }) ||
+            !runtime->file.is_absolute())
+          return fail("shared library requires a safe runtime identity and absolute image locator: " + name);
+        if (runtime->file != library)
+        {
+          std::error_code sizeError; const auto size = fs::file_size(runtime->file, sizeError);
+          if (sizeError || size > libraryLimit || size > 256 * 1024 * 1024 - bytes)
+            return fail("runtime image exceeds the 64 MiB/file or 256 MiB/closure budget: " + name);
+          bytes += size;
+        }
+        const auto digest = sha256_file_bounded(runtime->file, libraryLimit);
+        if (!digest || *digest != runtime->sha256 || !retain(plan, runtime->file, *digest, true)) return fail("runtime image differs from its expected content: " + name);
+        const bool windows = platform.operatingSystem == NativeOperatingSystem::windows;
+        if (!windows && runtime->file != library) return fail("only Windows separates the import library from its runtime image: " + name);
+        node.runtime = NativeImportedRuntime{runtime->name, {}, windows ? std::optional{native_command_path(runtime->file)} : std::nullopt};
+      }
+      else if (runtime) return fail("static or interface library cannot declare a shared runtime: " + name);
+      sdkProviders.insert(id); runtimeTargets.emplace(id, std::move(node)); return true;
+    };
+    for (const auto &[name, library] : usage.managedLibraries)
+    {
+      if (!needsManaged) break;
+      std::optional<NativeSdkRuntime> runtime;
+      if (const auto declared = usage.managedRuntimes.find(name); declared != usage.managedRuntimes.end()) runtime = declared->second;
+      if (const auto legacy = usage.managedRuntimeNames.find(name); legacy != usage.managedRuntimeNames.end())
+      {
+        if (runtime && runtime->name != legacy->second) return fail("runtime identity contradicts legacy provider facts: " + name);
+        if (!runtime)
+        {
+          if (platform.operatingSystem == NativeOperatingSystem::windows) return fail("Windows runtime requires an explicit DLL image: " + name);
+          runtime = NativeSdkRuntime{library, legacy->second, usage.managedLibraryDigests.at(name)};
+        }
+      }
+      if (!add(true, name, library, runtime, runtime.has_value())) return false;
+    }
+    for (const auto &[name, component] : usage.components)
+    {
+      if (!selectedComponents.contains(name)) continue;
+      if (component.kind == "interface" && !component.library.empty()) return fail("interface component declares a compiled artifact: " + name);
+      auto runtime = component.runtime;
+      if (component.kind == "shared" && !runtime && !usage.targetPlatform.operatingSystem &&
+          platform.operatingSystem != NativeOperatingSystem::windows)
+      {
+        // Legacy host providers used the shared link operand as their image.
+        // Preserve that contract without inventing a Windows DLL locator.
+        std::string issue; const auto image = inspect_native_runtime(component.library, platform, issue);
+        const auto hash = sha256_file_bounded(component.library, libraryLimit);
+        if (image && image->name && hash)
+        {
+          auto loader = *image->name;
+          if (platform.operatingSystem == NativeOperatingSystem::macos)
+            for (const auto prefix : {"@rpath/", "@loader_path/"})
+              if (loader.starts_with(prefix)) { loader.erase(0, std::char_traits<char>::length(prefix)); break; }
+          runtime = NativeSdkRuntime{component.library, loader, *hash};
+        }
+      }
+      if (!add(false, name, component.library, runtime, component.kind == "shared")) return false;
+      auto &node = runtimeTargets.at(key(false, name));
+      for (const auto &required : component.requiresComponents) node.uses.push_back({UsageVisibility::private_, key(false, required)});
+      for (const auto &managed : component.managedRequirements) node.uses.push_back({UsageVisibility::private_, key(true, managed)});
+    }
+    // The legacy managed contract supplies one closed, resolved set rather than
+    // per-library edges. It permits only that supplied set, never host lookup.
+    for (const auto &[name, library] : usage.managedLibraries)
+    {
+      (void)library;
+      if (!needsManaged) break;
+      auto &node = runtimeTargets.at(key(true, name));
+      for (const auto &[other, path] : usage.managedLibraries)
+      { (void)path; if (name != other) node.uses.push_back({UsageVisibility::private_, key(true, other)}); }
+    }
+    for (auto &[name, target] : runtimeTargets)
+    {
+      if (sdkProviders.contains(name)) continue;
+      for (const auto &requirement : target.sdkRequirements)
+        target.uses.push_back({UsageVisibility::private_, key(false, requirement.component)});
+    }
+    return true;
+  }
   ImportedRuntimeLibraries inspect_imported_runtimes(NativeBuildPlan &plan,
       const std::map<std::string, const NativeTarget *> &targets,
       const std::set<std::string> &selected, NativeBuildRole role,
       InputFingerprintSession &observations, const NativeSourcePlatform &platform,
-      const NativeToolchainIdentity *toolchain, std::map<fs::path, std::string> &toolObservations)
+      const NativeToolchainIdentity *toolchain, std::map<fs::path, std::string> &toolObservations, const std::set<std::string> &sdkProviders)
   {
     ImportedRuntimeLibraries libraries;
     std::map<std::string, std::string> names;
@@ -138,7 +271,7 @@ namespace vix::engine::native::detail
       { fail(name, "shared import lacks a compatible explicit runtime contract"); return {}; }
       if (libraries.size() >= 256)
       { fail(name, "selected imported runtime closure exceeds 256 libraries"); return {}; }
-      const auto &declaration = *target.runtime;
+      auto declaration = *target.runtime;
       if (sdkPlatformRuntime(declaration.name))
       { fail(name, "an imported provider cannot replace a platform runtime"); return {}; }
       for (const auto &system : declaration.system)
@@ -147,10 +280,6 @@ namespace vix::engine::native::detail
       const auto [owner, unique] = names.emplace(runtime_key(declaration.name, platform), name);
       if (!unique)
       { fail(name, "runtime loader name conflicts with provider " + owner->second); return {}; }
-      if (plan.sdkUsage)
-        for (const auto &[component, runtime] : plan.sdkUsage->managedRuntimeNames)
-          if (runtime_key(runtime, platform) == runtime_key(declaration.name, platform))
-          { fail(name, "runtime loader name conflicts with resolved SDK provider " + component); return {}; }
       for (const auto &other : selected)
       {
         const auto &local = *targets.at(other);
@@ -193,6 +322,10 @@ namespace vix::engine::native::detail
           !(platform.operatingSystem == NativeOperatingSystem::macos && dynamic->name == "@loader_path/" + declaration.name)))
       { fail(name, platform.operatingSystem == NativeOperatingSystem::linux_ || platform.operatingSystem == NativeOperatingSystem::android ?
           "shared ELF SONAME does not match its declared runtime name" : "shared image loader identity does not match its declared runtime name"); return {}; }
+      if (sdkProviders.contains(name))
+        for (const auto &needed : dynamic->dependencies)
+          if (const auto key = dependency_key(needed, platform); key && sdkPlatformRuntime(*key))
+            declaration.system.push_back(*key);
       for (const auto &search : dynamic->searchPaths)
         if (search != (platform.operatingSystem == NativeOperatingSystem::macos ? "@loader_path" : "$ORIGIN"))
         { fail(name, "shared import search paths must be absent or exactly relative to its loader directory"); return {}; }
@@ -253,6 +386,7 @@ namespace vix::engine::native::detail
           directory.lexically_relative(plan.buildRoot).generic_string();
     requirement.directory = directory;
     requirement.machinePlatform = platform;
+    requirement.expectedDigests = bundle.expectedDigests;
     for (const auto &[name, source] : bundle.libraries)
     { (void)source; requirement.names.push_back(name); }
     plan.runtimeRequirements.push_back(std::move(requirement));

@@ -3,6 +3,7 @@
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 namespace vix::engine::native
@@ -10,6 +11,13 @@ namespace vix::engine::native
   struct NativeToolchainIdentity;
   // Resolved local usage requirements. Providers authenticate their own data;
   // Engine neither discovers distributions nor acquires packages.
+  // Provider-authenticated runtime image, distinct from a Windows import library.
+  struct NativeSdkRuntime
+  {
+    std::filesystem::path file;
+    std::string name;
+    std::string sha256;
+  };
   struct NativeSdkComponent
   {
     std::string name;
@@ -22,6 +30,7 @@ namespace vix::engine::native
     std::vector<std::string> systemRequirements;
     std::vector<std::string> managedRequirements;
     std::vector<std::string> linkOptions;
+    std::optional<NativeSdkRuntime> runtime{};
   };
 
   struct NativeSdkUsage
@@ -39,6 +48,7 @@ namespace vix::engine::native
     NativeSourcePlatform targetPlatform{};
     std::string compilerTarget{};
     std::string cxxStandardLibrary{};
+    std::map<std::string, NativeSdkRuntime> managedRuntimes{};
   };
 
   // Pure admission of supplied facts, not SDK acquisition or an ABI proof.

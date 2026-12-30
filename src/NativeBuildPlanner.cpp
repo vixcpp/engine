@@ -1447,9 +1447,9 @@ namespace vix::engine::native
       {
         const auto runtime = sdkUsage->managedRuntimeNames.find(name);
         const auto digest = sdkUsage->managedLibraryDigests.find(name);
-        if (library.empty() || runtime == sdkUsage->managedRuntimeNames.end() ||
-            runtime->second.empty() || fs::path{runtime->second}.has_parent_path() ||
-            runtime->second == "." || runtime->second == ".." ||
+        if (library.empty() || (runtime != sdkUsage->managedRuntimeNames.end() &&
+            (runtime->second.empty() || runtime->second.find_first_of("/\\:\r\n") != std::string::npos ||
+            runtime->second == "." || runtime->second == "..")) ||
             digest == sdkUsage->managedLibraryDigests.end() || digest->second.size() != 64 ||
             !std::all_of(digest->second.begin(), digest->second.end(), [](char byte) {
               return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f'); }))
@@ -1647,7 +1647,18 @@ namespace vix::engine::native
     for (const auto &source : generatedSourcePaths) namespacePolicy->generatedDirectories.insert(source.parent_path());
     plan.includeNamespacePolicy = namespacePolicy;
     detail::IncludeNamespaceSession includeNamespaces(*namespacePolicy, inputFingerprints);
-    const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, targets, selected, role, inputFingerprints, selectedPlatform, targetToolchain, *compilerObservations) : detail::ImportedRuntimeLibraries{};
+    std::map<std::string, NativeTarget> runtimeTargets;
+    auto runtimeView = targets;
+    auto runtimeSelection = selected;
+    std::set<std::string> sdkRuntimeProviders;
+    if (produceFinal && sdkUsage)
+    {
+      for (const auto &name : selected) runtimeTargets.emplace(name, *targets.at(name));
+      if (!detail::append_sdk_runtime_targets(plan, runtimeTargets, sdkRuntimeProviders, role, inputFingerprints, selectedPlatform)) return plan;
+      runtimeView.clear(); runtimeSelection.clear();
+      for (const auto &[name, target] : runtimeTargets) { runtimeView.emplace(name, &target); runtimeSelection.insert(name); }
+    }
+    const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, runtimeView, runtimeSelection, role, inputFingerprints, selectedPlatform, targetToolchain, *compilerObservations, sdkRuntimeProviders) : detail::ImportedRuntimeLibraries{};
     if (!plan.issues.empty()) return plan;
     std::map<std::tuple<std::string, NativeLanguage, bool, std::vector<std::string>, NativeArtifactKind>, detail::NativeLtoTools> ltoTools;
     const auto observeLto = [&](NativeLanguage language, bool linking,
@@ -2348,14 +2359,12 @@ namespace vix::engine::native
         return true;
       }
       const auto importedRuntimeDirectory = target.kind == TargetKind::static_library ? fs::path{} :
-          detail::prepare_imported_runtime(plan, name, importedRuntimes, targets, retainInputSnapshot, selectedPlatform);
+          detail::prepare_imported_runtime(plan, name, importedRuntimes, runtimeView, retainInputSnapshot, selectedPlatform);
       if (!plan.issues.empty()) return false;
       std::vector<std::string> linkLibraries;
       std::vector<std::string> sdkLinkOptions;
       bool cxxLinkRequired = cxxObjects[name];
       bool ltoLinkRequired = ipo.value_or(false);
-      bool managedRuntimeNeeded = false;
-      std::set<std::string> managedRuntimeDirectories;
       std::set<std::string> dependencyTasks(targetDeps.begin(),
                                             targetDeps.end());
       // Preserve ordered archive repetitions while bounding expansion of
@@ -2384,8 +2393,6 @@ namespace vix::engine::native
               const auto &library = sdkUsage->managedLibraries.at(managed);
               linkLibraries.push_back(detail::native_command_path(library));
               linkInputs.push_back(library);
-              managedRuntimeNeeded = true;
-              managedRuntimeDirectories.insert(detail::native_command_path(library.parent_path()));
             }
             if (const auto issue = msvc ? validate_msvc_sanitizer_options(diagnostics, component.linkOptions) : validate_gnu_sanitizer_options(diagnostics, component.linkOptions))
             {
@@ -2469,17 +2476,6 @@ namespace vix::engine::native
         linkLibraries.insert(linkLibraries.end(), {"-Xlinker", "-rpath", "-Xlinker", std::string{apple ? "@loader_path/" : "$ORIGIN/"} + relative.generic_string(),
             "-Xlinker", apple ? "-L" : "-rpath-link", "-Xlinker", detail::native_command_path(importedRuntimeDirectory)});
       }
-      if (managedRuntimeNeeded && target.kind != TargetKind::static_library)
-      {
-#if defined(__linux__)
-        linkLibraries.push_back("-Wl,-rpath,$ORIGIN/.vix-runtime/" +
-                                sdkUsage->fingerprint);
-#else
-        for (const auto &directory : managedRuntimeDirectories)
-          linkLibraries.push_back("-Wl,-rpath," + directory);
-#endif
-      }
-
       // A shared library's private dependencies are not consumer link
       // operands, but the linker can still inspect them while resolving its
       // undefined symbols. Bind their identities without leaking usage flags.
@@ -3514,71 +3510,6 @@ namespace vix::engine::native
         discard_unpublished(); return false;
       }
     }
-#if defined(__linux__)
-    if (plan.sdkUsage && !plan.sdkUsage->managedLibraries.empty())
-    {
-      bool needsManagedRuntime = false;
-      const std::string requiredPath = "$ORIGIN/.vix-runtime/" +
-                                       plan.sdkUsage->fingerprint;
-      for (const auto &artifact : plan.artifacts)
-      {
-        if (artifact.kind != TargetKind::executable &&
-            artifact.kind != TargetKind::shared_library)
-          continue;
-        fs::path candidate = artifact.path;
-        for (const auto &publication : plan.publications)
-          if (publication.finalPath == artifact.path)
-          {
-            candidate = publication.temporaryPath;
-            break;
-          }
-        std::string inspectionError;
-        const auto dynamic = vix::engine::inspect_elf_dynamic(candidate, inspectionError);
-        if (!dynamic)
-        {
-          diagnostic = "native artifact runtime inspection failed for " +
-                       artifact.target + ": " + inspectionError;
-          discard_unpublished();
-          return false;
-        }
-        bool needsArtifactRuntime = false;
-        for (const auto &[name, library] : plan.sdkUsage->managedLibraries)
-        {
-          (void)library;
-          if (plan.sdkUsage->managedRuntimeNames.contains(name) &&
-              dynamic->needs_library(plan.sdkUsage->managedRuntimeNames.at(name)))
-            needsArtifactRuntime = true;
-        }
-        if (needsArtifactRuntime && !dynamic->has_search_path(requiredPath))
-        {
-          diagnostic = "native artifact lacks its relative SDK runtime search path: " +
-                       artifact.target;
-          discard_unpublished();
-          return false;
-        }
-        needsManagedRuntime = needsManagedRuntime || needsArtifactRuntime;
-      }
-      if (needsManagedRuntime)
-      {
-        vix::engine::SdkRuntimeBundle bundle;
-        bundle.sdkFingerprint = plan.sdkUsage->fingerprint;
-        for (const auto &[name, library] : plan.sdkUsage->managedLibraries)
-        {
-          if (plan.sdkUsage->managedRuntimeNames.contains(name))
-          {
-            bundle.libraries.emplace(plan.sdkUsage->managedRuntimeNames.at(name), library);
-            bundle.expectedDigests.emplace(plan.sdkUsage->managedRuntimeNames.at(name),
-                                           plan.sdkUsage->managedLibraryDigests.at(name));
-          }
-        }
-        if (!vix::engine::publish_sdk_runtime_bundle(plan.buildRoot, bundle, diagnostic))
-        {
-          discard_unpublished();
-          return false;
-        }
-      }
-    }
-#endif
     for (const auto &publication : plan.publications)
     {
       if (plan.compilerChecks.contains(publication.taskId))

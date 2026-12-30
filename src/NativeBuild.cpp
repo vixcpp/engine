@@ -643,17 +643,20 @@ namespace vix::engine
           for (const auto &artifact : result.plan.artifacts)
             if (artifact.path == emitted.path) executable = artifact.kind == native::TargetKind::executable;
         SdkRuntimeBundle runtime;
-        if (executable && result.plan.sdkUsage)
-        {
-          const auto &usage = *result.plan.sdkUsage;
-          runtime.sdkFingerprint = usage.fingerprint;
-          for (const auto &[name, path] : usage.managedLibraries)
-            if (const auto selected = usage.managedRuntimeNames.find(name); selected != usage.managedRuntimeNames.end())
+        if (executable)
+          for (const auto &requirement : result.plan.runtimeRequirements)
+            if (requirement.artifact == emitted.path)
             {
-              runtime.libraries.emplace(selected->second, path);
-              runtime.expectedDigests.emplace(selected->second, usage.managedLibraryDigests.at(name));
+              runtime.sdkFingerprint = requirement.directory.filename().string();
+              for (const auto &name : requirement.names)
+              {
+                const auto image = requirement.directory / name;
+                const auto hash = requirement.expectedDigests.find(name);
+                if (hash == requirement.expectedDigests.end())
+                { result.emittedArtifacts.clear(); result.published = false; fail(result, "runtime output relocation lacks its expected identity"); return result; }
+                runtime.libraries.emplace(name, image); runtime.expectedDigests.emplace(name, hash->second);
+              }
             }
-        }
         auto publicationOwner = request.sourceProject ? root : manifest;
         if (request.sourceProject && request.sourceProject->targets.size() == 1 && request.sourceProject->targets.front().sources.size() == 1)
           publicationOwner = root / request.sourceProject->targets.front().sources.front();

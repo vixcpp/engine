@@ -250,8 +250,9 @@ namespace vix::engine::native
       std::filesystem::path directory;
       // Explicit inspected target. Empty retains the legacy host-only reader.
       NativeSourcePlatform machinePlatform{};
+      std::map<std::string, std::string> expectedDigests{};
     };
-    // The produced ELF must retain its declared, relative runtime closure.
+    // The produced image must retain its declared, relative runtime closure.
     std::vector<RuntimeRequirement> runtimeRequirements{};
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
