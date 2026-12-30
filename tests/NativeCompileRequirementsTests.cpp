@@ -1,4 +1,5 @@
 #include <vix/engine/Engine.hpp>
+#include "../src/NativeCompileRequirements.hpp"
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/ObjectCache.hpp>
@@ -44,6 +45,42 @@ namespace
       const auto &issue = invalid.issues.front();
       require(issue.code == code && issue.fieldPath == path && issue.location && issue.location->source == "compile.toml",
           "compile option diagnostic lost its field/type/location");
+    }
+    for (const auto runtime : {n::NativeMsvcRuntime::dynamic, n::NativeMsvcRuntime::dynamic_debug,
+        n::NativeMsvcRuntime::static_, n::NativeMsvcRuntime::static_debug})
+    {
+      const auto crt = n::parse_native_manifest_text(std::string{prefix} +
+          "compile={private={msvc-runtime='" + std::string{n::to_string(runtime)} + "'}}");
+      require(crt.valid() && n::validate_native_project(*crt.value).valid() &&
+          crt.value->targets.front().compileRequirements.front().options.msvcRuntime == runtime,
+          "manifest rejected an exact typed CRT requirement");
+      auto library = *crt.value;
+      library.targets.front().kind = n::TargetKind::static_library;
+      library.targets.front().compileRequirements.front().visibility = n::UsageVisibility::public_;
+      require(n::validate_native_project(library).valid(), "public library CRT requirement was rejected");
+      library.targets.front().kind = n::TargetKind::interface_library;
+      library.targets.front().sources.clear();
+      library.targets.front().compileRequirements.front().visibility = n::UsageVisibility::interface_;
+      require(n::validate_native_project(library).valid(), "interface CRT requirement was rejected");
+      n::NativeCompileOptions inherited, requested;
+      requested.msvcRuntime = runtime;
+      require(!n::detail::merge_compile_options(requested, inherited, false) && inherited.msvcRuntime == runtime,
+          "C compilation lost its inherited CRT constraint");
+      requested.msvcRuntime = runtime == n::NativeMsvcRuntime::dynamic ? n::NativeMsvcRuntime::static_ : n::NativeMsvcRuntime::dynamic;
+      require(n::detail::merge_compile_options(requested, inherited, true) == "msvc-runtime",
+          "conflicting transitive CRT requirements depended on traversal order");
+    }
+    for (const auto &[value, code] : {std::pair{"true", n::ParseErrorCode::wrong_type},
+        std::pair{"'auto'", n::ParseErrorCode::invalid_value}, std::pair{"''", n::ParseErrorCode::invalid_value}})
+    {
+      const auto invalid = n::parse_native_manifest_text(std::string{prefix} + "compile={private={msvc-runtime=" + value + "}}");
+      require(!invalid.valid() && invalid.issues.front().code == code &&
+          invalid.issues.front().fieldPath == "targets[0].compile.private.msvc-runtime", "CRT diagnostic lost its field or type");
+    }
+    {
+      auto invalid = *parsed.value;
+      invalid.targets.front().compileRequirements.front().options.msvcRuntime = static_cast<n::NativeMsvcRuntime>(999);
+      require(!n::validate_native_project(invalid).valid(), "invalid programmatic CRT requirement was accepted");
     }
     auto legacy = std::string{prefix}; legacy.replace(legacy.find("format=2"), 8, "format=1");
     const auto old = n::parse_native_manifest_text(legacy + "compile={private={exceptions=false}}");

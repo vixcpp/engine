@@ -107,7 +107,7 @@ namespace vix::engine::native
         {
           const auto field = path + ".compile." + std::string{key};
           const auto &values = as_table(*group, field);
-          strict_keys(values, {"exceptions", "rtti", "pic", "warnings", "warnings-as-errors", "assertions"}, field);
+          strict_keys(values, {"exceptions", "rtti", "pic", "warnings", "warnings-as-errors", "assertions", "msvc-runtime"}, field);
           NativeCompileOptions options;
           const auto boolean = [&](std::string_view name) -> std::optional<bool> {
             const auto *value = values.get(name);
@@ -123,6 +123,15 @@ namespace vix::engine::native
             else if (*warnings == "strict") options.warnings = NativeWarningMode::strict;
             else if (*warnings == "omit") options.warnings = NativeWarningMode::omit;
             else fail(ParseErrorCode::invalid_value, field + ".warnings", "expected default, strict or omit", values.get("warnings"));
+          }
+          if (const auto runtime = optional_string(values, "msvc-runtime", field))
+          {
+            for (const auto value : {NativeMsvcRuntime::dynamic, NativeMsvcRuntime::dynamic_debug,
+                NativeMsvcRuntime::static_, NativeMsvcRuntime::static_debug})
+              if (*runtime == to_string(value)) options.msvcRuntime = value;
+            if (!options.msvcRuntime)
+              fail(ParseErrorCode::invalid_value, field + ".msvc-runtime",
+                  "expected dynamic, dynamic-debug, static or static-debug", values.get("msvc-runtime"));
           }
           result.push_back({visibility, options});
         }

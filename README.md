@@ -1355,6 +1355,17 @@ through interface targets. Inherited policies combine deterministically
 own public policy overrides inherited policy; its private policy has final
 local priority without changing exports. Warnings remain nonfatal by default.
 
+Format 2 compile scopes also accept `msvc-runtime = "dynamic"`,
+`"dynamic-debug"`, `"static"`, or `"static-debug"`. These are exact CRT
+constraints (`/MD`, `/MDd`, `/MT`, `/MTd`) for both C and C++, independent of
+optimization profile. Omission retains the profile's default. Public/interface
+CRT requirements propagate like other ABI constraints; contradictions are
+rejected. GNU-dialect commands reject this MSVC-only requirement. Explicit
+compiler/SDK options and appended `_CL_` options cannot silently override a
+conflicting declared requirement. This semantic contract does not establish
+that the selected Windows SDK or CRT is installed, and does not remove the
+remaining high-level Windows backend admission restrictions.
+
 `NativeBuildPlan::compileRequirements` retains resolved requirements even on
 cache-only plans. SDK C++ mode flags participate in constraint checking. SDK
 compile-option lists accept recognized scalar usage flags; response files,

@@ -65,7 +65,11 @@ namespace vix::engine::native::detail
             flag == "/permissive-" || flag == "/Zc:__cplusplus" || flag == "/fsanitize=address";
         if (!supported) { reject(); return result; }
         result.arguments.push_back(argument);
-        if (flag == "/EHsc") result.requirements.exceptions = true;
+        if (flag == "/MD") result.requirements.msvcRuntime = NativeMsvcRuntime::dynamic;
+        else if (flag == "/MDd") result.requirements.msvcRuntime = NativeMsvcRuntime::dynamic_debug;
+        else if (flag == "/MT") result.requirements.msvcRuntime = NativeMsvcRuntime::static_;
+        else if (flag == "/MTd") result.requirements.msvcRuntime = NativeMsvcRuntime::static_debug;
+        else if (flag == "/EHsc") result.requirements.exceptions = true;
         else if (flag == "/EHs-c-") result.requirements.exceptions = false;
         else if (flag == "/GR") result.requirements.rtti = true;
         else if (flag == "/GR-") result.requirements.rtti = false;

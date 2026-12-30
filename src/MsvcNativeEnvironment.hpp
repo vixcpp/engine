@@ -48,6 +48,7 @@ namespace vix::engine::native::detail
     // compiler arguments: the native environment retains execution authority.
     std::vector<std::filesystem::path> prependIncludes, appendIncludes, systemIncludes;
     std::vector<std::string> prependArguments, appendArguments;
+    NativeCompileOptions appendRequirements{};
     std::string issue;
     [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
   };
@@ -73,6 +74,7 @@ namespace vix::engine::native::detail
         auto &roots = std::string_view{name} == "CL" ? result.prependIncludes : result.appendIncludes;
         for (const auto &path : parsed.includeDirectories)
           if (!append(roots, path)) { result.issue = std::string{name} + ": MSVC include roots exceed their limit or have an ambiguous path"; return result; }
+        if (std::string_view{name} == "_CL_") result.appendRequirements = parsed.requirements;
         (std::string_view{name} == "CL" ? result.prependArguments : result.appendArguments) = std::move(parsed.arguments);
       }
     const auto include = native_environment_value(environment, "INCLUDE");

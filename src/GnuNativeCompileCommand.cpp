@@ -6,6 +6,8 @@ namespace vix::engine::native::detail
   GnuNativeCompileCommand make_gnu_native_compile_command(const GnuNativeCompileInput &input)
   {
     GnuNativeCompileCommand result;
+    if (input.options.msvcRuntime)
+    { result.issue = "msvc-runtime requires the MSVC compiler dialect"; return result; }
     if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
     { result.issue = issue; return result; }
     const auto &output = input.destinations ? input.destinations->output : input.object;

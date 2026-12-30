@@ -105,6 +105,9 @@ namespace vix::engine::native
             *options.warnings != NativeWarningMode::strict && *options.warnings != NativeWarningMode::omit)
           add(result, ProjectValidationCode::invalid_compile_requirement, field,
               "warning policy must be default, strict or omit");
+        if (options.msvcRuntime && to_string(*options.msvcRuntime) == "unknown")
+          add(result, ProjectValidationCode::invalid_compile_requirement, field + ".msvc-runtime",
+              "MSVC runtime must be dynamic, dynamic-debug, static or static-debug");
         if (valid_visibility(requirement.visibility))
           if (const auto conflict = detail::merge_compile_options(options,
               compileScopes[static_cast<std::size_t>(requirement.visibility)], true))

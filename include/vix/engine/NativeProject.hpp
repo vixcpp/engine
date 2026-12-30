@@ -52,6 +52,20 @@ namespace vix::engine::native
   enum class NativeTestKind { run, compile_fail, compile_pass };
   enum class SystemRequirementKind { threads, math, windows_sockets, windows_crypto, windows_advapi, apple_framework };
   enum class NativeWarningMode { default_, strict, omit };
+  // Exact CRT variants. An absent requirement retains the profile's default.
+  enum class NativeMsvcRuntime { dynamic, dynamic_debug, static_, static_debug };
+  [[nodiscard]] constexpr std::string_view to_string(NativeMsvcRuntime runtime) noexcept
+  {
+    switch (runtime)
+    {
+    case NativeMsvcRuntime::dynamic: return "dynamic";
+    case NativeMsvcRuntime::dynamic_debug: return "dynamic-debug";
+    case NativeMsvcRuntime::static_: return "static";
+    case NativeMsvcRuntime::static_debug: return "static-debug";
+    }
+    return "unknown";
+  }
+
   [[nodiscard]] constexpr std::string_view to_string(SystemRequirementKind kind) noexcept
   {
     switch (kind)
@@ -176,6 +190,7 @@ namespace vix::engine::native
     std::optional<NativeWarningMode> warnings{};
     std::optional<bool> warningsAsErrors{};
     std::optional<bool> assertions{}; // Initial NDEBUG state for C and C++.
+    std::optional<NativeMsvcRuntime> msvcRuntime{}; // Constraint shared by C and C++ sources.
     friend bool operator==(const NativeCompileOptions &, const NativeCompileOptions &) = default;
   };
 

@@ -96,6 +96,12 @@ int engine_test_main(int argc, char **argv)
           selected.appendIncludes == std::vector<fs::path>{project / "append include"} &&
           selected.systemIncludes == std::vector<fs::path>{project / "system include", project},
           "MSVC compiler environment lost source ownership or CL/explicit/_CL_/INCLUDE lookup groups");
+      auto appended = configured;
+      for (auto &[name, value] : appended.variables) if (name == "_CL_") value += " /MTd /GR- /UNDEBUG";
+      const auto constrained = d::resolve_msvc_compiler_environment(project, &appended);
+      require(constrained.valid() && constrained.appendRequirements.msvcRuntime == n::NativeMsvcRuntime::static_debug &&
+          constrained.appendRequirements.rtti == false && constrained.appendRequirements.assertions == true,
+          "configured appended compiler environment lost its typed CRT/RTTI/assertion constraints");
       require(!fs::exists(project / "system include"), "pure MSVC environment resolution unexpectedly prepared source directories");
       for (const auto *variable : {"CL", "_CL_"})
       {

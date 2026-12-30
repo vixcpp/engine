@@ -175,6 +175,60 @@ int main()
   };
   auto left = std::async(std::launch::async, repeat); auto right = std::async(std::launch::async, repeat);
   require(left.get() && right.get(), "independent MSVC command construction shared mutable state");
+  {
+    const auto saved = options;
+    input.cStandard = n::CStandard::c17;
+    std::vector<std::string> runtimeArguments;
+    input.extraArguments = &runtimeArguments;
+    for (const auto &[runtime, flag] : {std::pair{n::NativeMsvcRuntime::dynamic, "/MD"},
+        std::pair{n::NativeMsvcRuntime::dynamic_debug, "/MDd"},
+        std::pair{n::NativeMsvcRuntime::static_, "/MT"},
+        std::pair{n::NativeMsvcRuntime::static_debug, "/MTd"}})
+    {
+      for (const auto language : {n::NativeLanguage::c, n::NativeLanguage::cxx})
+      {
+        input.language = language; options.msvcRuntime = runtime;
+        const auto selected = d::make_native_compile_command(input, "msvc");
+        require(selected.valid() && contains(selected.arguments, flag), "typed C/C++ CRT requirement disappeared");
+        require(std::count_if(selected.arguments.begin(), selected.arguments.end(), [](const auto &arg) {
+            return arg == "/MD" || arg == "/MDd" || arg == "/MT" || arg == "/MTd";
+          }) == 1, "explicit CRT left a contradictory profile default in the command");
+        const auto parsed = d::resolve_msvc_native_compiler_arguments({"/MD", flag}, root);
+        require(parsed.issue.empty() && parsed.requirements.msvcRuntime == runtime,
+            "last explicit CRT option was not represented semantically");
+        runtimeArguments = {flag};
+        require(d::make_native_compile_command(input, "msvc").valid(), "matching explicit CRT argument was rejected");
+        runtimeArguments = {runtime == n::NativeMsvcRuntime::dynamic ? "/MT" : "/MD"};
+        require(d::make_native_compile_command(input, "msvc").issue.find("msvc-runtime") != std::string::npos,
+            "raw compiler argument silently replaced a declared CRT constraint");
+        runtimeArguments.clear();
+        require(d::make_native_compile_command(input, "gcc").issue.find("msvc-runtime") != std::string::npos,
+            "GNU command silently ignored an MSVC CRT requirement");
+      }
+    }
+    input.language = n::NativeLanguage::cxx;
+    options.msvcRuntime = n::NativeMsvcRuntime::static_;
+    sdkOptions = {"/MD"};
+    require(d::make_native_compile_command(input, "msvc").issue.find("SDK compile options") != std::string::npos,
+        "SDK CRT requirements were silently overwritten");
+    sdkOptions.clear();
+    d::MsvcCompilerEnvironment environment;
+    environment.appendRequirements = d::resolve_msvc_environment_arguments("/MD", root).requirements;
+    input.msvcEnvironment = &environment;
+    require(d::make_native_compile_command(input, "msvc").issue.find("_CL_") != std::string::npos,
+        "appended environment silently overrode the declared CRT");
+    options.msvcRuntime = n::NativeMsvcRuntime::dynamic;
+    require(d::make_native_compile_command(input, "msvc").valid(), "matching appended CRT requirement was rejected");
+    options.msvcRuntime.reset(); options.rtti = true;
+    environment.appendRequirements = d::resolve_msvc_environment_arguments("/GR-", root).requirements;
+    require(d::make_native_compile_command(input, "msvc").issue.find("rtti") != std::string::npos,
+        "appended environment silently overrode an explicit RTTI requirement");
+    input.msvcEnvironment = nullptr;
+    options.msvcRuntime = static_cast<n::NativeMsvcRuntime>(999);
+    require(d::make_native_compile_command(input, "msvc").issue.find("invalid msvc-runtime") != std::string::npos,
+        "invalid typed CRT became a profile default");
+    input.extraArguments = nullptr; options = saved;
+  }
   input.sysroot = root / "GNU SDK";
   require(d::make_native_compile_command(input, "msvc").issue.find("native environment") != std::string::npos,
       "GNU sysroot was silently translated to an MSVC SDK");
