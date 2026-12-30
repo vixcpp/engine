@@ -1,0 +1,152 @@
+format = 2
+
+[project]
+name = "vix-engine"
+cxx-standard = "c++20"
+
+# Shared implementation closure: Engine and the finite bootstrap launcher
+# compile these sources once, without Diagnostics, JSON or the full planner.
+[[targets]]
+name = "bootstrap-runtime"
+kind = "static"
+output-name = "vix_bootstrap_runtime"
+sources = [
+    "src/BootstrapPlan.cpp",
+    "src/BootstrapLauncher.cpp",
+    "src/ContentHash.cpp",
+    "src/NativePlatform.cpp",
+    "src/NativeArtifactInfo.cpp",
+    "src/MsvcArgumentFile.cpp",
+    "src/Process.cpp",
+    "src/ProcessPosix.cpp",
+    "src/ProcessWindows.cpp",
+]
+includes = { public = ["include"] }
+system = { private = ["threads"] }
+
+[[targets.local-uses]]
+member = "env"
+target = "env-native"
+visibility = "private"
+
+[[targets]]
+name = "diagnostics"
+kind = "static"
+output-name = "vix_diagnostics"
+sources = [
+    "src/diagnostics/BuildAnalysis.cpp",
+    "src/diagnostics/Catalog.cpp",
+    "src/diagnostics/ClangGccParser.cpp",
+    "src/diagnostics/CompilerAnalysis.cpp",
+    "src/diagnostics/Diagnostic.cpp",
+    "src/diagnostics/LinkerAnalysis.cpp",
+    "src/diagnostics/RuntimeAnalysis.cpp",
+    "src/diagnostics/SanitizerDiagnostic.cpp",
+    "src/diagnostics/SourceMap.cpp",
+]
+includes = { public = ["include"] }
+
+[[targets]]
+name = "engine"
+kind = "static"
+output-name = "vix_engine"
+sources = [
+    "src/AppleJsonTextStub.cpp",
+    "src/AppleTextStub.cpp",
+    "src/ArtifactCache.cpp",
+    "src/ArtifactPublication.cpp",
+    "src/BuildContext.cpp",
+    "src/BuildGraph.cpp",
+    "src/BuildGraphExecutor.cpp",
+    "src/BuildNinja.cpp",
+    "src/BuildNode.cpp",
+    "src/BuildScheduler.cpp",
+    "src/BuildTask.cpp",
+    "src/BuildTools.cpp",
+    "src/CMakeConfiguration.cpp",
+    "src/CompileCommands.cpp",
+    "src/ConfigurationSignature.cpp",
+    "src/ConfigureDecision.cpp",
+    "src/ConfiguredHeaderTemplate.cpp",
+    "src/DependencyFile.cpp",
+    "src/ElfDynamicInfo.cpp",
+    "src/Engine.cpp",
+    "src/ExecutableLookup.cpp",
+    "src/ExecutionPlan.cpp",
+    "src/ExecutionPlanning.cpp",
+    "src/GeneratedFiles.cpp",
+    "src/GeneratedFilesOperation.cpp",
+    "src/GnuNativeCompileCommand.cpp",
+    "src/IncludeNamespace.cpp",
+    "src/MsvcCompilerFacts.cpp",
+    "src/MsvcCompilerProbe.cpp",
+    "src/MsvcDependencyFile.cpp",
+    "src/MsvcNativeLinkInputs.cpp",
+    "src/NativeBootstrapPlan.cpp",
+    "src/NativeBuild.cpp",
+    "src/NativeBuildControls.cpp",
+    "src/NativeBuildLock.cpp",
+    "src/NativeBuildPlanner.cpp",
+    "src/NativeBuildState.cpp",
+    "src/NativeCompileCommand.cpp",
+    "src/NativeDriverLinkInputs.cpp",
+    "src/NativeFeatures.cpp",
+    "src/NativeGeneration.cpp",
+    "src/NativeImportedRuntime.cpp",
+    "src/NativeLinkInputOperation.cpp",
+    "src/NativeLinkInputPublication.cpp",
+    "src/NativeLinkOptions.cpp",
+    "src/NativeLtoTools.cpp",
+    "src/NativeManifest.cpp",
+    "src/NativePreparation.cpp",
+    "src/NativeRuntime.cpp",
+    "src/NativeSourceSelection.cpp",
+    "src/NativeTargetResolution.cpp",
+    "src/NativeTestInvocation.cpp",
+    "src/NativeToolchain.cpp",
+    "src/NativeToolchainEnvironment.cpp",
+    "src/NativeUsage.cpp",
+    "src/NativeValidation.cpp",
+    "src/NativeWorkspace.cpp",
+    "src/ObjectCache.cpp",
+    "src/Preset.cpp",
+    "src/ToolIdentity.cpp",
+    "src/Toolchain.cpp",
+    "src/Watch.cpp",
+]
+includes = { public = ["include"] }
+uses = { public = ["diagnostics", "bootstrap-runtime"] }
+system = { private = ["threads"] }
+
+[[targets.platform-requirements]]
+when = { os = ["windows"] }
+system = { private = ["advapi32"] }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
+[[targets.local-uses]]
+member = "path"
+target = "path"
+visibility = "private"
+
+[[targets.local-uses]]
+member = "json"
+target = "json"
+visibility = "public"
+
+[[targets]]
+name = "diagnostics-consumer-test"
+kind = "executable"
+default-build = false
+sources = ["tests/DiagnosticsConsumerTests.cpp"]
+uses = { private = ["diagnostics"] }
+system = { private = ["threads"] }
+compile = { private = { assertions = true } }
+
+[[tests]]
+name = "diagnostics-consumer-test"
+target = "diagnostics-consumer-test"
+timeout-ms = 30000

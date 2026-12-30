@@ -15,6 +15,18 @@ modules/cli
 
 `modules/engine` must not depend on `modules/cli`.
 
+The source tree also declares native targets in `vix.toml`. In Vix's local
+workspace, `engine::diagnostics` builds Diagnostics independently, while
+`engine::engine` consumes the declared Env, Path and JSON providers. The native
+`bootstrap-runtime` archive owns the existing process, bounded bootstrap plan,
+content hash and machine-inspection implementation shared by Engine and the
+minimal launcher. It does not link Diagnostics, JSON or the native planner.
+The native Env provider separates OS-native environment access into its own
+archive, so this launcher closure does not build the rest of Env or Path.
+Consumers of the complete native Engine target receive these archive
+dependencies through the same target graph. CMake remains available during
+the internal migration; these declarations do not publish a Registry package.
+
 ## Current Scope
 
 The repository provides two independently linkable libraries:
