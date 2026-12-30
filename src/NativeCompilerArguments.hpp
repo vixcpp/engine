@@ -14,6 +14,10 @@ namespace vix::engine::native::detail
     NativeCompileOptions requirements;
     std::string issue;
   };
+  // One semantic boundary for already selected command dialects. Each backend
+  // retains its own option grammar and source-owner-relative path policy.
+  [[nodiscard]] NativeCompilerArguments resolve_native_compiler_arguments(
+      const std::vector<std::string> &arguments, const std::filesystem::path &owner, std::string_view compilerFamily);
   // Driver controls, opaque inputs and output paths remain Engine-owned.
   // Search paths are made explicit relative to the selected source owner and
   // become normal include-namespace and compiler dependency observations.

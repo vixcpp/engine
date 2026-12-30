@@ -101,7 +101,7 @@ namespace vix::engine::native
   std::string gnu_native_build_controls_issue(const NativeBuildControls &controls, SanitizerMode mode)
   {
     if (const auto issue = native_build_controls_issue(controls); !issue.empty()) return issue;
-    if (const auto parsed = detail::resolve_gnu_native_compiler_arguments(controls.compilerArguments, {}); !parsed.issue.empty()) return parsed.issue;
+    if (const auto parsed = detail::resolve_native_compiler_arguments(controls.compilerArguments, {}, "gcc"); !parsed.issue.empty()) return parsed.issue;
     if (const auto issue = validate_gnu_native_link_options(controls.linkerArguments)) return "linker arguments: " + issue->message;
     for (const auto &argument : controls.linkerArguments)
       if (argument.starts_with("-B") || (argument.starts_with("-fuse-ld=") &&
@@ -119,7 +119,7 @@ namespace vix::engine::native
     if (compilerFamily != "msvc") return "unsupported native compiler command dialect";
     if (const auto issue = native_build_controls_issue(controls); !issue.empty()) return issue;
     if (!resolve_msvc_compilation_policy("debug", mode)) return "selected sanitizer policy is unsupported by the MSVC command dialect";
-    if (const auto parsed = detail::resolve_msvc_native_compiler_arguments(controls.compilerArguments, {}); !parsed.issue.empty()) return parsed.issue;
+    if (const auto parsed = detail::resolve_native_compiler_arguments(controls.compilerArguments, {}, compilerFamily); !parsed.issue.empty()) return parsed.issue;
     for (const auto &argument : controls.compilerArguments)
       if ((argument == "/fsanitize=address" || argument == "-fsanitize=address") && mode != SanitizerMode::Address)
         return "raw MSVC sanitizer option conflicts with the effective diagnostic mode";

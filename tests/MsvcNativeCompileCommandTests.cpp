@@ -22,6 +22,23 @@ int main()
 {
   const fs::path root{u8"virtual project é"}; const auto source = root / "source file.cpp";
   const auto object = root / "build output.obj"; const auto depfile = root / "dependency evidence.json";
+  {
+    const auto msvc = d::resolve_native_compiler_arguments({"/I", "headers", "/DVALUE=41", "/EHs-c-"}, root, "msvc");
+    require(msvc.issue.empty() && msvc.includeDirectories == std::vector<fs::path>{root / "headers"} &&
+        msvc.definitions == std::vector<std::string>{"VALUE=41"} && msvc.requirements.exceptions == false,
+        "common compiler argument resolution lost MSVC source ownership, definitions or semantic requirements");
+    for (const auto family : {"gcc", "clang", "apple-clang"})
+    {
+      const auto gnu = d::resolve_native_compiler_arguments({"-I", "headers", "-DVALUE=41", "-fno-exceptions"}, root, family);
+      require(gnu.issue.empty() && gnu.includeDirectories == msvc.includeDirectories && gnu.definitions == msvc.definitions &&
+          gnu.requirements.exceptions == msvc.requirements.exceptions, "common compiler argument dispatch changed GNU requirement semantics");
+    }
+    require(!d::resolve_native_compiler_arguments({"-fno-exceptions"}, root, "msvc").issue.empty() &&
+        !d::resolve_native_compiler_arguments({"/EHs-c-"}, root, "gcc").issue.empty(), "native compiler argument dispatch translated another toolchain's grammar");
+    const auto unknown = d::resolve_native_compiler_arguments({"-DVALUE=41"}, root, "unknown");
+    require(!unknown.issue.empty() && unknown.arguments.empty() && unknown.includeDirectories.empty() && unknown.definitions.empty(),
+        "unknown compiler argument dialect received partial GNU assumptions");
+  }
   std::vector<std::string> includes{"include", "include"}, definitions{"VALUE=41", "TEXT=\"literal;$<CONFIG>\""}, sdkOptions;
   n::NativeCompileOptions options;
   const auto release = resolve_msvc_compilation_policy("release", SanitizerMode::None);

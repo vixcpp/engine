@@ -1703,8 +1703,9 @@ namespace vix::engine::native
         return true;
       }
       const auto owner = argumentRoots.find(name);
-      const auto extra = detail::resolve_gnu_native_compiler_arguments(
-          exposed ? controls.compilerArguments : std::vector<std::string>{}, owner == argumentRoots.end() ? plan.projectRoot : owner->second);
+      const auto extra = detail::resolve_native_compiler_arguments(
+          exposed ? controls.compilerArguments : std::vector<std::string>{}, owner == argumentRoots.end() ? plan.projectRoot : owner->second,
+          targetToolchain ? targetToolchain->compilerFamily : "gcc");
       if (!extra.issue.empty()) { plan.issues.push_back(extra.issue); return false; }
       if (foreignIntermediate && selectedPlatform.operatingSystem != NativeOperatingSystem::android && ipo.value_or(false))
       { plan.issues.push_back("non-Linux cross emission does not yet support interprocedural optimization"); return false; }
