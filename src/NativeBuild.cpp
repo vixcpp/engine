@@ -11,6 +11,7 @@
 #include <vix/engine/DependencyFile.hpp>
 #include "GeneratedFilesOperation.hpp"
 #include "IncludeNamespace.hpp"
+#include "MsvcNativeEnvironment.hpp"
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
@@ -525,6 +526,12 @@ namespace vix::engine
       if (!request.controls.empty())
         if (const auto issue = native::native_toolchain_build_controls_issue(request.controls, request.diagnosticMode, tools.compilerFamily); !issue.empty())
         { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
+      if (tools.compilerFamily == "msvc")
+      {
+        const auto configured = native::detail::resolve_msvc_compiler_environment(root, environment);
+        if (const auto issue = native::detail::msvc_environment_sanitizer_issue(configured, request.diagnosticMode); !issue.empty())
+        { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
+      }
       std::optional<native::NativeToolchainIdentity> cTools;
       if (languages.c)
         cTools = primaryLanguage == native::NativeLanguage::c ? tools :

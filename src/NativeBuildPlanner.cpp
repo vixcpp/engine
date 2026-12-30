@@ -989,6 +989,8 @@ namespace vix::engine::native
     {
       msvcEnvironment = detail::resolve_msvc_compiler_environment(fs::absolute(projectRoot), environment);
       if (!msvcEnvironment->valid()) { plan.issues.push_back(msvcEnvironment->issue); return plan; }
+      if (const auto issue = detail::msvc_environment_sanitizer_issue(*msvcEnvironment, diagnostics); !issue.empty())
+      { plan.issues.push_back(issue); return plan; }
     }
     const auto dependencyFormat = targetToolchain && targetToolchain->compilerFamily == "msvc"
         ? CompilerDependencyFormat::msvc_source_dependencies : CompilerDependencyFormat::make;

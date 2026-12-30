@@ -97,6 +97,24 @@ int engine_test_main(int argc, char **argv)
           selected.systemIncludes == std::vector<fs::path>{project / "system include", project},
           "MSVC compiler environment lost source ownership or CL/explicit/_CL_/INCLUDE lookup groups");
       require(!fs::exists(project / "system include"), "pure MSVC environment resolution unexpectedly prepared source directories");
+      for (const auto *variable : {"CL", "_CL_"})
+      {
+        auto instrumented = configured;
+        for (auto &[name, value] : instrumented.variables) if (name == variable) value += " /fsanitize=address";
+        const auto resolved = d::resolve_msvc_compiler_environment(project, &instrumented);
+        const auto issueForNone = d::msvc_environment_sanitizer_issue(resolved, vix::engine::SanitizerMode::None);
+        require(resolved.valid() && issueForNone.starts_with(std::string{variable} + ":") && issueForNone.find("conflicts") != std::string::npos &&
+            d::msvc_environment_sanitizer_issue(resolved, vix::engine::SanitizerMode::Address).empty(),
+            "inherited MSVC sanitizer request contradicted or lost the selected diagnostic policy");
+        n::NativeToolchainIdentity reported;
+        reported.compilerFamily = "msvc"; reported.compilerTarget = "x86_64-pc-windows-msvc";
+        const auto build = project / "must not prepare";
+        const auto rejected = n::plan_native_project({}, project, build, "compiler-that-must-not-run", "controlled-metadata",
+            "release", vix::engine::SanitizerMode::None, std::nullopt, {}, {}, std::nullopt, nullptr, nullptr, nullptr,
+            nullptr, &instrumented, n::NativeBuildRole::target, nullptr, {}, nullptr, &reported);
+        require(!rejected.valid() && !rejected.issues.empty() && rejected.issues.front() == issueForNone &&
+            rejected.tasks.empty() && !fs::exists(build), "public planner did not reject inherited sanitizer conflict before source/tool/output access");
+      }
       for (const auto &entry : std::vector<std::pair<std::string, std::string>>{
           {"CL", "@response.rsp"}, {"_CL_", "/Fooutside.obj"}, {"INCLUDE", "unbalanced\"include"},
           {"INCLUDE", std::string(65537, 'x')}, {"INCLUDE", std::string{"bad\0include", 11}}})

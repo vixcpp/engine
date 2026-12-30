@@ -47,6 +47,14 @@ int main()
   assert(validate_gnu_sanitizer_options(SanitizerMode::None, {"-fsanitize="}) == SanitizerOptionIssue::empty);
   assert(validate_gnu_sanitizer_options(SanitizerMode::None, {"-fsanitize=leak"}) == SanitizerOptionIssue::unsupported);
   assert(validate_gnu_sanitizer_options(static_cast<SanitizerMode>(999), {}) == SanitizerOptionIssue::invalid_mode);
+  assert(!validate_msvc_sanitizer_options(SanitizerMode::Address, {"/fsanitize=address"}));
+  assert(!validate_msvc_sanitizer_options(SanitizerMode::Address, {"-fsanitize=address"}));
+  assert(!validate_msvc_sanitizer_options(SanitizerMode::None, {"/W4", "/MD"}));
+  assert(validate_msvc_sanitizer_options(SanitizerMode::None, {"/fsanitize=address"}) == SanitizerOptionIssue::conflict);
+  assert(validate_msvc_sanitizer_options(SanitizerMode::Address, {"/fsanitize="}) == SanitizerOptionIssue::empty);
+  assert(validate_msvc_sanitizer_options(SanitizerMode::Address, {"/fsanitize=address,undefined"}) == SanitizerOptionIssue::unsupported);
+  assert(validate_msvc_sanitizer_options(SanitizerMode::Thread, {}) == SanitizerOptionIssue::invalid_mode);
+  assert(validate_msvc_sanitizer_options(static_cast<SanitizerMode>(999), {}) == SanitizerOptionIssue::invalid_mode);
   for (const auto &options : std::vector<std::vector<std::string>>{
       {}, {"-Wl,--as-needed"}, {"-Wl,-O1,--as-needed,-z,relro,-z,now"},
       {"-fuse-ld=bfd", "-B", "tools with spaces"}, {"-Btools"}, {"-pthread", "-static-libstdc++"},

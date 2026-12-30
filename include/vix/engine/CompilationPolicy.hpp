@@ -58,6 +58,24 @@ namespace vix::engine
     return "unsupported diagnostic mode";
   }
 
+  // Native MSVC accepts AddressSanitizer instrumentation only. This is option
+  // consistency, not evidence that the selected compiler/SDK provides a runtime.
+  [[nodiscard]] inline std::optional<SanitizerOptionIssue> validate_msvc_sanitizer_options(
+      SanitizerMode mode, const std::vector<std::string> &options)
+  {
+    if (mode != SanitizerMode::None && mode != SanitizerMode::Address) return SanitizerOptionIssue::invalid_mode;
+    for (const auto &option : options)
+    {
+      const std::string_view value{option};
+      if (!value.starts_with("/fsanitize=") && !value.starts_with("-fsanitize=")) continue;
+      const auto names = value.substr(11);
+      if (names.empty()) return SanitizerOptionIssue::empty;
+      if (names != "address") return SanitizerOptionIssue::unsupported;
+      if (mode != SanitizerMode::Address) return SanitizerOptionIssue::conflict;
+    }
+    return std::nullopt;
+  }
+
   struct CompilationPolicy
   {
     std::vector<std::string> compileOptions;

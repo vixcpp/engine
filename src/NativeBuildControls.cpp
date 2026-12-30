@@ -5,7 +5,6 @@
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompilationPolicy.hpp>
 #include "NativeCompilerArguments.hpp"
-#include "MsvcNativeArguments.hpp"
 
 namespace vix::engine::native
 {
@@ -120,9 +119,8 @@ namespace vix::engine::native
     if (const auto issue = native_build_controls_issue(controls); !issue.empty()) return issue;
     if (!resolve_msvc_compilation_policy("debug", mode)) return "selected sanitizer policy is unsupported by the MSVC command dialect";
     if (const auto parsed = detail::resolve_native_compiler_arguments(controls.compilerArguments, {}, compilerFamily); !parsed.issue.empty()) return parsed.issue;
-    for (const auto &argument : controls.compilerArguments)
-      if ((argument == "/fsanitize=address" || argument == "-fsanitize=address") && mode != SanitizerMode::Address)
-        return "raw MSVC sanitizer option conflicts with the effective diagnostic mode";
+    if (const auto issue = validate_msvc_sanitizer_options(mode, controls.compilerArguments))
+      return std::string{sanitizer_option_issue_message(*issue)};
     if (const auto issue = validate_msvc_native_link_options(controls.linkerArguments)) return "linker arguments: " + issue->message;
     return {};
   }

@@ -15,6 +15,9 @@ namespace vix::engine::native::detail
     { result.issue = issue; return result; }
     if (input.msvcEnvironment && !input.msvcEnvironment->valid())
     { result.issue = input.msvcEnvironment->issue; return result; }
+    const auto policy = resolve_msvc_native_compiler_arguments(input.policy.compileOptions, input.projectRoot);
+    if (!policy.issue.empty() || !policy.includeDirectories.empty())
+    { result.issue = "MSVC compile policy requires its native scalar options; include roots must be declared separately"; return result; }
     const auto &output = input.destinations ? input.destinations->output : input.object;
     const auto &dependencyFile = input.destinations ? input.destinations->dependencyFile : input.depfile;
     result.dependencyFormat = CompilerDependencyFormat::msvc_source_dependencies;

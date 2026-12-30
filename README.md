@@ -573,6 +573,11 @@ resolver. Namespace observations retain source-folder, `CL`, explicit `/I`,
 `_CL_` and `INCLUDE` lookup priority without injecting environment roots as
 additional compiler options or walking an entire SDK. At most 63 distinct
 environment roots are admitted, leaving one slot for the translation unit.
+Inherited `CL` and `_CL_` sanitizer options must agree with the requested
+diagnostic mode before generator preparation and again during native planning.
+This consistency check never substitutes for observing the target sanitizer
+runtime. MSVC compile commands also reject a scalar policy from another command
+dialect or include inputs hidden inside that policy.
 Declared compiler environment options bind the existing build-environment
 identity separately from compiler-reported macro facts, including when a
 macro is unused by the metadata source but changes a consumer's translation unit.

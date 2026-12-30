@@ -3,6 +3,7 @@
 #include "MsvcNativeArguments.hpp"
 #include <vix/engine/DependencyFile.hpp>
 #include <vix/engine/NativeToolchainEnvironment.hpp>
+#include <vix/engine/CompilationPolicy.hpp>
 #include <set>
 
 namespace vix::engine::native::detail
@@ -13,6 +14,7 @@ namespace vix::engine::native::detail
     // searched after explicit /I arguments. These are lookup roots, not new
     // compiler arguments: the native environment retains execution authority.
     std::vector<std::filesystem::path> prependIncludes, appendIncludes, systemIncludes;
+    std::vector<std::string> prependArguments, appendArguments;
     std::string issue;
     [[nodiscard]] bool valid() const noexcept { return issue.empty(); }
   };
@@ -39,11 +41,12 @@ namespace vix::engine::native::detail
     for (const auto *name : {"CL", "_CL_"})
       if (const auto value = native_environment_value(environment, name); value && !value->empty())
       {
-        const auto parsed = resolve_msvc_environment_arguments(*value, owner);
+        auto parsed = resolve_msvc_environment_arguments(*value, owner);
         if (!parsed.issue.empty()) { result.issue = std::string{name} + ": " + parsed.issue; return result; }
         auto &roots = std::string_view{name} == "CL" ? result.prependIncludes : result.appendIncludes;
         for (const auto &path : parsed.includeDirectories)
           if (!append(roots, path)) { result.issue = std::string{name} + ": MSVC include roots exceed their limit or have an ambiguous path"; return result; }
+        (std::string_view{name} == "CL" ? result.prependArguments : result.appendArguments) = std::move(parsed.arguments);
       }
     const auto include = native_environment_value(environment, "INCLUDE");
     if (requireIncludes && result.prependIncludes.empty() && result.appendIncludes.empty() && (!include || include->empty()))
@@ -66,6 +69,16 @@ namespace vix::engine::native::detail
       }
     }
     return result;
+  }
+  inline std::string msvc_environment_sanitizer_issue(const MsvcCompilerEnvironment &environment, SanitizerMode mode)
+  {
+    if (!environment.valid()) return environment.issue;
+    if (const auto issue = validate_msvc_sanitizer_options(mode, {})) return std::string{sanitizer_option_issue_message(*issue)};
+    if (const auto issue = validate_msvc_sanitizer_options(mode, environment.prependArguments))
+      return "CL: " + std::string{sanitizer_option_issue_message(*issue)};
+    if (const auto issue = validate_msvc_sanitizer_options(mode, environment.appendArguments))
+      return "_CL_: " + std::string{sanitizer_option_issue_message(*issue)};
+    return {};
   }
 }
 #endif

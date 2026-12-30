@@ -79,6 +79,16 @@ int main()
   require(!contains(command.arguments, "-pthread") && !contains(command.arguments, "-fPIC") && !contains(command.arguments, "-Wall"),
       "GNU policies leaked into the MSVC command");
   {
+    const auto previous = policy;
+    policy = resolve_gnu_compilation_policy("release", SanitizerMode::None);
+    require(d::make_native_compile_command(input, "msvc").issue.find("MSVC compile policy") != std::string::npos,
+        "GNU compilation policy was silently inserted into an MSVC command");
+    policy = previous; policy.compileOptions.insert(policy.compileOptions.end(), {"/I", "untracked policy include"});
+    require(d::make_native_compile_command(input, "msvc").issue.find("include roots") != std::string::npos,
+        "a scalar compilation policy injected unobserved include inputs");
+    policy = previous;
+  }
+  {
     d::MsvcCompilerEnvironment environment;
     environment.prependIncludes = {root / "CL include"};
     environment.appendIncludes = {root / "_CL_ include"};
