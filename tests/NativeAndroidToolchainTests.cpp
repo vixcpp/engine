@@ -1,3 +1,4 @@
+#include "AndroidQualificationArguments.hpp"
 #include "EnvGuard.hpp"
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeToolchain.hpp>
@@ -49,6 +50,11 @@ namespace
 }
 int main(int argc, char **argv)
 {
+  std::vector<std::string> qualificationArguments;
+  std::vector<char *> qualificationArgv;
+  if (!vix::engine::testing::bind_android_qualification_arguments(
+          argc, argv, qualificationArguments, qualificationArgv)) return 77;
+
   try
   {
     require(argc == 3 || (argc == 4 && std::string_view{argv[3]} == "--ipo"), "provide an installed NDK prebuilt toolchain directory and compiler prefix, optionally --ipo");

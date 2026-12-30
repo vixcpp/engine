@@ -19,6 +19,10 @@ if (VIX_ENGINE_DIAGNOSTICS_ONLY)
   return()
 endif()
 
+add_executable(vix_engine_qualification_arguments_tests QualificationArgumentsTests.cpp)
+target_link_libraries(vix_engine_qualification_arguments_tests PRIVATE vix::env)
+add_test(NAME vix_engine_qualification_arguments_tests COMMAND vix_engine_qualification_arguments_tests)
+
 if (WIN32)
   add_executable(vix_engine_windows_environment_tests WindowsEnvironmentTests.cpp)
   target_compile_features(vix_engine_windows_environment_tests PRIVATE cxx_std_20)

@@ -1,3 +1,4 @@
+#include "AndroidQualificationArguments.hpp"
 #include "EnvGuard.hpp"
 #include "../src/NativeImportedRuntime.hpp"
 #include <vix/engine/Engine.hpp>
@@ -43,6 +44,11 @@ namespace
 }
 int main(int argc, char **argv)
 {
+  std::vector<std::string> qualificationArguments;
+  std::vector<char *> qualificationArgv;
+  if (!vix::engine::testing::bind_android_qualification_arguments(
+          argc, argv, qualificationArguments, qualificationArgv)) return 77;
+
   try
   {
     require(argc == 2, "provide an installed Android NDK prebuilt toolchain");

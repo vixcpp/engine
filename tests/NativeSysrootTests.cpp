@@ -1,3 +1,4 @@
+#include "AndroidQualificationArguments.hpp"
 #include "EnvGuard.hpp"
 #include "../src/CompilerDriverCommand.hpp"
 #include "../src/AndroidSdkLayout.hpp"
@@ -51,6 +52,11 @@ namespace
 }
 int main(int argc, char **argv)
 {
+  std::vector<std::string> qualificationArguments;
+  std::vector<char *> qualificationArgv;
+  if (!vix::engine::testing::bind_android_qualification_arguments(
+          argc, argv, qualificationArguments, qualificationArgv)) return 77;
+
   // A real compiler relay deliberately discards only the requested SDK option.
   if (argc > 1 && std::string_view{argv[1]}.starts_with("-"))
   {

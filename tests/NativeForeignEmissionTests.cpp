@@ -1,3 +1,7 @@
+#include "NativeQualificationTools.hpp"
+#ifndef VIX_ENGINE_TEST_FOREIGN_CLANG
+#define VIX_ENGINE_TEST_FOREIGN_CLANG ""
+#endif
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeArtifactInfo.hpp>
@@ -343,11 +347,47 @@ namespace
       request.usage.reset();
     }
     request.diagnosticMode = SanitizerMode::Address;
-    require(engine.build(request).execution.status == ExecutionStatus::Unsupported, "foreign sanitizer flags were accepted without a qualified target runtime");
+    const auto instrumented = engine.build(request);
+    if (kind == 1)
+    {
+      // Mach-O compiler instrumentation does not link or qualify a runtime.
+      // Phase 4 admits these actual object bytes; final links still require
+      // independently observed SDK and sanitizer runtime inputs.
+      check(instrumented);
+      require(instrumented.plan.artifacts.empty() && instrumented.emittedArtifacts.size() == 1 &&
+          std::all_of(instrumented.plan.tasks.begin(), instrumented.plan.tasks.end(), [](const auto &task) {
+            return task.kind == BuildTaskKind::Compile;
+          }), "foreign compiler instrumentation linked or archived a final artifact");
+      const auto &emitted = object(instrumented);
+      format(emitted.path, kind);
+      require(std::find(emitted.command.begin(), emitted.command.end(), "-fsanitize=address") != emitted.command.end() &&
+          !emitted.contentIdentity.empty(), "instrumented object lost its actual command or content provenance");
+      const auto cached = engine.build(request); check(cached);
+      require(cached.execution.tasksRun == 0, "unchanged instrumented object repeated compilation");
+      auto finalLink = request;
+      finalLink.controls.emit = n::parse_native_artifact_selection("artifact").kinds;
+      finalLink.sourceProject = n::NativeProject{};
+      finalLink.sourceProject->format = 2; finalLink.sourceProject->name = "unqualified-instrumented-link";
+      n::NativeTarget executable; executable.name = "app"; executable.kind = n::TargetKind::executable;
+      executable.sources = {"unit.c"}; finalLink.sourceProject->targets.push_back(executable); finalLink.target = "app";
+      const auto unavailable = engine.build(finalLink);
+      const bool missingFinalInputs = unavailable.diagnostic.find("SDK") != std::string::npos ||
+          unavailable.diagnostic.find("runtime") != std::string::npos || unavailable.diagnostic.find("linker") != std::string::npos;
+      if (unavailable.success() || unavailable.execution.tasksRun != 0 || !missingFinalInputs)
+        std::cerr << triple << ": " << unavailable.diagnostic << '\n';
+      require(!unavailable.success() && unavailable.execution.tasksRun == 0 &&
+          missingFinalInputs,
+          "compiler-only instrumentation certified an unavailable final SDK/runtime");
+    }
+    else require(instrumented.execution.status == ExecutionStatus::Unsupported,
+        "foreign sanitizer flags were accepted without a qualified target runtime");
   }
 }
 int main()
 {
+  if (!vix::engine::testing::has_tool_configuration({
+      {"VIX_ENGINE_TEST_FOREIGN_CLANG", VIX_ENGINE_TEST_FOREIGN_CLANG}})) return 77;
+
   Root home;
   Environment selectedHome("HOME", home.path.string()), flags("CXXFLAGS", ""), cFlags("CFLAGS", ""), cppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""),
       ar("AR", ""), cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cxx("CPLUS_INCLUDE_PATH", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");

@@ -1,3 +1,13 @@
+#include "NativeQualificationTools.hpp"
+#ifndef VIX_ENGINE_TEST_CLANG
+#define VIX_ENGINE_TEST_CLANG ""
+#endif
+#ifndef VIX_ENGINE_TEST_LLD_LINK
+#define VIX_ENGINE_TEST_LLD_LINK ""
+#endif
+#ifndef VIX_ENGINE_TEST_LLVM_LIB
+#define VIX_ENGINE_TEST_LLVM_LIB ""
+#endif
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -51,6 +61,11 @@ namespace
 }
 int engine_test_main(int argc, char **argv)
 {
+  if (!vix::engine::testing::has_tool_configuration({
+      {"VIX_ENGINE_TEST_CLANG", VIX_ENGINE_TEST_CLANG},
+      {"VIX_ENGINE_TEST_LLD_LINK", VIX_ENGINE_TEST_LLD_LINK},
+      {"VIX_ENGINE_TEST_LLVM_LIB", VIX_ENGINE_TEST_LLVM_LIB}})) return 77;
+
   try
   {
     if (argc > 1) return compile(argc, argv);

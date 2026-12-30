@@ -978,6 +978,38 @@ not run, without fabricated process observations. If every selected declaration
 is ineligible, the invocation returns 77. The CMake compatibility projection
 requires the native backend for these execution-host predicates.
 
+Repository qualification fixtures that require explicit foreign-tool path
+macros return status 77 when those inputs were not supplied. This means the
+fixture did not run; it does not qualify a backend. Existing CMake invocations
+continue to supply their configured paths. Native consumers can supply the same
+string-literal definitions through the selected target's compiler arguments.
+For example, an Engine request can explicitly select the native workspace even
+while the repository retains its transitional root CMake file:
+
+```cpp
+vix::engine::NativeBuildRequest request;
+request.projectRoot = "/path/to/vix";
+request.target = "engine::native-foreign-emission-tests";
+request.profile = "release";
+request.controls.compilerArguments = {
+    R"(-DVIX_ENGINE_TEST_FOREIGN_CLANG="/path/to/clang++")"};
+auto result = vix::engine::Engine{}.build(request);
+```
+
+Run the reported artifact to execute that configuration, or build and execute
+it through Engine's public APIs. These temporary arguments do not persist into
+a later `vix test` request. The unconfigured native test remains reported as
+skipped. Mandatory qualification must provide the required inputs and verify
+the actual fixture result; a skip is not a successful qualification.
+
+Android qualification registrations use `--native-toolchain` in place of their
+first directory argument. The fixture binds the explicitly provided
+`VIX_ENGINE_TEST_ANDROID_TOOLCHAIN` environment value to that argument, retaining
+the original prefix, mode and option order. Missing configuration returns 77;
+an invalid supplied directory still reaches the fixture's validation and fails.
+Direct directory arguments, including existing CMake invocations, are unchanged.
+No discovery, provisioning or download is performed by this argument binding.
+
 `timeout-ms` is a nonnegative signed 64-bit millisecond value representable by
 the platform duration. Zero or omission means unlimited execution. Engine polls
 a steady clock after process creation and uses its existing owned-process

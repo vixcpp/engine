@@ -1,3 +1,13 @@
+#include "NativeQualificationTools.hpp"
+#ifndef VIX_ENGINE_TEST_WASI_COMPILER
+#define VIX_ENGINE_TEST_WASI_COMPILER ""
+#endif
+#ifndef VIX_ENGINE_TEST_WASI_LINKER
+#define VIX_ENGINE_TEST_WASI_LINKER ""
+#endif
+#ifndef VIX_ENGINE_TEST_WASI_ARCHIVER
+#define VIX_ENGINE_TEST_WASI_ARCHIVER ""
+#endif
 #include "EnvGuard.hpp"
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -47,6 +57,11 @@ namespace
 }
 int main()
 {
+  if (!vix::engine::testing::has_tool_configuration({
+      {"VIX_ENGINE_TEST_WASI_COMPILER", VIX_ENGINE_TEST_WASI_COMPILER},
+      {"VIX_ENGINE_TEST_WASI_LINKER", VIX_ENGINE_TEST_WASI_LINKER},
+      {"VIX_ENGINE_TEST_WASI_ARCHIVER", VIX_ENGINE_TEST_WASI_ARCHIVER}})) return 77;
+
   try
   {
     Root root, tools, home;

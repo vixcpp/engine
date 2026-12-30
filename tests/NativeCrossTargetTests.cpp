@@ -1,3 +1,16 @@
+#include "NativeQualificationTools.hpp"
+#ifndef VIX_ENGINE_TEST_CROSS_CXX
+#define VIX_ENGINE_TEST_CROSS_CXX ""
+#endif
+#ifndef VIX_ENGINE_TEST_CROSS_C
+#define VIX_ENGINE_TEST_CROSS_C ""
+#endif
+#ifndef VIX_ENGINE_TEST_CROSS_AR
+#define VIX_ENGINE_TEST_CROSS_AR ""
+#endif
+#ifndef VIX_ENGINE_TEST_HOST
+#define VIX_ENGINE_TEST_HOST ""
+#endif
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
 #include <vix/engine/NativeToolchain.hpp>
@@ -251,6 +264,12 @@ generated-includes=[{generator="header",visibility="private"}]
 }
 int main()
 {
+  if (!vix::engine::testing::has_tool_configuration({
+      {"VIX_ENGINE_TEST_CROSS_CXX", VIX_ENGINE_TEST_CROSS_CXX},
+      {"VIX_ENGINE_TEST_CROSS_C", VIX_ENGINE_TEST_CROSS_C},
+      {"VIX_ENGINE_TEST_CROSS_AR", VIX_ENGINE_TEST_CROSS_AR},
+      {"VIX_ENGINE_TEST_HOST", VIX_ENGINE_TEST_HOST}})) return 77;
+
   Environment cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cpp("CPLUS_INCLUDE_PATH", ""), sdk("VIX_SELECTED_SDK_PREFIX", ""),
       cFlags("CFLAGS", ""), cxxFlags("CXXFLAGS", ""), ppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""),
       ar("AR", VIX_ENGINE_TEST_CROSS_AR);

@@ -1,3 +1,13 @@
+#include "NativeQualificationTools.hpp"
+#ifndef VIX_ENGINE_TEST_APPLE_COMPILER
+#define VIX_ENGINE_TEST_APPLE_COMPILER ""
+#endif
+#ifndef VIX_ENGINE_TEST_APPLE_LINKER
+#define VIX_ENGINE_TEST_APPLE_LINKER ""
+#endif
+#ifndef VIX_ENGINE_TEST_APPLE_ARCHIVER
+#define VIX_ENGINE_TEST_APPLE_ARCHIVER ""
+#endif
 #include "EnvGuard.hpp"
 #include "../src/NativeArtifactNaming.hpp"
 #include "../src/NativeDriverLinkInputs.hpp"
@@ -339,6 +349,11 @@ runtime={name="libleaf.dylib",system=[]}
 }
 int main(int argc, char **argv)
 {
+  if (!vix::engine::testing::has_tool_configuration({
+      {"VIX_ENGINE_TEST_APPLE_COMPILER", VIX_ENGINE_TEST_APPLE_COMPILER},
+      {"VIX_ENGINE_TEST_APPLE_LINKER", VIX_ENGINE_TEST_APPLE_LINKER},
+      {"VIX_ENGINE_TEST_APPLE_ARCHIVER", VIX_ENGINE_TEST_APPLE_ARCHIVER}})) return 77;
+
   try
   {
     std::string testCase;
