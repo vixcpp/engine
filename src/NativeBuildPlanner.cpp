@@ -2,6 +2,7 @@
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
+#include "NativeLinkInputPublication.hpp"
 #include "NativeArtifactNaming.hpp"
 #include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
@@ -511,7 +512,7 @@ namespace vix::engine::native
     std::string link_input_evidence(
         std::string_view commandSignature,
         const std::vector<NativeBuildPlan::Publication::LinkInput> &inputs,
-        const std::vector<std::string> &identities)
+        const std::vector<std::string> &identities, std::string_view implicitIdentity = {})
     {
       std::vector<std::string> parts{"native-link-inputs-v1",
                                      std::string{commandSignature}};
@@ -520,7 +521,9 @@ namespace vix::engine::native
         parts.push_back(inputs[index].stablePath.lexically_normal().generic_string());
         parts.push_back(identities[index]);
       }
-      return command_hash(parts);
+      const auto explicitEvidence = command_hash(parts);
+      return implicitIdentity.empty() ? explicitEvidence :
+          command_hash({"native-link-implicit-inputs-v1", explicitEvidence, std::string{implicitIdentity}});
     }
 
     struct AdditionalOutputEvidence
@@ -3042,8 +3045,8 @@ namespace vix::engine::native
     { discard_unpublished(); return false; }
     if (!validate_imported_artifact_ownership(plan, diagnostic))
     { discard_unpublished(); return false; }
-
-
+    const auto lateInputs = detail::native_link_publication_inputs(plan, result, observation);
+    if (!lateInputs.valid()) { diagnostic = lateInputs.issue; discard_unpublished(); return false; }
     vix::engine::ObjectCache cache(plan.buildRoot);
     std::map<fs::path, std::string> compilerObservations;
     std::map<std::string, std::string> verifiedCompileInputs;
@@ -3084,12 +3087,20 @@ namespace vix::engine::native
         return false;
       }
       if (publication.machineOutput)
-        if (const auto issue = native_artifact_target_issue(inspect_native_artifact(publication.temporaryPath),
-                publication.machinePlatform, publication.archiveOutput); !issue.empty())
+      {
+        const auto info = inspect_native_artifact(publication.temporaryPath);
+        const auto issue = native_artifact_target_issue(info, publication.machinePlatform, publication.archiveOutput);
+        const bool invalidLinkImage = lateInputs.identities.contains(publication.taskId) &&
+            (info.archive || info.machines.empty() || std::any_of(info.machines.begin(), info.machines.end(), [](const auto &machine) {
+              return machine.format != NativeObjectFormat::pe;
+            }));
+        if (!issue.empty() || invalidLinkImage)
         {
-          diagnostic = "native output is incompatible with its declared target: " + publication.taskId + ": " + issue;
+          diagnostic = "native output is incompatible with its declared target: " + publication.taskId + ": " +
+              (invalidLinkImage ? "MSVC LINK did not produce a PE image" : issue);
           discard_unpublished(); return false;
         }
+      }
       for (const auto &output : publication.additionalOutputs)
         if (output.symbolicTarget)
         {
@@ -3182,9 +3193,11 @@ namespace vix::engine::native
         }
         identities.push_back(*identity);
       }
+      const auto implicit = lateInputs.identities.find(publication.taskId);
       linkEvidence.emplace(publication.taskId,
                            link_input_evidence(publication.commandHash,
-                                               publication.linkInputs, identities));
+                                               publication.linkInputs, identities,
+                                               implicit == lateInputs.identities.end() ? std::string_view{} : std::string_view{implicit->second}));
     }
     for (const auto &requirement : plan.runtimeRequirements)
     {
@@ -3343,12 +3356,27 @@ namespace vix::engine::native
       }
       else
       {
-        const auto outputIdentity = file_content_identity(publication.finalPath);
+        std::optional<InputFingerprintSession> completedOutputs;
+        if (const auto expected = lateInputs.expectedOutputs.find(publication.finalPath); expected != lateInputs.expectedOutputs.end())
+        {
+          completedOutputs.emplace();
+          const auto matches = [&](const fs::path &file) {
+            const auto hash = lateInputs.expectedOutputs.find(file);
+            return hash != lateInputs.expectedOutputs.end() &&
+                completedOutputs->sha256_file_identity_bounded(file, 1024ull * 1024 * 1024) == hash->second;
+          };
+          if (!matches(publication.finalPath) || std::any_of(publication.additionalOutputs.begin(), publication.additionalOutputs.end(), [&](const auto &output) {
+                return !output.symbolicTarget && !matches(output.finalPath);
+              }))
+          { diagnostic = "native published linker output does not match owned process completion"; discard_unpublished(); return false; }
+        }
+        const auto outputIdentity = file_content_identity(publication.finalPath, {}, completedOutputs ? &*completedOutputs : nullptr);
         const auto associated = additional_output_evidence(publication.additionalOutputs, false);
         const std::string expectedAdditional = publication.additionalOutputs.empty() ? std::string{} : additionalEvidence.at(publication.taskId).identity;
         const auto record = outputIdentity ? link_publication_record(publication.commandHash,
             linkEvidence.at(publication.taskId), *outputIdentity, expectedAdditional) : std::string{};
-        if (!outputIdentity || !associated || associated->identity != expectedAdditional || !write_text(signature, record))
+        if (!outputIdentity || (completedOutputs && !completedOutputs->valid()) || !associated ||
+            associated->identity != expectedAdditional || !write_text(signature, record))
         {
           diagnostic = "unable to publish native target signature";
           discard_unpublished();
@@ -3372,6 +3400,33 @@ namespace vix::engine::native
           !namespace_observations_match(plan.includeNamespaceFileObservations, finalMetadata, diagnostic, "native compiler lookup input") ||
           !native_plan_configuration_matches(plan, diagnostic, observation))
       { discard_unpublished(); return false; }
+    }
+    if (!lateInputs.identities.empty())
+    {
+      if (!native_input_snapshot_matches(lateInputs.retained, diagnostic, observation))
+      { discard_unpublished(); return false; }
+      if (publishedInputs)
+      {
+        publishedInputs->configurationInputs.insert(publishedInputs->configurationInputs.end(),
+            lateInputs.retained.configurationInputs.begin(), lateInputs.retained.configurationInputs.end());
+        if (lateInputs.retained.toolFileObservations)
+        {
+          auto merged = publishedInputs->toolFileObservations ? *publishedInputs->toolFileObservations : std::map<fs::path, std::string>{};
+          for (const auto &[path, expected] : *lateInputs.retained.toolFileObservations)
+          {
+            const auto [existing, inserted] = merged.emplace(path, expected);
+            if (!inserted && existing->second != expected)
+            {
+              const bool oldFollow = !existing->second.starts_with("native-file-binding-v1:");
+              const bool newFollow = !expected.starts_with("native-file-binding-v1:");
+              if (oldFollow == newFollow)
+              { diagnostic = "native published linker input observations disagree"; discard_unpublished(); return false; }
+              if (newFollow) existing->second = expected;
+            }
+          }
+          publishedInputs->toolFileObservations = std::make_shared<const std::map<fs::path, std::string>>(std::move(merged));
+        }
+      }
     }
     for (const auto &publication : plan.publications)
     {

@@ -3,6 +3,7 @@
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeArtifactInfo.hpp>
+#include <vix/engine/ContentHash.hpp>
 #include "../src/MsvcNativeLinkCommand.hpp"
 #include "../src/NativeLinkInputOperation.hpp"
 #include "../src/CompilerToolQueryDirectory.hpp"
@@ -49,6 +50,7 @@ namespace
       if (std::string_view{argv[index]}.starts_with("/OUT:")) output = path(std::string_view{argv[index]}.substr(5));
     if (output.empty()) return 81;
     if (mode == "fail") return 9;
+    if (mode == "no-output") return 0;
     if (mode == "wait") { std::this_thread::sleep_for(std::chrono::seconds{2}); return 0; }
     if (mode == "mutate")
     {
@@ -101,13 +103,30 @@ int engine_test_main(int argc, char **argv)
         "actual owned process did not consume the prepared environment or return link-input evidence");
     const auto evidence = completed.taskResults.front().nativeLinkInputs;
     std::string issue;
-    require(evidence->inputs && !evidence->identity.empty() && n::native_input_snapshot_matches(*evidence->inputs, issue),
+    require(evidence->inputs && !evidence->identity.empty() &&
+        evidence->taskIdentity == vix::engine::detail::native_link_input_task_identity(task) &&
+        evidence->outputContents.at(output) == sha256_hex(read(output)) && n::native_input_snapshot_matches(*evidence->inputs, issue),
         "Engine-owned link evidence lost its independently verifiable snapshot or data lifetime");
+    const auto preexisting = engine.execute(options);
+    require(!preexisting.success() && !preexisting.taskResults.front().started &&
+        preexisting.taskResults.front().errorMessage.find("staging") != std::string::npos && read(output) == text(sdk) + "|preserved",
+        "pre-existing output was accepted as a newly produced native link artifact");
     auto forged = options; unsigned calls = 0;
     forged.taskExecutor = [&](BuildTask &) { ++calls; BuildTaskResult result; result.state = BuildTaskState::Done; return result; };
     const auto rejected = engine.execute(forged);
     require(rejected.status == ExecutionStatus::Unsupported && calls == 0 && rejected.taskResults.empty(),
         "custom task executor could forge owned link-input provenance");
+    auto colliding = options;
+    auto duplicate = task; duplicate.id = "link:colliding";
+    colliding.tasks.push_back(duplicate);
+    const auto collision = engine.execute(colliding);
+    require(collision.status == ExecutionStatus::Unsupported && collision.taskResults.empty() &&
+        !collision.diagnostics.empty() && collision.diagnostics.front().title.find("multiple task producers") != std::string::npos,
+        "concurrent native link tasks could write one output slot");
+    colliding.tasks.back().nativeLinkInputs.reset(); colliding.tasks.back().kind = BuildTaskKind::Compile;
+    const auto mixedCollision = engine.execute(colliding);
+    require(mixedCollision.status == ExecutionStatus::Unsupported && mixedCollision.taskResults.empty(),
+        "an ordinary producer could overwrite a native link output concurrently");
     for (const auto *argument : {"/DEFAULTLIB:hidden.lib", "/LIBPATH:hidden", "@response.rsp", "/OUT:undeclared.exe", "/MACHINE:ARM64"})
     {
       auto invalid = task; invalid.command.push_back(argument);
@@ -122,7 +141,7 @@ int engine_test_main(int argc, char **argv)
     invalid = task; invalid.outputs = {text(build / "alias" / ".." / "output.exe")};
     require(!vix::engine::detail::native_link_input_task_issue(invalid).empty(),
         "lexical normalization certified a different logical output locator without observing its lookup");
-    options.tasks.front().environment[3].second = "mutate";
+    fs::remove(output); options.tasks.front().environment[3].second = "mutate";
     const auto mutation = engine.execute(options);
 #ifdef _WIN32
     require(mutation.success() && read(output) == "input-write-denied" && read(library) == object("/FAILIFMISMATCH:revision=41"),
@@ -132,15 +151,17 @@ int engine_test_main(int argc, char **argv)
         !mutation.taskResults.front().nativeLinkInputs && mutation.taskResults.front().errorMessage.find("changed") != std::string::npos &&
         read(output) == "input-was-mutated", "successful child process certified inputs modified during linkage");
 #endif
-    write(library, object("/FAILIFMISMATCH:revision=41")); write(output, "previous valid result");
+    write(library, object("/FAILIFMISMATCH:revision=41")); fs::remove(output);
+    const auto oldPublished = build / "previous valid.exe"; write(oldPublished, "previous valid result");
     options.tasks.front().environment[3].second = "fail";
     const auto failed = engine.execute(options);
-    require(!failed.success() && failed.exitCode == 9 && !failed.taskResults.front().nativeLinkInputs && read(output) == "previous valid result",
+    require(!failed.success() && failed.exitCode == 9 && !failed.taskResults.front().nativeLinkInputs && !fs::exists(output) &&
+        read(oldPublished) == "previous valid result",
         "failed LINK received success evidence or replaced an untouched prior output");
     options.tasks.front().environment[3].second = "wait"; options.tasks.front().timeout = std::chrono::milliseconds{50};
     const auto timeout = engine.execute(options);
     require(!timeout.success() && timeout.taskResults.front().timedOut && !timeout.taskResults.front().nativeLinkInputs &&
-        read(output) == "previous valid result", "timed-out LINK received completed input evidence");
+        !fs::exists(output) && read(oldPublished) == "previous valid result", "timed-out LINK received completed input evidence");
     options.tasks.front().environment[3].second = "normal"; options.tasks.front().timeout = std::chrono::milliseconds{};
     require(engine.execute(options).success(), "valid retry after LINK failure/timeout could not observe its inputs again");
     std::atomic<bool> stop{true}; options.stopRequested = &stop;
@@ -148,6 +169,7 @@ int engine_test_main(int argc, char **argv)
     require(cancelled.status == ExecutionStatus::Cancelled && cancelled.taskResults.empty(),
         "cancelled LINK received completed input evidence");
     options.stopRequested = nullptr;
+    fs::remove(output);
     {
       tests::EnvGuard ambient("LIB"); ambient.set(text(sdk));
       auto inherited = task; inherited.environment.erase(inherited.environment.begin());
@@ -159,6 +181,11 @@ int engine_test_main(int argc, char **argv)
       require(frozen.value("LIB") == text(sdk) && frozen.value("VIX_ENGINE_LINK_EXTRA") == "preserved" &&
           prepared.prepared_task().inheritEnvironment, "prepared LINK did not freeze consumed variables while preserving unrelated overrides/inheritance");
     }
+    options.tasks.front().environment[3].second = "no-output";
+    const auto incomplete = engine.execute(options);
+    require(!incomplete.success() && incomplete.taskResults.front().started && incomplete.taskResults.front().exitCode == 0 &&
+        !incomplete.taskResults.front().nativeLinkInputs && incomplete.taskResults.front().errorMessage.find("complete regular output") != std::string::npos,
+        "zero exit without a newly produced output received successful native completion evidence");
 #if defined(VIX_TEST_LINK_INPUT_COMPILER) && defined(VIX_TEST_LINK_INPUT_LINKER)
     const auto actualSource = owner / fs::path{u8"actual source \u03bb.cpp"};
     write(actualSource, "extern \"C\" void mainCRTStartup(){}\n");
@@ -189,7 +216,48 @@ int engine_test_main(int argc, char **argv)
       const auto image = n::inspect_native_artifact(actualOutput);
       require(image.valid() && !image.machines.empty() && image.machines.front().format == n::NativeObjectFormat::pe &&
           n::native_artifact_target_issue(image, command.platform).empty(), "actual Engine-produced PE image has the wrong architecture or format");
+      n::NativeBuildPlan plan;
+      plan.projectRoot = owner; plan.buildRoot = build; plan.tasks = options.tasks;
+      const auto published = build / "published.exe", receipt = build / "published.exe.vix-signature";
+      n::NativeBuildPlan::Publication publication;
+      publication.taskId = link.id; publication.temporaryPath = actualOutput; publication.finalPath = published;
+      publication.commandHash = link.commandHash; publication.linkInputs.push_back({actualObject, actualObject, {}});
+      publication.machineOutput = true; publication.machinePlatform = command.platform;
+      publication.implicitLinkInputsAtPlan = linked->nativeLinkInputs->identity;
+      plan.publications.push_back(publication);
+      n::NativeBuildInputSnapshot publishedInputs;
+      require(n::publish_native_plan_outputs(plan, actual, issue, &publishedInputs), "actual PE publication lost its owned input/output evidence");
+      const auto expectedImage = read(published), expectedReceipt = read(receipt);
+      require(!expectedImage.empty() && expectedReceipt.starts_with("native-link-publication-v3\n") &&
+          n::native_input_snapshot_matches(publishedInputs, issue), "published PE lost its persistent receipt or surviving input snapshot");
+      const auto restoreStage = [&] { fs::copy_file(published, actualOutput); };
+      restoreStage();
+      auto unrelated = plan; unrelated.tasks.back().command.push_back("/WX");
+      require(!n::publish_native_plan_outputs(unrelated, actual, issue) && issue.find("matching") != issue.npos &&
+          read(published) == expectedImage && read(receipt) == expectedReceipt, "evidence from a different command certified a new artifact");
+      restoreStage();
+      auto mismatched = plan; mismatched.publications.front().implicitLinkInputsAtPlan = "different implicit input identity";
+      require(!n::publish_native_plan_outputs(mismatched, actual, issue) && issue.find("changed after planning") != issue.npos &&
+          read(published) == expectedImage && read(receipt) == expectedReceipt, "changed implicit planning inputs damaged or replaced a prior successful receipt");
+      restoreStage();
+      auto incompleteResult = actual;
+      for (auto &result : incompleteResult.taskResults) if (result.taskId == link.id) result.nativeLinkInputs.reset();
+      require(!n::publish_native_plan_outputs(plan, incompleteResult, issue) && issue.find("evidence") != issue.npos &&
+          read(published) == expectedImage && read(receipt) == expectedReceipt, "missing owned completion evidence certified a staged PE");
+      restoreStage();
+      auto alteredImage = expectedImage; alteredImage.back() = static_cast<char>(static_cast<unsigned char>(alteredImage.back()) ^ 1u);
+      const auto stagedTime = fs::last_write_time(actualOutput); write(actualOutput, alteredImage); fs::last_write_time(actualOutput, stagedTime);
+      require(!n::publish_native_plan_outputs(plan, actual, issue) && issue.find("output changed") != issue.npos &&
+          read(published) == expectedImage && read(receipt) == expectedReceipt, "same-size/timestamp output mutation was certified after owned LINK completion");
+      restoreStage();
+      const auto originalObject = read(actualObject);
+      const auto objectTime = fs::last_write_time(actualObject);
+      auto alteredObject = originalObject; alteredObject.back() = static_cast<char>(static_cast<unsigned char>(alteredObject.back()) ^ 1u);
+      write(actualObject, alteredObject); fs::last_write_time(actualObject, objectTime);
+      require(!n::publish_native_plan_outputs(plan, actual, issue) && issue.find("changed") != issue.npos &&
+          read(published) == expectedImage && read(receipt) == expectedReceipt, "input mutation after LINK escaped publication revalidation");
       fs::remove(actualObject); fs::remove(actualOutput);
+      fs::remove(published); fs::remove(receipt);
     }
 #endif
     std::cout << checks << " Engine-owned link-input execution checks passed; controlled process is not MSVC qualification\n";

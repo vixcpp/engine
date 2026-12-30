@@ -168,6 +168,9 @@ namespace vix::engine::native
       // beside an assembly listing). At most 64, inside the primary output's
       // operation-owned directory. Validated, then retired; never published.
       std::vector<std::filesystem::path> temporaryAuxiliaryOutputs{};
+      // Present when existing objects allowed implicit inputs to be observed
+      // during planning. Cold producer tasks discover them before linking.
+      std::string implicitLinkInputsAtPlan{};
     };
     std::filesystem::path projectRoot;
     std::filesystem::path buildRoot;

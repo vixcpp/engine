@@ -17,7 +17,7 @@ namespace vix::engine::detail
     { return file.is_absolute() && file.has_filename() && file.filename() != "." && file.filename() != ".." &&
         file.native().find(fs::path::value_type{}) == fs::path::string_type::npos; }
     constexpr std::array<std::string_view, 3> consumedVariables{"LIB", "LINK", "_LINK_"};
-    struct LinkArguments { std::vector<std::string> tuning; std::string issue; };
+    struct LinkArguments { std::vector<std::string> tuning; std::string issue; fs::path output; };
     LinkArguments inspect(const BuildTask &task)
     {
       LinkArguments result;
@@ -71,6 +71,7 @@ namespace vix::engine::detail
           const auto file = path(std::string_view{argument}.substr(colon + 1));
           if (!outputs.contains(file) || !commandOutputs.insert(file).second)
             return reject("native MSVC link command output is undeclared or overlaps another output");
+          if (name == "/OUT") result.output = file;
         }
         else if (name == "/MACHINE" || name == "/DEBUG" || name == "/PDBALTPATH" || option == "/DLL")
         {
@@ -95,10 +96,30 @@ namespace vix::engine::detail
     try { return inspect(task).issue; }
     catch (const fs::filesystem_error &) { return "native linker input paths require representable UTF-8"; }
   }
+  std::string native_link_input_task_identity(const BuildTask &task)
+  {
+    const auto configuration = build_task_configuration_hash(task);
+    if (!task.nativeLinkInputs || configuration.empty()) return {};
+    try { return hash_build_command({"native-link-input-task-v1", task.id, configuration, hash_build_command(task.command),
+        text(task.workingDirectory), std::to_string(task.timeout.count())}); }
+    catch (const fs::filesystem_error &) { return {}; }
+  }
+  std::optional<std::filesystem::path> native_link_input_task_output(const BuildTask &task)
+  {
+    try { const auto command = inspect(task); return command.issue.empty() ? std::optional{command.output} : std::nullopt; }
+    catch (const fs::filesystem_error &) { return std::nullopt; }
+  }
   NativeLinkInputOperation::NativeLinkInputOperation(const BuildTask &task, const process::ObservationOptions &observation) : prepared_(task)
   {
     const auto arguments = inspect(task);
     if (!arguments.issue.empty()) { issue_ = arguments.issue; return; }
+    for (const auto &output : task.outputs)
+    {
+      std::error_code error; const auto status = fs::symlink_status(path(output), error);
+      if (error == std::errc::no_such_file_or_directory || (!error && status.type() == fs::file_type::not_found)) continue;
+      issue_ = error ? "cannot inspect native linker output staging" : "native linker output staging must initially be absent";
+      return;
+    }
     native::NativeToolchainEnvironment overrides{task.environment}, effective;
     if (const auto issue = overrides.issue(); !issue.empty()) { issue_ = issue; return; }
     for (const auto name : consumedVariables)
@@ -127,6 +148,7 @@ namespace vix::engine::detail
     snapshot->toolFileObservations = std::make_shared<const std::map<fs::path, std::string>>(inputs.observations);
     evidence_ = std::make_shared<native::NativeLinkInputEvidence>();
     evidence_->inputs = std::move(snapshot); evidence_->identity = inputs.identity;
+    evidence_->taskIdentity = native_link_input_task_identity(task);
     evidence_->potentiallyMissingLibraries = inputs.potentiallyMissingLibraries; evidence_->hasPotentialExports = inputs.hasPotentialExports;
     (void)validate(observation);
   }
@@ -135,6 +157,28 @@ namespace vix::engine::detail
     if (!issue_.empty() || !evidence_ || !evidence_->inputs) return false;
     if (!native::native_input_snapshot_matches(*evidence_->inputs, issue_, &observation))
     { evidence_.reset(); return false; }
+    return true;
+  }
+  bool NativeLinkInputOperation::complete(const process::ObservationOptions &observation)
+  {
+    if (!validate(observation)) return false;
+    std::uintmax_t consumed = 0;
+    constexpr std::uintmax_t fileLimit = 1024ull * 1024 * 1024, totalLimit = 2 * fileLimit;
+    for (const auto &output : prepared_.outputs)
+    {
+      if ((observation.stopRequested && observation.stopRequested->load()) ||
+          (observation.pollStop && observation.pollStop(observation.stopContext)))
+      { issue_ = "native linker output observation interrupted"; evidence_.reset(); return false; }
+      const auto file = path(output); std::error_code error;
+      if (!fs::is_regular_file(fs::symlink_status(file, error)) || error)
+      { issue_ = "native linker did not produce a complete regular output set"; evidence_.reset(); return false; }
+      const auto size = fs::file_size(file, error);
+      if (error || size > fileLimit || size > totalLimit - consumed)
+      { issue_ = "native linker outputs exceed their 1 GiB file or 2 GiB total observation budget"; evidence_.reset(); return false; }
+      const auto hash = fingerprints_.sha256_file_identity_bounded(file, std::min(fileLimit, totalLimit - consumed));
+      if (!hash) { issue_ = "cannot verify completed native linker output bytes"; evidence_.reset(); return false; }
+      consumed += size; evidence_->outputContents.emplace(file, *hash);
+    }
     return true;
   }
 }

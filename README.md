@@ -575,13 +575,19 @@ members, deploy runtime DLLs or establish operational Windows linkage by itself.
 The provisional `BuildTask::nativeLinkInputs` contract requests COFF observation
 after producer dependencies finish and before Engine-owned LINK execution.
 The command must match its explicit machine, ordered operands and complete
-declared output set. External task executors cannot supply these observations.
+declared output set. Output files must initially be absent in staging; multiple
+producers cannot share a native linker output slot. External task executors
+cannot supply these observations.
 Engine freezes the consumed `LIB`/`LINK`/`_LINK_` variables, retains native read
 leases where available and validates input snapshots again after the process.
 Successful task results own their structured snapshot; it remains independently
-verifiable after execution. This is input evidence, not a publication receipt or
-an assertion that every potential archive reference was used. Native artifact
-publication must revalidate it before certifying the corresponding output.
+verifiable after execution. Completed outputs also receive bounded SHA-256
+identities (1 GiB/file, 2 GiB/set). Native publication revalidates task binding,
+inputs, the complete output set and published bytes before recording successful
+linkage. Implicit library identity joins the existing receipt; no second cache
+or persistent metadata-only trust is introduced. Surviving input witnesses remain
+available after publication. This does not assert that every potential archive
+reference was used or establish the complete high-level Windows backend.
 
 On Windows, the compiler identity observer uses an owned metadata translation
 unit, `sourceDependencies` 1.2 and a produced COFF object. Two successful

@@ -164,13 +164,33 @@ sources=["value.cpp"]
   write(root.path / "main.cpp", "int answer();int main(){return answer();}\n");
   const auto recovered = engine.build(request); check(recovered); run(binary, 41);
 
+  // A plan predating the main.cpp mutations must not authorize publication,
+  // even when its original source bytes and valid final artifact have returned.
+  auto stale = link_only_plan(first);
+  write(stale.publications.front().temporaryPath, read(binary));
+  write(stale.publications.front().additionalOutputs.front().temporaryPath, verifiedMap);
+  const auto beforeStale = read(receipt);
+  require(!n::publish_native_plan_outputs(stale, successful, diagnostic) &&
+      diagnostic.find("native compiler lookup input changed") != std::string::npos && read(receipt) == beforeStale,
+      "a stale source observation authorized publication after source mutations");
+
+  // Claim a current link plan without changing sources or compilation objects.
+  // Missing receipt evidence deliberately requires one qualifying linkage.
+  fs::remove(receipt);
+  const auto publicationReference = engine.build(request); check(publicationReference);
+  require(task(publicationReference, BuildTaskKind::Link) && !task(publicationReference, BuildTaskKind::Compile),
+      "fresh publication fixture did not requalify linkage from unchanged objects");
+
   // Simulate a destination obstruction after the process produced both files.
-  auto obstructed = link_only_plan(first);
+  auto obstructed = link_only_plan(publicationReference);
   const auto &publication = obstructed.publications.front();
   write(publication.temporaryPath, read(binary));
   write(publication.additionalOutputs.front().temporaryPath, verifiedMap);
   fs::remove(mapPath); fs::create_directory(mapPath);
-  require(!n::publish_native_plan_outputs(obstructed, successful, diagnostic) && diagnostic.find("cannot publish native associated") != std::string::npos,
+  const bool obstructionPublished = n::publish_native_plan_outputs(obstructed, successful, diagnostic);
+  if (obstructionPublished || diagnostic.find("cannot publish native associated") == std::string::npos)
+    std::cerr << "Unexpected associated publication result: " << diagnostic << '\n';
+  require(!obstructionPublished && diagnostic.find("cannot publish native associated") != std::string::npos,
       "associated output publication failure was not observed");
   require(!fs::exists(receipt), "failed associated publication retained a success certificate");
   fs::remove(mapPath);

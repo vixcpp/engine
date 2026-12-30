@@ -1,6 +1,9 @@
 #include "ProcessSignals.hpp"
 #include "GeneratedFilesOperation.hpp"
 #include "NativeLinkInputOperation.hpp"
+#ifdef _WIN32
+#include "WindowsEnvironment.hpp"
+#endif
 #include <map>
 #include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/Engine.hpp>
@@ -169,6 +172,36 @@ namespace vix::engine
       }
       if (!byId.emplace(task.id, IndexedTask{&task}).second)
         return invalid_plan("duplicate task id: " + task.id);
+    }
+
+    if (std::any_of(options.tasks.begin(), options.tasks.end(), [](const auto &task) { return static_cast<bool>(task.nativeLinkInputs); }))
+    {
+#ifdef _WIN32
+      // Conservatively reject aliases even in a case-sensitive Windows folder.
+      std::map<std::wstring, bool, detail::WindowsEnvironmentNameLess> producers;
+#else
+      std::map<std::filesystem::path, bool> producers;
+#endif
+      for (const auto &task : options.tasks)
+        for (const auto &output : task.outputs)
+        {
+          if (output.size() > 32766) return invalid_plan("native link task graph has an excessive output locator");
+          try
+          {
+            const std::filesystem::path path{std::u8string{output.begin(), output.end()}};
+            if (!path.is_absolute()) continue; // Other legacy task node IDs need not be paths.
+            std::error_code error; auto resolved = std::filesystem::weakly_canonical(path, error);
+            if (error) return invalid_plan("cannot resolve a native linker output producer");
+#ifdef _WIN32
+            const auto [existing, inserted] = producers.emplace(resolved.make_preferred().native(), static_cast<bool>(task.nativeLinkInputs));
+#else
+            const auto [existing, inserted] = producers.emplace(resolved, static_cast<bool>(task.nativeLinkInputs));
+#endif
+            if (!inserted && (existing->second || task.nativeLinkInputs))
+              return invalid_plan("native linker output has multiple task producers");
+          }
+          catch (const std::filesystem::filesystem_error &) { return invalid_plan("native linker output locators require representable UTF-8"); }
+        }
     }
 
     for (const auto &task : options.tasks)
@@ -462,7 +495,7 @@ namespace vix::engine
           if (linkInputs && out.state == BuildTaskState::Done)
           {
             bool verified = false;
-            try { verified = linkInputs->validate(linkInputOptions); }
+            try { verified = linkInputs->complete(linkInputOptions); }
             catch (const std::exception &error) { out.errorMessage = error.what(); }
             if (!verified)
             {

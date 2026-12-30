@@ -8,6 +8,8 @@
 namespace vix::engine::detail
 {
   [[nodiscard]] std::string native_link_input_task_issue(const BuildTask &task);
+  [[nodiscard]] std::string native_link_input_task_identity(const BuildTask &task);
+  [[nodiscard]] std::optional<std::filesystem::path> native_link_input_task_output(const BuildTask &task);
   class NativeLinkInputOperation
   {
     BuildTask prepared_;
@@ -20,6 +22,7 @@ namespace vix::engine::detail
     [[nodiscard]] const BuildTask &prepared_task() const noexcept { return prepared_; }
     [[nodiscard]] const std::string &issue() const noexcept { return issue_; }
     [[nodiscard]] bool validate(const process::ObservationOptions &observation);
+    [[nodiscard]] bool complete(const process::ObservationOptions &observation);
     [[nodiscard]] std::shared_ptr<const native::NativeLinkInputEvidence> evidence() const noexcept { return evidence_; }
   };
 }
