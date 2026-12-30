@@ -213,6 +213,8 @@ expected-diagnostic="vix_compile_rejected_marker"
     write(root / "vix.toml", fixture);
     write(root / "main.cpp", "int main(){return 0;}\n");
     write(root / "include/requirements.hpp", "#if __cplusplus<=202002L || defined(__EXCEPTIONS) || defined(__GXX_RTTI)\n#error wrong native compile context\n#endif\n");
+    write(root / "include/reject.hpp", "#include <requirements.hpp>\n"
+        "template<class T> void reject(){static_assert(sizeof(T)==0,\"vix_compile_rejected_marker\");}\n");
     const std::string rejected = "#include <requirements.hpp>\nstatic_assert(false,\"vix_compile_rejected_marker\");int main(){return 0;}\n";
     write(root / "negative.cpp", rejected);
     NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
@@ -234,6 +236,15 @@ expected-diagnostic="vix_compile_rejected_marker"
         return diagnostic.severity == vix::diagnostics::Severity::error;
       }), "expected compiler diagnostic was discarded");
     }
+    write(root / "negative.cpp", "#include <reject.hpp>\nint main(){reject<int>();}\n");
+    const auto included = engine.check_native_compile_test(request, "reject"); check(included);
+    require(std::any_of(included.execution.diagnostics.begin(), included.execution.diagnostics.end(), [](const auto &diagnostic) {
+      return diagnostic.category == vix::diagnostics::Category::compiler && diagnostic.primary &&
+          diagnostic.title.find("vix_compile_rejected_marker") != std::string::npos &&
+          std::any_of(diagnostic.evidence.begin(), diagnostic.evidence.end(), [](const auto &range) {
+            return range.complete && range.retainedBytes != 0 && range.source.ends_with(":output");
+          });
+    }), "header/template rejection lost its original compiler evidence");
     write(root / "negative.cpp", "int main(){return 0;}\n");
     const auto accepted = engine.check_native_compile_test(request, "reject");
     require(!accepted.success() && accepted.diagnostic.find("compiler accepted") != std::string::npos &&

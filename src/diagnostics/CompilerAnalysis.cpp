@@ -1,5 +1,6 @@
 #include <vix/diagnostics/CompilerAnalysis.hpp>
 #include <vix/diagnostics/Catalog.hpp>
+#include "CompilerParseEvidence.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -248,10 +249,11 @@ namespace vix::diagnostics
     BoundedParseLimits limits = options.parseLimits;
     limits.includeWarnings = true;
     limits.includeRelatedNotes = true;
-    const std::string boundedInput(output.substr(0, limits.inputBytes));
-    auto parsed = ClangGccParser::parse_bounded(boundedInput, limits);
+    const auto boundedInput = output.substr(0, limits.inputBytes);
+    std::vector<EvidenceReference> evidence;
+    auto parsed = detail::parse_compiler_evidence(output, limits, evidence);
     result.batch.complete = parsed.complete && output.size() <= limits.inputBytes;
-    std::size_t evidenceCursor = 0;
+    std::size_t findingIndex = 0;
     for (auto &error : parsed.errors)
     {
       const auto sourceLine = reported_source_line(boundedInput, error);
@@ -266,16 +268,7 @@ namespace vix::diagnostics
       finding.basis = ClaimBasis::backend_reported;
       finding.severity = error.severity == "warning" ? Severity::warning : Severity::error;
       finding.title = error.message;
-      if (!error.raw.empty())
-      {
-        const auto offset = boundedInput.find(error.raw, evidenceCursor);
-        if (offset != std::string::npos)
-        {
-          finding.evidence.push_back({"compiler output", offset,
-            error.raw.size(), true});
-          evidenceCursor = offset + error.raw.size();
-        }
-      }
+      finding.evidence.push_back(evidence.at(findingIndex++));
       SourceLocation location;
       location.file = error.file;
       if (error.line > 0) location.line = static_cast<std::size_t>(error.line);

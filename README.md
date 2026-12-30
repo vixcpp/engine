@@ -75,6 +75,11 @@ Returned diagnostics own their messages and locations. Evidence offsets refer
 to caller-supplied input; keep that input if later evidence inspection is
 needed.
 
+Compiler evidence references retain byte ranges in the original supplied output,
+before ANSI removal or include/template context formatting. Their offsets do not
+refer to synthesized presentation text. A diagnostic line cut by the input limit
+has incomplete evidence; a matching fragment cannot certify a compile-fail check.
+
 `vix::engine::Diagnostic` and `DiagnosticSeverity` alias the Diagnostics model.
 Clients of earlier Engine headers must replace `message` with `title`, use the
 optional `primary` location instead of `file`/`line`/`column`, and use the

@@ -12,6 +12,7 @@
  *
  */
 #include <vix/diagnostics/ClangGccParser.hpp>
+#include "CompilerParseEvidence.hpp"
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic push
@@ -645,7 +646,8 @@ namespace vix::diagnostics
   } // namespace
 
   static BoundedParseResult parse_impl(
-      const std::string &buildLog, const BoundedParseLimits *limits)
+      std::string_view buildLog, const BoundedParseLimits *limits,
+      std::vector<EvidenceReference> *evidence = nullptr)
   {
     BoundedParseResult result;
     auto &out = result.errors;
@@ -653,6 +655,13 @@ namespace vix::diagnostics
     PendingError pending;
     std::vector<IncludeFrame> includeStack;
     std::vector<CompilerRelatedNote> templateContext;
+    EvidenceReference currentEvidence{"compiler output"};
+    EvidenceReference pendingEvidence{"compiler output"};
+    if (evidence) evidence->clear();
+    const auto emit_error = [&](CompilerError error, const EvidenceReference &range) {
+      out.push_back(std::move(error));
+      if (evidence) evidence->push_back(range);
+    };
 
     auto discard_pending =
         [&]()
@@ -708,7 +717,10 @@ namespace vix::diagnostics
       if (!includeContext.empty())
         err.raw = includeContext + err.raw;
 
-      out.push_back(std::move(err));
+      auto range = pendingEvidence;
+      range.retainedBytes = currentEvidence.offset + currentEvidence.retainedBytes - range.offset;
+      range.complete = range.complete && currentEvidence.complete;
+      emit_error(std::move(err), range);
 
       pending.reset();
       includeStack.clear();
@@ -729,7 +741,7 @@ namespace vix::diagnostics
 
     const std::size_t inputSize = limits ? std::min(buildLog.size(), limits->inputBytes) : buildLog.size();
     if (limits && inputSize != buildLog.size()) result.complete = false;
-    std::istringstream input(buildLog.substr(0, inputSize));
+    std::istringstream input(std::string{buildLog.substr(0, inputSize)});
     std::string line;
     std::vector<std::string> recentLines;
 
@@ -755,12 +767,19 @@ namespace vix::diagnostics
       if (out.size() > limits->findings)
       {
         out.resize(limits->findings);
+        if (evidence) evidence->resize(out.size());
         result.complete = false;
       }
     };
 
+    std::size_t nextOffset = 0;
     while (std::getline(input, line))
     {
+      currentEvidence.offset = nextOffset;
+      currentEvidence.retainedBytes = line.size();
+      nextOffset += line.size();
+      currentEvidence.complete = nextOffset == buildLog.size() || buildLog[nextOffset] == '\n';
+      if (nextOffset < inputSize) ++nextOffset; // The consumed LF, when present.
       limit_last();
       if (limits && out.size() >= limits->findings)
       {
@@ -854,6 +873,7 @@ namespace vix::diagnostics
         pending.severity = trim_copy(match[2].str());
         pending.message = trim_copy(match[3].str());
         pending.raw = line;
+        pendingEvidence = currentEvidence;
 
         continue;
       }
@@ -878,9 +898,9 @@ namespace vix::diagnostics
           continue;
         discard_pending();
         if (!is_real_file_location(file)) continue;
-        out.push_back(make_error(file, lineNumber, columnNumber, severity,
+        emit_error(make_error(file, lineNumber, columnNumber, severity,
           message,
-          join_recent_lines(recentLines), includeStack));
+          join_recent_lines(recentLines), includeStack), currentEvidence);
         out.back().relatedNotes = std::move(templateContext);
         templateContext.clear();
         includeStack.clear();
@@ -929,7 +949,7 @@ namespace vix::diagnostics
         if (!is_real_file_location(file))
           continue;
 
-        out.push_back(
+        emit_error(
             make_error(
                 file,
                 lineNumber,
@@ -937,7 +957,7 @@ namespace vix::diagnostics
                 severity,
                 message,
                 join_recent_lines(recentLines),
-                includeStack));
+                includeStack), currentEvidence);
 
         out.back().relatedNotes = std::move(templateContext);
         templateContext.clear();
@@ -987,7 +1007,7 @@ namespace vix::diagnostics
         if (!is_real_file_location(file))
           continue;
 
-        out.push_back(
+        emit_error(
             make_error(
                 file,
                 lineNumber,
@@ -995,7 +1015,7 @@ namespace vix::diagnostics
                 severity,
                 message,
                 join_recent_lines(recentLines),
-                includeStack));
+                includeStack), currentEvidence);
 
         out.back().relatedNotes = std::move(templateContext);
         templateContext.clear();
@@ -1029,4 +1049,8 @@ namespace vix::diagnostics
   BoundedParseResult ClangGccParser::parse_bounded(
     const std::string &buildLog, BoundedParseLimits limits)
   { return parse_impl(buildLog, &limits); }
+
+  BoundedParseResult detail::parse_compiler_evidence(std::string_view output,
+      BoundedParseLimits limits, std::vector<EvidenceReference> &evidence)
+  { return parse_impl(output, &limits, &evidence); }
 } // namespace vix::diagnostics
