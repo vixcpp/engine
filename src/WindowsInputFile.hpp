@@ -7,6 +7,8 @@
 #include <windows.h>
 #include <winioctl.h>
 #include "WindowsUsnRecord.hpp"
+#include "WindowsReparseRecord.hpp"
+#include <vix/engine/ContentHash.hpp>
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -38,6 +40,7 @@ namespace vix::engine::detail
     // Optional additional change evidence. A journal may be unavailable and
     // repeated writes can coalesce; a USN never substitutes for a read lease.
     std::optional<std::uint64_t> usn;
+    std::string reparseLookupIdentity;
     bool operator==(const WindowsInputFacts &) const = default;
   };
   inline bool windows_missing_input(DWORD error) noexcept
@@ -72,6 +75,16 @@ namespace vix::engine::detail
     facts.modified = basic.LastWriteTime.QuadPart; facts.changed = basic.ChangeTime.QuadPart; facts.created = basic.CreationTime.QuadPart;
     facts.attributes = basic.FileAttributes; facts.links = standard.NumberOfLinks; facts.tag = tag.ReparseTag;
     facts.reparse = (facts.attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (tag.FileAttributes != basic.FileAttributes) return std::nullopt;
+    if (facts.reparse)
+    {
+      std::array<std::byte, 16384> data{}; DWORD bytes = 0;
+      if (!DeviceIoControl(handle, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(), static_cast<DWORD>(data.size()), &bytes, nullptr) ||
+          bytes > data.size()) return std::nullopt;
+      const auto parsed = decode_windows_reparse_record(std::span{data}.first(bytes));
+      if (!parsed || parsed->tag != facts.tag) return std::nullopt;
+      facts.reparseLookupIdentity = vix::engine::sha256_hex(windows_reparse_lookup_material(*parsed));
+    }
     std::array<std::byte, 4096> record{}; DWORD returned = 0;
     if (DeviceIoControl(handle, FSCTL_READ_FILE_USN_DATA, nullptr, 0, record.data(), static_cast<DWORD>(record.size()), &returned, nullptr))
     {
@@ -142,7 +155,8 @@ namespace vix::engine::detail
     for (const auto byte : facts.fileId) { result.push_back(hex[byte >> 4u]); result.push_back(hex[byte & 15u]); }
     return result + ':' + std::to_string(facts.volume) + ':' + std::to_string(facts.size) + ':' + std::to_string(facts.modified) + ':' +
         std::to_string(facts.changed) + ':' + std::to_string(facts.created) + ':' + std::to_string(facts.attributes) + ':' +
-        std::to_string(facts.tag) + ':' + std::to_string(facts.links) + ':' + (facts.usn ? std::to_string(*facts.usn) : "unavailable");
+        std::to_string(facts.tag) + ':' + std::to_string(facts.links) + ':' + (facts.usn ? std::to_string(*facts.usn) : "unavailable") +
+        ':' + (facts.reparse ? facts.reparseLookupIdentity : "none");
   }
   class WindowsInputBuffer : public std::streambuf
   {

@@ -2,6 +2,8 @@
 #include "../src/WindowsNamespace.hpp"
 #include "../src/ContentHashStream.hpp"
 #include "../src/FileReplacement.hpp"
+#include "../src/NativePathBindings.hpp"
+#include "../src/CompilerProbeInputs.hpp"
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <chrono>
@@ -9,6 +11,10 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <array>
+#include <span>
+#include <string_view>
+#include <vector>
 
 namespace fs = std::filesystem;
 namespace d = vix::engine::detail;
@@ -40,6 +46,53 @@ namespace
     output.write(bytes.data(), static_cast<std::streamsize>(bytes.size())); output.close();
     require(output.good(), "an ended fingerprint operation retained a write exclusion on user input");
   }
+  struct Junction
+  {
+    fs::path path;
+    std::shared_ptr<d::WindowsInputHandle> handle;
+    static void number(std::span<std::byte> bytes, std::size_t offset, std::uint32_t value, unsigned count)
+    { for (unsigned index = 0; index < count; ++index) bytes[offset + index] = static_cast<std::byte>((value >> (index * 8)) & 255u); }
+    void target(const fs::path &directory)
+    {
+      auto name = directory.native();
+      if (name.starts_with(L"\\\\?\\")) name.erase(0, 4);
+      require(!name.starts_with(L"\\\\") && directory.is_absolute() && name.size() < 4096,
+          "junction fixture requires an owned local drive path");
+      const auto substitute = std::wstring{L"\\??\\"} + name;
+      std::vector<std::byte> bytes(16 + (substitute.size() + name.size() + 2) * 2);
+      require(bytes.size() <= 16384, "fixture reparse payload exceeds its bounded record");
+      number(bytes, 0, IO_REPARSE_TAG_MOUNT_POINT, 4); number(bytes, 4, static_cast<std::uint32_t>(bytes.size() - 8), 2);
+      number(bytes, 10, static_cast<std::uint32_t>(substitute.size() * 2), 2);
+      number(bytes, 12, static_cast<std::uint32_t>((substitute.size() + 1) * 2), 2);
+      number(bytes, 14, static_cast<std::uint32_t>(name.size() * 2), 2);
+      std::size_t cursor = 16;
+      for (const auto part : {std::wstring_view{substitute}, std::wstring_view{name}})
+      {
+        for (const auto unit : part) { number(bytes, cursor, static_cast<std::uint32_t>(unit), 2); cursor += 2; }
+        cursor += 2;
+      }
+      DWORD returned = 0;
+      require(DeviceIoControl(handle->value, FSCTL_SET_REPARSE_POINT, bytes.data(), static_cast<DWORD>(bytes.size()),
+          nullptr, 0, &returned, nullptr), "cannot set an owned directory junction target");
+    }
+    Junction(fs::path directory, const fs::path &destination) : path(std::move(directory))
+    {
+      fs::create_directory(path);
+      handle = std::make_shared<d::WindowsInputHandle>(CreateFileW(path.c_str(), GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+          FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+      require(handle->value != INVALID_HANDLE_VALUE, "cannot open the owned junction fixture");
+      target(destination);
+    }
+    ~Junction()
+    {
+      std::array<std::byte, 8> data{}; number(data, 0, IO_REPARSE_TAG_MOUNT_POINT, 4); DWORD returned = 0;
+      if (handle) DeviceIoControl(handle->value, FSCTL_DELETE_REPARSE_POINT, data.data(), static_cast<DWORD>(data.size()), nullptr, 0, &returned, nullptr);
+      handle.reset(); std::error_code error; fs::remove(path, error);
+    }
+    Junction(const Junction &) = delete;
+    Junction &operator=(const Junction &) = delete;
+  };
 }
 int main()
 {
@@ -157,6 +210,49 @@ int main()
     InputFingerprintSession afterMapping;
     require(afterMapping.sha256_file_identity(path) == sha256_hex(a), "Windows input did not recover after mapped views closed");
     require(!recovered.sha256_file_identity_bounded(path, a.size() - 1), "Windows leased hashing ignored its input size limit");
+    {
+      namespace nd = vix::engine::native::detail;
+      const auto firstSdk = root.path / fs::path{u8"SDK A \u00e9"}, secondSdk = root.path / fs::path{u8"SDK B \u00e9"};
+      fs::create_directory(firstSdk); fs::create_directory(secondSdk);
+      write(firstSdk / "common.h", "same-header-bytes"); write(secondSdk / "common.h", "same-header-bytes");
+      write(secondSdk / "newly visible.h", "different-namespace");
+      Junction alias{root.path / "selected SDK", firstSdk};
+      const auto before = d::windows_input_facts(alias.handle->value);
+      require(before && before->tag == IO_REPARSE_TAG_MOUNT_POINT && !before->reparseLookupIdentity.empty(),
+          "junction lookup payload is absent from the actual Windows observation");
+      FILE_BASIC_INFO times{};
+      require(GetFileInformationByHandleEx(alias.handle->value, FileBasicInfo, &times, static_cast<DWORD>(sizeof(times))),
+          "cannot capture junction timestamps");
+      InputFingerprintSession beforeInputs;
+      bool sawJunction = false, sawRoot = false; unsigned visits = 0; std::string issue;
+      require(nd::observe_native_path_bindings(alias.path / "common.h", [&](const auto &entry, bool follow) {
+          require(entry.is_absolute(), "native path traversal observed an ambient drive-relative prefix");
+          if (entry == alias.path && !follow) sawJunction = true;
+          if (entry == alias.path.root_path() && !follow) sawRoot = true;
+          return beforeInputs.file_observation_identity(entry, follow).has_value();
+        }, [&] { return ++visits < 4096; }, issue) && sawJunction && sawRoot,
+          "native path traversal missed a junction or its logical drive root");
+      nd::CompilerProbeInputs observed;
+      require(observed.capture_dependencies({alias.path / "common.h"}, {alias.path}, root.path, beforeInputs),
+          "cannot capture actual compiler lookup inputs through a junction");
+      alias.target(secondSdk);
+      times.FileAttributes = 0; // Retain attributes while restoring recorded times.
+      require(SetFileInformationByHandle(alias.handle->value, FileBasicInfo, &times, static_cast<DWORD>(sizeof(times))),
+          "cannot restore owned junction timestamps after retargeting");
+      const auto after = d::windows_input_facts(alias.handle->value);
+      require(after && after->fileId == before->fileId && after->volume == before->volume && after->modified == before->modified &&
+          after->reparseLookupIdentity != before->reparseLookupIdentity, "junction retargeting lost its physical identity or reused an old lookup payload");
+      auto identicalMetadata = *before; identicalMetadata.reparseLookupIdentity = after->reparseLookupIdentity;
+      require(d::windows_input_facts_identity(identicalMetadata) != d::windows_input_facts_identity(*before),
+          "equal metadata suppressed different literal junction targets");
+      InputFingerprintSession afterInputs;
+      require(!observed.matches(afterInputs) && afterInputs.sha256_file_identity(alias.path / "common.h") == sha256_hex("same-header-bytes"),
+          "retargeted SDK namespace reused old observations merely because existing header bytes were unchanged");
+      alias.target(firstSdk);
+      const auto restored = d::windows_input_facts(alias.handle->value);
+      require(restored && restored->reparseLookupIdentity == before->reparseLookupIdentity,
+          "junction lookup content failed to recover after A-to-B-to-A retargeting");
+    }
     std::cout << checks << " Windows handle/input identity checks passed\n";
   }
   catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

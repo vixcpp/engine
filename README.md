@@ -541,6 +541,14 @@ These queries do not enable privileges or modify access controls. Thread
 impersonation and AppContainer execution are explicitly unsupported for this
 observation backend; a child compiler uses the primary process token. Unknown
 or inaccessible security metadata fails observation instead of implying trust.
+Symlink/junction lookup targets also bind a bounded `FSCTL_GET_REPARSE_POINT`
+record. The decoder validates Microsoft symlink/mount-point extents and flags;
+lookup identity uses original UTF-16 target units and relative/absolute mode,
+excluding print-only names and padding. Junction traversal does not depend on
+the standard library classifying a mount point as a symlink. Logical drive/UNC
+roots remain observed without querying an ambient drive-relative `C:` prefix.
+Unknown providers and incomplete reparse observations fail closed. This is a
+namespace binding guarantee, not a persistent content-trust mechanism.
 
 `native_toolchain_build_controls_issue` dispatches an observed compiler dialect
 without treating MSVC arguments as GNU options. The MSVC LINK validator admits

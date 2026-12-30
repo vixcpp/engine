@@ -5,6 +5,9 @@
 #include <string>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+#include "WindowsInputFile.hpp"
+#endif
 
 namespace vix::engine::native::detail
 {
@@ -20,8 +23,14 @@ namespace vix::engine::native::detail
     while (!pending.empty())
     {
       auto locator = std::move(pending.back()); pending.pop_back();
-      fs::path prefix;
-      for (const auto &component : locator)
+      fs::path prefix = locator.root_path();
+#ifdef _WIN32
+      // A drive/UNC root is one locator. Do not query an intermediate "C:",
+      // whose meaning depends on the process's ambient per-drive directory.
+      // Keep its logical binding, including drive-map changes, uncanonicalized.
+      if (!prefix.empty() && (!visit() || !record(prefix, false))) return false;
+#endif
+      for (const auto &component : locator.relative_path())
       {
         if (!visit()) return false;
         prefix /= component;
@@ -31,10 +40,23 @@ namespace vix::engine::native::detail
             (!error && !fs::exists(status)))
         { if (!prefix.parent_path().empty() && !record(prefix.parent_path(), true)) return false; break; }
         if (error) { issue = "cannot observe native include search-path binding"; return false; }
-        if (!fs::is_symlink(status) || !aliases.insert(prefix).second) continue;
+        bool reparse = fs::is_symlink(status);
+#ifdef _WIN32
+        if (!reparse)
+        {
+          const auto attributes = GetFileAttributesW(prefix.c_str());
+          if (attributes == INVALID_FILE_ATTRIBUTES)
+          { issue = "cannot observe Windows native path attributes"; return false; }
+          reparse = (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        }
+#endif
+        if (!reparse || !aliases.insert(prefix).second) continue;
         if (aliases.size() > 256) { issue = "native include search path exceeds its alias observation budget"; return false; }
         if (!record(prefix, false) || !record(prefix.parent_path(), true)) return false;
-        const auto target = fs::read_symlink(prefix, error);
+        // Standard libraries may expose junctions as directories rather than
+        // symlinks. Their literal lookup target and mode are already witnessed by
+        // record(prefix, false); canonical resolves the actual mount target.
+        const auto target = fs::is_symlink(status) ? fs::read_symlink(prefix, error) : fs::canonical(prefix, error);
         if (error) { issue = "cannot read native include search-path binding"; return false; }
         pending.push_back(target.is_absolute() ? target : prefix.parent_path() / target);
       }
