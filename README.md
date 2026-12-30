@@ -316,6 +316,14 @@ WASI exception requests require an exception runtime this backend does not provi
 This capability uses the existing native task, dependency and artifact pipeline;
 it does not implement the MSVC `cl` backend.
 
+Archive command construction distinguishes GNU `ar` syntax from the MSVC
+librarian dialect. The native planner uses the same constructor for logical
+and staged destinations, preserving object order and the existing publication
+receipt. An observed MSVC family selects a compiler-adjacent `lib.exe` or
+`llvm-lib`, then the configured developer PATH; an explicit `AR` remains
+authoritative and must implement the selected dialect. LLVM COFF archive tests
+do not establish an operational Windows/MSVC final-link or SDK runtime backend.
+
 Mach-O executable and shared-library targets also use the common native graph.
 Darwin links use `-dynamiclib`, `@rpath` install names, `@loader_path` runtime
 search paths and the linker's own `-map` operation. Versioned libraries publish

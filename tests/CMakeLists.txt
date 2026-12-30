@@ -52,6 +52,9 @@ add_executable(vix_engine_windows_arguments_tests WindowsArgumentsTests.cpp)
 target_include_directories(vix_engine_windows_arguments_tests PRIVATE ../include)
 target_compile_features(vix_engine_windows_arguments_tests PRIVATE cxx_std_20)
 add_test(NAME vix_engine_windows_arguments_tests COMMAND vix_engine_windows_arguments_tests)
+add_executable(vix_engine_native_archive_command_tests NativeArchiveCommandTests.cpp)
+target_link_libraries(vix_engine_native_archive_command_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_archive_command_tests COMMAND vix_engine_native_archive_command_tests)
 add_executable(vix_engine_msvc_compiler_facts_tests MsvcCompilerFactsTests.cpp)
 target_link_libraries(vix_engine_msvc_compiler_facts_tests PRIVATE vix::engine Threads::Threads)
 add_test(NAME vix_engine_msvc_compiler_facts_tests COMMAND vix_engine_msvc_compiler_facts_tests)
@@ -439,6 +442,9 @@ if(VIX_ENGINE_TEST_FOREIGN_CLANG)
   find_program(VIX_ENGINE_TEST_COFF_LINKER NAMES lld-link lld-link-19 lld-link-18)
   find_program(VIX_ENGINE_TEST_COFF_ARCHIVER NAMES llvm-lib llvm-lib-19 llvm-lib-18)
   if(VIX_ENGINE_TEST_COFF_LINKER AND VIX_ENGINE_TEST_COFF_ARCHIVER)
+    target_compile_definitions(vix_engine_native_archive_command_tests PRIVATE
+      VIX_TEST_ARCHIVE_COFF_COMPILER="${VIX_ENGINE_TEST_FOREIGN_CLANG}"
+      VIX_TEST_ARCHIVE_COFF_TOOL="${VIX_ENGINE_TEST_COFF_ARCHIVER}")
     target_compile_definitions(vix_engine_native_artifact_info_tests PRIVATE
       VIX_TEST_ARTIFACT_COFF_COMPILER="${VIX_ENGINE_TEST_FOREIGN_CLANG}"
       VIX_TEST_ARTIFACT_COFF_LINKER="${VIX_ENGINE_TEST_COFF_LINKER}"

@@ -5,6 +5,7 @@
 #include "NativeArtifactNaming.hpp"
 #include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
+#include "NativeArchiveCommand.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include "NativePathDefinitions.hpp"
 #include "IncludeNamespace.hpp"
@@ -1338,7 +1339,8 @@ namespace vix::engine::native
     const auto archiverPath = [&]() -> const std::optional<fs::path> & {
       if (!selectedArchiver)
       {
-        selectedArchiver = detail::resolve_native_archiver(plan.compiler, targetToolchain ? targetToolchain->compilerTarget : std::string_view{}, plan.projectRoot, environment);
+        selectedArchiver = detail::resolve_native_archiver(plan.compiler, targetToolchain ? targetToolchain->compilerTarget : std::string_view{}, plan.projectRoot, environment,
+            targetToolchain ? targetToolchain->compilerFamily : std::string_view{});
         if (!selectedArchiver) plan.issues.push_back(foreignIntermediate ? "native target archiver was not found; select a compatible AR or provide llvm-ar beside the compiler or on PATH" : "native archiver was not found");
       }
       return selectedArchiver;
@@ -2401,10 +2403,10 @@ namespace vix::engine::native
           { plan.issues.push_back("LTO archiver changed during planning"); return false; }
           ltoLinkIdentity = detail::native_tool_input_identity(*input);
         }
-        linkArgv = {archiver->string(), "rcs"};
-        linkArgv.push_back(targetOutput.string());
-        for (const auto &object : objects)
-          linkArgv.push_back(object.string());
+        auto command = detail::make_native_archive_command(*archiver, targetOutput, objects,
+            targetToolchain ? targetToolchain->compilerFamily : "gcc", ipo.value_or(false));
+        if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
+        linkArgv = std::move(command.arguments);
       }
       else
       {
@@ -2652,8 +2654,15 @@ namespace vix::engine::native
             for (auto &argument : linkArgv)
               if (argument == output.finalPath.string()) argument = output.temporaryPath.string();
         }
-        if (target.kind == TargetKind::static_library && linkArgv.size() > 2)
-          linkArgv[2] = temporaryOutput.string();
+        if (target.kind == TargetKind::static_library)
+        {
+          const auto &archiver = archiverPath();
+          if (!archiver) return false;
+          auto command = detail::make_native_archive_command(*archiver, temporaryOutput, objects,
+              targetToolchain ? targetToolchain->compilerFamily : "gcc", ipo.value_or(false));
+          if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
+          linkArgv = std::move(command.arguments);
+        }
         vix::engine::BuildTask task;
         task.id = taskPrefix + "link:" + name;
         task.kind = target.kind == TargetKind::static_library
