@@ -1,5 +1,9 @@
 #include <vix/engine/NativeBootstrapEntry.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/ArtifactPublication.hpp>
+#include "PhysicalPath.hpp"
+#include "CompilerToolQueryDirectory.hpp"
+#include <fstream>
 #include <algorithm>
 #include <map>
 #include <set>
@@ -129,6 +133,39 @@ namespace vix::engine::bootstrap
     catch (const std::exception &error)
     {
       result.recipe.reset(); result.posixShell.clear(); result.executable.clear();
+      result.cancelled = options.stopRequested && options.stopRequested->load(); result.issue = error.what();
+    }
+    return result;
+  }
+
+  Stage0ExportResult publish_native_stage0(const NativeBuildResult &build,
+      const std::vector<RecipeRoot> &roots, std::string_view variant,
+      const std::filesystem::path &destination, const LaunchOptions &options)
+  {
+    namespace fs = std::filesystem;
+    Stage0ExportResult result;
+    try
+    {
+      const auto source = fs::canonical(build.plan.projectRoot);
+      const auto output = fs::weakly_canonical(fs::absolute(destination));
+      if (detail::physical_relative_locator(output, source, 256))
+        throw std::runtime_error("bootstrap entrypoint publication must be outside its source tree");
+      result = export_native_stage0(build, roots, variant, options);
+      if (!result.recipe) return result;
+      native::detail::CompilerToolQueryDirectory staged;
+      if (staged.path.empty() || detail::physical_relative_locator(staged.path, source, 256))
+        throw std::runtime_error("cannot own bootstrap entrypoint staging outside its sources");
+      const auto file = staged.path / "stage0.sh";
+      std::ofstream stream(file, std::ios::binary); stream << result.posixShell; stream.close();
+      if (!stream) throw std::runtime_error("cannot stage complete bootstrap entrypoint");
+      if (options.stopRequested && options.stopRequested->load()) throw std::runtime_error("Stage 0 export interrupted");
+      const auto publication = publish_standalone_artifact(file, source / "vix.toml", output, nullptr, StandaloneArtifactMode::data);
+      if (!publication.succeeded) throw std::runtime_error(publication.diagnostic);
+      result.output = publication.output;
+    }
+    catch (const std::exception &error)
+    {
+      result.recipe.reset(); result.posixShell.clear(); result.executable.clear(); result.output.clear();
       result.cancelled = options.stopRequested && options.stopRequested->load(); result.issue = error.what();
     }
     return result;

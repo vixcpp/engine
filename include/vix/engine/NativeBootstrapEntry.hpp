@@ -12,6 +12,7 @@ namespace vix::engine::bootstrap
     std::string executable;
     bool cancelled{false};
     std::string issue;
+    std::filesystem::path output{};
   };
   // Preparation-time transcript of a real successful Engine build containing
   // exactly one source-built host executable and its static dependencies. No
@@ -25,5 +26,10 @@ namespace vix::engine::bootstrap
   [[nodiscard]] Stage0ExportResult export_native_stage0(const NativeBuildResult &build,
       const std::vector<RecipeRoot> &roots, std::string_view variant,
       const LaunchOptions &options = {});
+  // One data artifact, published with Engine's existing ownership/lock/receipt
+  // contract. It must be outside the immutable prepared source tree.
+  [[nodiscard]] Stage0ExportResult publish_native_stage0(const NativeBuildResult &build,
+      const std::vector<RecipeRoot> &roots, std::string_view variant,
+      const std::filesystem::path &destination, const LaunchOptions &options = {});
 }
 #endif

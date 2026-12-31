@@ -109,6 +109,15 @@ int main(int argc, char **argv)
       "Stage 0 transcript retained producer source paths");
   const auto script = owner.path / "Stage 0 ' @ entry.sh";
   write(script, entrypoint.posixShell);
+  const auto publishedEntry = b::publish_native_stage0(cold, roots, recipe.variant, owner.path / "published-entrypoint.sh");
+  require(publishedEntry.recipe && publishedEntry.output == owner.path / "published-entrypoint.sh", publishedEntry.issue);
+  const auto entryTime = fs::last_write_time(publishedEntry.output);
+  const auto repeatedEntry = b::publish_native_stage0(cold, roots, recipe.variant, publishedEntry.output);
+  require(repeatedEntry.recipe && fs::last_write_time(repeatedEntry.output) == entryTime,
+      "identical entrypoint publication replaced its bytes");
+  const auto invalidEntry = b::publish_native_stage0(cold, roots, recipe.variant, source / "generated.sh");
+  require(!invalidEntry.recipe && invalidEntry.issue.find("outside its source tree") != invalidEntry.issue.npos &&
+      !fs::exists(source / "generated.sh"), "entrypoint publication wrote into its immutable sources");
   const auto destination = owner.path / "published.recipe";
   const auto published = b::publish_native_recipe(cold, roots, recipe.variant, destination);
   require(published.recipe && published.output == destination, published.issue);
