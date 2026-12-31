@@ -128,6 +128,14 @@ int main(int argc, char **argv)
   if (argc == 2 && std::string_view{argv[1]} == "--probe")
   { std::cout << "bootstrap-resolution-fixture-v1"; return 0; }
   if (argc == 2 && std::string_view{argv[1]} == "--fail") return 9;
+  if (argc == 2 && std::string_view{argv[1]} == "--restore-source")
+  {
+    const auto stamp = fs::last_write_time("main.cpp");
+    write("main.cpp", "int main(){return 42;}\n");
+    write("main.cpp", "int main(){return 41;}\n");
+    fs::last_write_time("main.cpp", stamp);
+    std::cout << "bootstrap-resolution-fixture-v1"; return 0;
+  }
   vix::engine::native::detail::CompilerToolQueryDirectory owner;
   require(!owner.path.empty(), "cannot own independent bootstrap fixture directory");
   const auto source = owner.path / b::path_from_utf8("source @ \xCE\xA9");
@@ -169,6 +177,29 @@ int main(int argc, char **argv)
   require(first.plan->inputs.front().sha256 == *hash, "resolution replaced expected source identity");
   const auto read = b::read(first.planFile);
   require(read.plan.has_value(), read.issue);
+  require(first.plan->format == 2 && first.plan->lookupDirectories.size() == first.plan->directories.size(),
+      "resolved plan did not persist complete local lookup permissions");
+  std::string formatIssue;
+  const auto localBytes = b::encode(*first.plan, formatIssue);
+  require(localBytes.has_value(), formatIssue);
+  require(b::encode(*read.plan, formatIssue) == localBytes, "local format 2 plan did not round trip");
+  auto legacyLoss = *first.plan; legacyLoss.format = 1;
+  require(!b::encode(legacyLoss, formatIssue) && formatIssue.find("cannot discard") != formatIssue.npos,
+      "legacy encoding silently discarded new lookup witnesses");
+  auto missingLookup = *first.plan; missingLookup.lookupDirectories.clear();
+  require(!b::encode(missingLookup, formatIssue), "incomplete lookup witnesses were accepted");
+  auto changedAccess = *first.plan; changedAccess.lookupAccess = vix::engine::sha256_hex("different access context");
+  const auto incompatibleAccess = b::launch(changedAccess, source, owner.path / "incompatible-access");
+  require(!incompatibleAccess.succeeded && incompatibleAccess.issue.find("lookup access context") != incompatibleAccess.issue.npos &&
+      !fs::exists(incompatibleAccess.operation / ".bootstrap-complete"), "different lookup access context was certified");
+#ifndef _WIN32
+  const auto permissions = fs::status(toolRoot / toolName).permissions();
+  fs::permissions(toolRoot / toolName, permissions ^ fs::perms::group_read, fs::perm_options::replace);
+  const auto changedPermissions = b::launch(*first.plan, source, owner.path / "changed-permissions");
+  fs::permissions(toolRoot / toolName, permissions, fs::perm_options::replace);
+  require(!changedPermissions.succeeded && changedPermissions.issue.find("lookup permissions") != changedPermissions.issue.npos &&
+      !fs::exists(changedPermissions.operation / ".bootstrap-complete"), "changed lookup permissions were certified");
+#endif
   if (argc == 3 && std::string_view{argv[1]} == "--launcher")
   {
     std::string issue;
@@ -188,6 +219,28 @@ int main(int argc, char **argv)
     require(invalid.started && invalid.exitCode == 2 && invalid.output.find("expected --root") != std::string::npos,
         "launcher ignored an unsupported recipe argument");
   }
+#ifndef _WIN32
+  const auto alias = toolRoot / "tool-alias";
+  const auto alternate = toolRoot / "same-byte-alternate";
+  fs::copy_file(toolRoot / toolName, alternate);
+  fs::create_symlink(toolName, alias);
+  auto aliasRecipe = recipe;
+  const auto aliasLocator = "@root:tools@/tool-alias";
+  aliasRecipe.localInputs = {aliasLocator}; aliasRecipe.localDirectories.clear();
+  aliasRecipe.steps.front().arguments.front() = aliasLocator;
+  aliasRecipe.probes.front().step.arguments.front() = aliasLocator;
+  const auto aliasPlan = resolve(aliasRecipe);
+  require(aliasPlan.plan.has_value(), aliasPlan.issue);
+  fs::remove(alias); fs::create_symlink(alternate.filename(), alias);
+  const auto replacedAlias = b::launch(*aliasPlan.plan, source, owner.path / "changed-tool-alias");
+  require(!replacedAlias.succeeded && replacedAlias.issue.find("namespace changed") != replacedAlias.issue.npos &&
+      !fs::exists(replacedAlias.operation / ".bootstrap-complete"), "same-byte tool alias replacement escaped local plan validation");
+  fs::remove(alias); fs::remove(alternate);
+#endif
+  auto noHints = recipe; noHints.localDirectories.clear();
+  const auto noHintPlan = resolve(noHints);
+  require(noHintPlan.plan && noHintPlan.plan->lookupDirectories.size() >= 2,
+      "regular tool inputs did not retain their local lookup permissions without producer hints");
   const auto next = resolve(recipe);
   require(next.plan.has_value() && first.operation != next.operation, "independent resolutions shared operation state");
   auto left = std::async(std::launch::async, [&] { return resolve(recipe); });
@@ -206,6 +259,8 @@ int main(int argc, char **argv)
   bad = recipe; bad.probes.front().step.outputs = {"Bootstrap.Plan"}; rejected(resolve(bad), "plan publication");
   bad = recipe; bad.probes.front().expected = vix::engine::sha256_hex("different"); rejected(resolve(bad), "compatibility evidence");
   bad = recipe; bad.probes.front().step.arguments.back() = "--fail"; rejected(resolve(bad), "compatibility query failed");
+  bad = recipe; bad.probes.front().step.arguments.back() = "--restore-source";
+  rejected(resolve(bad), "input observation changed");
   std::atomic<bool> cancelled{true}; b::LaunchOptions options; options.stopRequested = &cancelled;
   const auto interrupted = b::resolve_recipe(recipe, source, state, roots, options);
   rejected(interrupted, "interrupted"); require(interrupted.cancelled, "cancellation lost its structured result");

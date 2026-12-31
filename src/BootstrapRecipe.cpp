@@ -150,6 +150,8 @@ namespace vix::engine::bootstrap
             probe.step.archiveOutput || probe.step.linkImage || probe.step.sharedImage || !budget.text(probe.standardInput, true) ||
             !budget.text(probe.expected) || !budget.text(probe.source) || !budget.text(probe.dependencyTarget))
           return "bootstrap recipe has invalid toolchain probe fields";
+        if (probe.kind != RecipeProbeKind::native_inputs && probe.nativeInputs)
+          return "bootstrap recipe has native-input fields on another probe kind";
         if (probe.kind == RecipeProbeKind::content_identity)
         {
           if (!digest(probe.expected) || !probe.source.empty() || !probe.dependencyTarget.empty()) return "invalid bootstrap recipe content probe";
@@ -165,6 +167,32 @@ namespace vix::engine::bootstrap
               !output_path(probe.dependencyTarget) ||
               std::find(probe.step.outputs.begin(), probe.step.outputs.end(), probe.expected) == probe.step.outputs.end())
             return "invalid bootstrap recipe dependency probe";
+        }
+        else if (probe.kind == RecipeProbeKind::native_inputs)
+        {
+          if (!probe.nativeInputs || !probe.expected.empty() || !probe.source.empty() || !probe.dependencyTarget.empty() ||
+              !probe.standardInput.empty() || probe.step.outputs.size() != 1)
+            return "invalid bootstrap native-input probe fields";
+          const auto &native = *probe.nativeInputs;
+          if ((native.language != RecipeSourceLanguage::c && native.language != RecipeSourceLanguage::cxx) ||
+              !inputs.contains(native.compiler) || !budget.text(native.compiler) ||
+              (native.compilerFamily != "gcc" && native.compilerFamily != "clang" && native.compilerFamily != "msvc") ||
+              !budget.text(native.compilerFamily) || native.compilerTarget.empty() || !budget.text(native.compilerTarget) ||
+              !digest(native.dataLayout) || !budget.text(native.dataLayout) || !budget.text(native.standardLibrary) ||
+              !budget.text(native.standardLibraryAbi) || !budget.text(native.sysroot) || !budget.text(native.linkerSelection) ||
+              !fragments(native.linkerSelection, roots) ||
+              (!native.sysroot.empty() && !source_locator(native.sysroot, true, roots) && !local_locator(native.sysroot, true, roots)) ||
+              native.toolOptions.size() > 4096 || native.operands.size() > maximum_entries ||
+              (!native.linking && !native.operands.empty())) return "invalid bootstrap native-input context";
+          for (const auto &argument : native.toolOptions)
+            if (!budget.text(argument) || !fragments(argument, roots)) return "invalid bootstrap native-input tool option";
+          for (const auto &operand : native.operands)
+            if (!budget.text(operand) || !fragments(operand, roots) ||
+                !(inputs.contains(operand) || (operand.starts_with("@build@/") && output_path(std::string_view{operand}.substr(8)))))
+              return "invalid bootstrap native-input operand";
+          if (probe.step.inheritEnvironment && std::any_of(probe.step.environment.begin(), probe.step.environment.end(), [](const auto &entry) {
+                return entry.first != "LC_ALL" || entry.second != "C";
+              })) return "native-input probes require a closed environment or inherited Engine metadata locale";
         }
         else return "unsupported bootstrap recipe probe kind";
       }
@@ -195,6 +223,15 @@ namespace vix::engine::bootstrap
       {
         writer.number(static_cast<std::size_t>(probe.kind)); wire::write_step(writer, probe.step);
         writer.text(probe.standardInput); writer.text(probe.expected); writer.text(probe.source); writer.text(probe.dependencyTarget);
+        if (probe.kind == RecipeProbeKind::native_inputs)
+        {
+          const auto &native = *probe.nativeInputs;
+          writer.number(static_cast<std::size_t>(native.language)); writer.text(native.compiler);
+          writer.text(native.compilerFamily); writer.text(native.compilerTarget); writer.text(native.dataLayout);
+          writer.text(native.standardLibrary); writer.text(native.standardLibraryAbi); writer.text(native.sysroot);
+          writer.number(native.linking ? 1 : 0); writer.number(native.interprocedural ? 1 : 0); writer.text(native.linkerSelection);
+          writer.list(native.toolOptions); writer.list(native.operands);
+        }
       }
       writer.number(recipe.steps.size());
       for (const auto &step : recipe.steps) wire::write_step(writer, step);
@@ -228,9 +265,19 @@ namespace vix::engine::bootstrap
       {
         RecipeProbe probe;
         const auto kind = reader.number(std::numeric_limits<unsigned>::max());
-        if (kind > 2) return {{}, "unsupported bootstrap recipe probe kind"};
+        if (kind > 3) return {{}, "unsupported bootstrap recipe probe kind"};
         probe.kind = static_cast<RecipeProbeKind>(kind); probe.step = wire::read_step(reader);
         probe.standardInput = reader.text(); probe.expected = reader.text(); probe.source = reader.text(); probe.dependencyTarget = reader.text();
+        if (probe.kind == RecipeProbeKind::native_inputs)
+        {
+          RecipeNativeInputs native;
+          native.language = static_cast<RecipeSourceLanguage>(reader.number(1)); native.compiler = reader.text();
+          native.compilerFamily = reader.text(); native.compilerTarget = reader.text(); native.dataLayout = reader.text();
+          native.standardLibrary = reader.text(); native.standardLibraryAbi = reader.text(); native.sysroot = reader.text();
+          native.linking = reader.number(1) != 0; native.interprocedural = reader.number(1) != 0; native.linkerSelection = reader.text();
+          native.toolOptions = reader.list(4096); native.operands = reader.list(maximum_entries);
+          probe.nativeInputs = std::move(native);
+        }
         recipe.probes.push_back(std::move(probe));
       }
       const auto steps = reader.number(maximum_steps);

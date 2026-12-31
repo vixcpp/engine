@@ -897,3 +897,13 @@ add_executable(vix_engine_bootstrap_recipe_resolution_tests BootstrapRecipeResol
 target_link_libraries(vix_engine_bootstrap_recipe_resolution_tests PRIVATE vix::engine Threads::Threads)
 add_test(NAME vix_engine_bootstrap_recipe_resolution_tests COMMAND vix_engine_bootstrap_recipe_resolution_tests)
 set_tests_properties(vix_engine_bootstrap_recipe_resolution_tests PROPERTIES TIMEOUT 30)
+
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CROSSCOMPILING)
+  add_executable(vix_engine_native_bootstrap_recipe_tests NativeBootstrapRecipeTests.cpp)
+  target_compile_definitions(vix_engine_native_bootstrap_recipe_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_bootstrap_recipe_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_bootstrap_recipe_tests COMMAND vix_engine_native_bootstrap_recipe_tests)
+  set_tests_properties(vix_engine_native_bootstrap_recipe_tests PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+endif()

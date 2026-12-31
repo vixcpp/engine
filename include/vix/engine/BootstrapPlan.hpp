@@ -48,6 +48,10 @@ namespace vix::engine::bootstrap
     std::vector<Input> environment; // Names and digests, never inherited values.
     std::vector<Step> steps;
     std::vector<std::string> artifacts; // Relative to the fresh operation directory.
+    // Format 2 adds machine-local lookup permissions and access context. Source
+    // recipe identities remain portable; these witnesses belong to local plans.
+    std::string lookupAccess{};
+    std::vector<Input> lookupDirectories{};
   };
 
   inline constexpr std::size_t maximum_plan_bytes = 16 * 1024 * 1024;

@@ -4,9 +4,11 @@
 #include <vix/engine/BootstrapPlan.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/InterruptionScope.hpp>
+#include <vix/engine/ObjectCache.hpp>
 #include "NativeEnvironmentValue.hpp"
 #include "NativeInputObservation.hpp"
 #include "PhysicalPath.hpp"
+#include "BootstrapDirectoryNamespace.hpp"
 #include <atomic>
 #include <map>
 #include <stdexcept>
@@ -33,12 +35,20 @@ namespace vix::engine::bootstrap::input_verification
   struct InputObservations
   {
     std::map<fs::path, std::string> records;
+    std::size_t retainedBytes{0};
     void check(const fs::path &path)
     {
       const auto current = detail::native_file_observation_identity(path);
       if (!current) throw std::runtime_error("bootstrap native input observation is unavailable");
-      const auto [previous, inserted] = records.emplace(path, *current);
-      if (!inserted && previous->second != *current)
+      const auto previous = records.find(path);
+      if (previous == records.end())
+      {
+        const auto bytes = path_to_utf8(path).size() + current->size();
+        if (records.size() >= maximum_fields || bytes > 64 * 1024 * 1024 - retainedBytes)
+          throw std::runtime_error("bootstrap native input witness budget exceeded");
+        retainedBytes += bytes; records.emplace(path, *current); return;
+      }
+      if (previous->second != *current)
         throw std::runtime_error("bootstrap input observation changed: " + path_to_utf8(path));
     }
   };
@@ -64,6 +74,15 @@ namespace vix::engine::bootstrap::input_verification
       if (!hash || *hash != input.sha256) throw std::runtime_error("bootstrap input identity mismatch: " + input.path);
     }
     DirectoryBudget budget;
+    InputFingerprintSession access;
+    if (plan.format == 2)
+    {
+      const auto identity = access.namespace_access_identity();
+      if (!identity || sha256_hex(*identity) != plan.lookupAccess)
+        throw std::runtime_error("bootstrap lookup access context changed; resolve its recipe again");
+    }
+    std::map<std::string, std::string> lookups;
+    for (const auto &entry : plan.lookupDirectories) lookups.emplace(entry.path, entry.sha256);
     for (const auto &directory : plan.directories)
     {
       stop.check();
@@ -71,9 +90,14 @@ namespace vix::engine::bootstrap::input_verification
       if (directory.path.starts_with("@source@") && !inside(fs::canonical(path), source))
         throw std::runtime_error("bootstrap namespace escapes its declared source root");
       observations.check(path);
-      const auto hash = directory_identity(path, &budget);
+      std::string lookup;
+      const auto hash = plan.format == 2 ? namespace_observation::observe(path, budget, nullptr,
+          [&](const fs::path &entry) { return access.namespace_entry_identity(entry); }, &lookup,
+          [&](const fs::path &entry) { stop.check(); observations.check(entry); }) : directory_identity(path, &budget);
       observations.check(path);
       if (!hash || *hash != directory.sha256) throw std::runtime_error("bootstrap include namespace changed: " + directory.path);
+      if (plan.format == 2 && lookup != lookups.at(directory.path))
+        throw std::runtime_error("bootstrap lookup permissions changed: " + directory.path);
     }
     for (const auto &variable : plan.environment)
       if (native::detail::inherited_environment_identity(variable.path) != variable.sha256)

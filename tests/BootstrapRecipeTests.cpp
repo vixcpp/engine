@@ -104,6 +104,34 @@ int main()
   require(b::encode_recipe(dependencies, issue).has_value(), issue);
   probe.expected = "not-declared.d"; rejected(dependencies, "undeclared dependency report was accepted");
 
+  auto native = recipe;
+  native.probes.front().kind = b::RecipeProbeKind::native_inputs;
+  native.probes.front().expected.clear();
+  b::RecipeNativeInputs context;
+  context.compiler = recipe.localInputs.front(); context.compilerFamily = "gcc";
+  context.compilerTarget = "x86_64-linux-gnu"; context.dataLayout = vix::engine::sha256_hex("fixture data layout");
+  context.linking = true; context.operands = {recipe.sourceInputs.front().path};
+  context.toolOptions = {"-Wl,--as-needed"};
+  native.probes.front().nativeInputs = context;
+  const auto nativeBytes = b::encode_recipe(native, issue);
+  require(nativeBytes.has_value(), issue);
+  const auto nativeDecoded = b::decode_recipe(*nativeBytes);
+  require(nativeDecoded.recipe && b::encode_recipe(*nativeDecoded.recipe, issue) == nativeBytes,
+      "typed native-input context did not round trip");
+  native.probes.front().nativeInputs->compilerFamily = "invented";
+  rejected(native, "unknown native compiler family was accepted");
+  native.probes.front().nativeInputs = context;
+  native.probes.front().nativeInputs->dataLayout.clear();
+  rejected(native, "missing native data-layout expectation was accepted");
+  native.probes.front().nativeInputs = context;
+  native.probes.front().nativeInputs->operands = {"@build@/../escape"};
+  rejected(native, "escaping native input operand was accepted");
+  native.probes.front().nativeInputs = context;
+  native.probes.front().step.environment = {{"CPATH", "unobserved override"}};
+  rejected(native, "partial native-input environment was accepted");
+  bad = recipe; bad.probes.front().nativeInputs = context;
+  rejected(bad, "native context on a different probe family was accepted");
+
   const auto independently = [bytes = *encoded] {
     const auto value = b::decode_recipe(bytes);
     if (!value.recipe) return false;

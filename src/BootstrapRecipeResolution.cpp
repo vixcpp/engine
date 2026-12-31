@@ -5,6 +5,8 @@
 #include <vix/engine/Process.hpp>
 #include "BootstrapDirectoryNamespace.hpp"
 #include "BootstrapInputVerification.hpp"
+#include "BootstrapNativeInputs.hpp"
+#include "NativePathBindings.hpp"
 #include "CompilerIncludeSearch.hpp"
 #include "MsvcArgumentFile.hpp"
 #include <algorithm>
@@ -39,6 +41,33 @@ namespace vix::engine::bootstrap
       std::map<std::string, std::string> files, directories;
       std::map<std::string, std::string> dependencyEvidence;
       std::set<fs::path> walked;
+      std::map<fs::path, std::string> nativeWitnesses;
+      InputFingerprintSession access;
+      std::size_t nativeWitnessBytes{0};
+      explicit Resolution(const StopState &requestedStop, fs::path sourceRoot)
+        : stop(requestedStop), source(std::move(sourceRoot)) {}
+      void check_native()
+      {
+        InputFingerprintSession current;
+        for (const auto &[path, expected] : nativeWitnesses)
+        {
+          stop.check();
+          if (current.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != std::optional{expected})
+            reject("bootstrap tool/runtime observation changed: " + path_to_utf8(path));
+        }
+      }
+      void lookup_identity(const std::string &locator, const fs::path &path,
+          std::vector<namespace_observation::Child> *children = nullptr)
+      {
+        observations.check(path);
+        std::string lookup;
+        const auto hash = namespace_observation::observe(path, namespaceBudget, children,
+            [&](const fs::path &entry) { return access.namespace_entry_identity(entry); }, &lookup,
+            [&](const fs::path &entry) { stop.check(); observations.check(entry); });
+        observations.check(path);
+        if (!hash || *hash != directories.at(locator)) reject("bootstrap lookup namespace changed during resolution");
+        plan.lookupDirectories.push_back({locator, std::move(lookup)});
+      }
       DirectoryBudget namespaceBudget;
       std::size_t pathBytes{0};
       std::uintmax_t inputBytes{0};
@@ -79,12 +108,41 @@ namespace vix::engine::bootstrap
           reject("bootstrap local closure exceeds its path byte limit");
         pathBytes += value.size();
       }
+      void binding_namespace(const fs::path &path)
+      {
+        const auto canonical = fs::canonical(path);
+        if (authorized(canonical)) { directory(path, false); return; }
+        if (!inside(source, canonical) && std::none_of(roots.begin(), roots.end(), [&](const auto &root) {
+              return inside(root.second, canonical);
+            })) reject("bootstrap native namespace is outside its authorized roots");
+        // A finite alias/negative-lookup parent witness authorizes no content
+        // reads and no traversal of the parent's descendants.
+        directory(path, false, 0, true);
+      }
+      void file_bindings(const fs::path &path)
+      {
+        // Even an ordinary executable's access/mode can affect execution.
+        // Retain its local lookup namespace without relying on producer hints.
+        binding_namespace(path.parent_path());
+        std::string issue;
+        std::size_t visits = 0;
+        if (!native::detail::observe_native_path_bindings(path,
+            [&](const fs::path &binding, bool) {
+              std::error_code error;
+              const auto status = fs::status(binding, error);
+              if (error) return false;
+              binding_namespace(fs::is_directory(status) ? binding : binding.parent_path());
+              return true;
+            }, [&] { stop.check(); return ++visits <= 65536; }, issue))
+          reject(issue.empty() ? "cannot retain bootstrap input path bindings" : issue);
+      }
       void file(const std::string &locator, bool discovered)
       {
         stop.check();
         const auto path = path_from_utf8(expand(locator, source, operation));
         authorize(path);
         const auto canonical = fs::canonical(path);
+        file_bindings(path);
         if (discovered && inside(canonical, source))
         {
           if (!sourceFiles.contains(canonical)) reject("compiler reported a source outside the verified recipe closure: " + path_to_utf8(path));
@@ -118,10 +176,14 @@ namespace vix::engine::bootstrap
         {
           if (directories.size() >= maximum_entries) reject("bootstrap local closure exceeds its namespace limit");
           observations.check(path);
-          const auto hash = namespace_observation::observe(path, namespaceBudget, recurse ? &children : nullptr);
+          std::string lookup;
+          const auto hash = namespace_observation::observe(path, namespaceBudget, recurse ? &children : nullptr,
+              [&](const fs::path &entry) { return access.namespace_entry_identity(entry); }, &lookup,
+              [&](const fs::path &entry) { stop.check(); observations.check(entry); });
           observations.check(path);
           if (!hash) reject("cannot identify bounded bootstrap lookup namespace");
           charge(locator); directories.emplace(locator, *hash); plan.directories.push_back({locator, *hash});
+          plan.lookupDirectories.push_back({locator, std::move(lookup)});
         }
         else if (recurse && !walked.contains(canonical))
         {
@@ -144,7 +206,7 @@ namespace vix::engine::bootstrap
       }
       void lookup(fs::path path, bool ignored)
       {
-        path = fs::absolute(path).lexically_normal();
+        path = normalize_dependency_path(fs::absolute(path));
         std::error_code error;
         bool missing = false;
         unsigned depth = 0;
@@ -205,7 +267,7 @@ namespace vix::engine::bootstrap
         for (const auto &path : reported)
         {
           const auto full = path.is_absolute() ? path : working / path;
-          const auto locator = escape_literal(path_to_utf8(fs::absolute(full).lexically_normal()));
+          const auto locator = escape_literal(path_to_utf8(normalize_dependency_path(fs::absolute(full))));
           if (!initial && !inside(fs::canonical(full), source) && !files.contains(locator))
             reject("bootstrap compiler dependency closure changed between observations");
           file(locator, true);
@@ -215,6 +277,69 @@ namespace vix::engine::bootstrap
           for (const auto &path : search->directories) lookup(path.is_absolute() ? path : working / path, false);
           for (const auto &path : search->ignoredDirectories) lookup(path.is_absolute() ? path : working / path, true);
         }
+      }
+      void native_inputs_query(const RecipeProbe &probe, const process::Command &command,
+          const process::ObservationOptions &options, bool initial)
+      {
+        auto context = *probe.nativeInputs;
+        context.compiler = expand(bind(context.compiler), source, operation);
+        if (!context.sysroot.empty()) context.sysroot = expand(bind(context.sysroot), source, operation);
+        context.linkerSelection = expand(bind(context.linkerSelection), source, operation);
+        for (auto &argument : context.toolOptions) argument = expand(bind(argument), source, operation);
+        for (auto &operand : context.operands) operand = expand(bind(operand), source, operation);
+        std::optional<native::NativeToolchainEnvironment> environment;
+        if (!command.inheritEnvironment) environment = native::NativeToolchainEnvironment{command.environment};
+        check_native();
+        const auto observed = native_inputs::observe(context, command.argv, command.workingDirectory,
+            operation / "native-tool-metadata", environment ? &*environment : nullptr, options);
+        stop.check();
+        if (!observed.issue.empty()) reject(observed.issue);
+        check_native();
+        std::string evidence;
+        for (const auto &[path, expected] : observed.witnesses)
+        {
+          const auto bytes = path_to_utf8(path).size() + expected.size();
+          if (!nativeWitnesses.contains(path))
+          {
+            if (bytes > 64 * 1024 * 1024 - nativeWitnessBytes) reject("bootstrap native witness byte budget exceeded");
+            nativeWitnessBytes += bytes;
+          }
+          const auto [previous, inserted] = nativeWitnesses.emplace(path, expected);
+          if ((!initial && inserted) || (!inserted && previous->second != expected))
+            reject("bootstrap native tool/runtime closure changed between observations");
+          if (nativeWitnesses.size() > maximum_fields) reject("bootstrap native witness count exceeds its limit");
+          std::error_code error;
+          const auto status = fs::status(path, error);
+          if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory)
+            reject("cannot inspect bootstrap native tool/runtime witness");
+          if (!error && fs::is_regular_file(status)) file(escape_literal(path_to_utf8(path)), true);
+          else if (!error && fs::is_directory(status) && !authorized(fs::canonical(path)))
+          {
+            // Tool aliases retain their enclosing lookup bindings (for
+            // example / for /lib -> usr/lib). This permits only the bounded
+            // parent name/type/permission witness, never a root-tree walk.
+            binding_namespace(path);
+          }
+          else if (!error && fs::is_directory(status)) directory(path, false);
+          else lookup(path, error || !fs::exists(status));
+          evidence += path_to_utf8(path) + '\n' + expected + '\n';
+          if (evidence.size() > maximum_plan_bytes) reject("bootstrap native evidence exceeds its byte limit");
+        }
+        for (const auto &input : observed.files)
+        {
+          if (input.expectAbsent) lookup(input.path, true);
+          else
+          {
+            const auto locator = escape_literal(path_to_utf8(input.path));
+            file(locator, true);
+            const auto hash = sha256_file_bounded(input.path, maximumFileBytes);
+            if (!hash || *hash != input.sha256) reject("bootstrap native input changed after its tool query");
+          }
+        }
+        check_native();
+        const auto output = operation / path_from_utf8(probe.step.outputs.front());
+        std::ofstream stream(output, std::ios::binary); stream << evidence; stream.close();
+        if (!stream) reject("cannot retain bootstrap native input evidence");
       }
       void query(const RecipeProbe &probe, bool initial)
       {
@@ -240,6 +365,8 @@ namespace vix::engine::bootstrap
         options.ownProcessGroup = true; options.retireDescendantsOnExit = true;
         options.standardInput = probe.standardInput; options.retainedBytes = 1024 * 1024;
         options.timeout = std::chrono::seconds{60}; options.stopContext = const_cast<StopState *>(&stop); options.pollStop = &StopState::poll;
+        if (probe.kind == RecipeProbeKind::native_inputs)
+        { native_inputs_query(probe, command, options, initial); return; }
         const auto ran = process::observe(command, options);
         stop.check();
         if (ran.interrupted) reject("bootstrap query interrupted");
@@ -299,7 +426,7 @@ namespace vix::engine::bootstrap
       stop.check();
       const auto source = fs::canonical(sourceRoot);
       if (!fs::is_directory(source)) reject("bootstrap recipe source root is not a directory");
-      Resolution state{stop, source, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, 0, 0};
+      Resolution state{stop, source};
       if (bindings.size() != recipe.roots.size()) reject("bootstrap recipe root bindings do not match its declared roots");
       for (const auto &binding : bindings)
       {
@@ -322,7 +449,10 @@ namespace vix::engine::bootstrap
       }
       if (state.operation.empty()) reject("cannot create private bootstrap recipe operation");
       fs::permissions(state.operation, fs::perms::owner_all, fs::perm_options::replace);
-      state.plan.host = recipe.host;
+      state.plan.host = recipe.host; state.plan.format = 2;
+      const auto access = state.access.namespace_access_identity();
+      if (!access) reject("cannot observe bootstrap lookup access context");
+      state.plan.lookupAccess = sha256_hex(*access);
       std::string issue;
       const auto document = encode_recipe(recipe, issue);
       if (!document) reject(issue);
@@ -341,9 +471,11 @@ namespace vix::engine::bootstrap
         const auto path = state.physical(directory.path);
         if (!inside(path, source)) reject("bootstrap source namespace escapes its root");
         state.sourceNamespaces.emplace(path, directory.path);
+        state.lookup_identity(directory.path, path);
       }
       for (const auto &input : recipe.localInputs) state.file(state.bind(input), false);
-      for (const auto &directory : recipe.localDirectories) state.directory(state.physical(directory), false);
+      for (const auto &directory : recipe.localDirectories)
+        state.directory(path_from_utf8(expand(state.bind(directory), source, state.operation)), false);
       for (const auto &name : recipe.inheritedEnvironment)
         state.plan.environment.push_back({name, native::detail::inherited_environment_identity(name)});
       for (const auto &step : recipe.steps) state.plan.steps.push_back(state.step(step));
@@ -365,10 +497,13 @@ namespace vix::engine::bootstrap
           if (first == "bootstrap.plan" || first == ".bootstrap-plan.tmp")
             reject("bootstrap query or build output collides with local plan publication");
         }
+      state.check_native();
       verify(state.plan, source, state.operation, stop, state.observations);
       for (const auto &probe : recipe.probes) state.query(probe, true);
+      state.check_native();
       verify(state.plan, source, state.operation, stop, state.observations);
       for (const auto &probe : recipe.probes) state.query(probe, false);
+      state.check_native();
       verify(state.plan, source, state.operation, stop, state.observations);
       stop.check();
       const auto encoded = encode(state.plan, issue);

@@ -7,7 +7,25 @@
 
 namespace vix::engine::bootstrap
 {
-  enum class RecipeProbeKind { content_identity, executable_location, make_dependencies };
+  enum class RecipeProbeKind { content_identity, executable_location, make_dependencies, native_inputs };
+
+  enum class RecipeSourceLanguage { c, cxx };
+  struct RecipeNativeInputs
+  {
+    RecipeSourceLanguage language{RecipeSourceLanguage::cxx};
+    std::string compiler;
+    std::string compilerFamily;
+    std::string compilerTarget;
+    std::string dataLayout;
+    std::string standardLibrary;
+    std::string standardLibraryAbi;
+    std::string sysroot;
+    bool linking{false};
+    bool interprocedural{false};
+    std::string linkerSelection;
+    std::vector<std::string> toolOptions;
+    std::vector<std::string> operands;
+  };
 
   struct RecipeProbe
   {
@@ -19,6 +37,10 @@ namespace vix::engine::bootstrap
     std::string expected;
     std::string source;
     std::string dependencyTarget;
+    // Only native_inputs carries this finite observation request. It delegates
+    // to the same Engine tool/SDK observers as ordinary native planning. The
+    // contextual argv is evidence to inspect, never a build command to execute.
+    std::optional<RecipeNativeInputs> nativeInputs;
   };
 
   // Preparation-time representation of a finite Engine-native build. Local
