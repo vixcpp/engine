@@ -63,11 +63,32 @@ namespace vix::engine::native
       return result;
     }
 
-    std::vector<InternalTargetUse> internal_uses(const Table &root, const std::string &path)
+    std::vector<InternalTargetUse> internal_uses(const Table &root, const std::string &path, std::int64_t format)
     {
       const auto *node = root.get("uses");
       if (!node)
         return {};
+      if (node->is_array())
+      {
+        const auto field = path + ".uses";
+        if (format != 2)
+          fail(ParseErrorCode::invalid_value, field, "ordered target uses require format 2", node);
+        const auto &uses = as_array(*node, field);
+        if (uses.size() > 65536)
+          fail(ParseErrorCode::invalid_value, field, "ordered target uses exceed their entry budget", node);
+        std::vector<InternalTargetUse> result;
+        result.reserve(uses.size());
+        for (std::size_t index = 0; index < uses.size(); ++index)
+        {
+          const auto subject = field + '[' + std::to_string(index) + ']';
+          const auto &item = as_table(uses[index], subject);
+          strict_keys(item, {"target", "visibility"}, subject);
+          const auto &visibility = required(item, "visibility", subject);
+          result.push_back({visibility_value(string_value(visibility, subject + ".visibility"),
+              subject + ".visibility", &visibility), required_string(item, "target", subject)});
+        }
+        return result;
+      }
       const auto &table = as_table(*node, path + ".uses");
       strict_keys(table, {"private", "public", "interface"}, path + ".uses");
       std::vector<InternalTargetUse> result;
@@ -540,7 +561,7 @@ namespace vix::engine::native
         target.cxxStandard = standard_value(*standard, path + ".cxx-standard", table.get("cxx-standard"));
       target.includes = include_requirements(table, path);
       for (auto &include : include_requirements(table, path, true)) target.includes.push_back(std::move(include));
-      target.uses = internal_uses(table, path);
+      target.uses = internal_uses(table, path, format);
       target.definitions = definitions(table, path);
       target.compileRequirements = compile_requirements(table, path);
       target.systemRequirements = system_requirements(table, path);

@@ -140,6 +140,21 @@ artifacts in a dependent operation. They are operation-local evidence, not a
 persistent artifact certificate or a substitute for provider integrity checks.
 The default retains no additional snapshots and uses the same build identities.
 
+Format-2 `uses` also accepts an ordered array when link requirements interleave
+visibilities or repeat an archive:
+
+```toml
+uses = [
+  { target = "first", visibility = "public" },
+  { target = "second", visibility = "private" },
+  { target = "first", visibility = "public" },
+]
+```
+
+The array retains order and repetitions in the common target model and link
+publication evidence. The existing visibility-table form retains its private,
+public, interface group order. Both forms use the same graph and native planner.
+
 A format-2 target can declare the source headers intended for publication:
 
 ```toml
