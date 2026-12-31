@@ -1,4 +1,5 @@
 #include "NativeDriverLinkInputs.hpp"
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include "CompilerDriverCommand.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include "NativeLtoTools.hpp"
@@ -141,9 +142,9 @@ namespace vix::engine::native::detail
       const auto value = fingerprints.file_observation_identity(key, follow); if (!value) return false;
       const auto [old, inserted] = result.observations.emplace(key, *value);
       if (inserted || old->second == *value) return true;
-      if (follow != !old->second.starts_with("native-file-binding-v1:"))
+      if (follow != !vix::engine::detail::is_native_file_binding_identity(old->second))
       {
-        if (fingerprints.file_observation_identity(key, !old->second.starts_with("native-file-binding-v1:")) != old->second) return false;
+        if (fingerprints.file_observation_identity(key, !vix::engine::detail::is_native_file_binding_identity(old->second)) != old->second) return false;
         if (follow) old->second = *value;
         return true;
       }

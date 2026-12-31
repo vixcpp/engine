@@ -2,6 +2,7 @@
 #define VIX_ENGINE_BOOTSTRAP_NATIVE_INPUTS_HPP
 
 #include <vix/engine/BootstrapRecipe.hpp>
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/ToolIdentity.hpp>
 #include "NativeLtoTools.hpp"
@@ -98,7 +99,7 @@ namespace vix::engine::bootstrap::native_inputs
       }
     }
     for (const auto &[path, expected] : result.witnesses)
-      if (inputs.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != std::optional{expected})
+      if (inputs.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(expected)) != std::optional{expected})
       { result.issue = "bootstrap native input changed during tool/runtime observation"; return result; }
     if (!inputs.valid()) result.issue = "bootstrap native input observation was invalidated";
     return result;

@@ -1,4 +1,5 @@
 #include <vix/engine/NativeTargetResolution.hpp>
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
@@ -177,7 +178,7 @@ namespace vix::engine::native
       if (!observed) return true;
       for (const auto &[path, expected] : *observed)
       {
-        const auto actual = inputs.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:"));
+        const auto actual = inputs.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(expected));
         if (!actual || *actual != expected)
         { diagnostic = std::string{subject} + " changed after observation: " + detail::native_command_path(path); return false; }
       }
@@ -229,8 +230,8 @@ namespace vix::engine::native
             const auto [existing, inserted] = toolObservations->emplace(path, expected);
             if (!inserted && existing->second != expected)
             {
-              const bool oldFollow = !existing->second.starts_with("native-file-binding-v1:");
-              const bool newFollow = !expected.starts_with("native-file-binding-v1:");
+              const bool oldFollow = !vix::engine::detail::is_native_file_binding_identity(existing->second);
+              const bool newFollow = !vix::engine::detail::is_native_file_binding_identity(expected);
               if (oldFollow == newFollow || inputs.file_observation_identity(path, oldFollow) != existing->second)
                 return material + "linker_programs=unresolved:tool binding changed\n";
               if (newFollow) existing->second = expected;
@@ -1654,7 +1655,7 @@ namespace vix::engine::native
       }
       for (const auto &[path, expected] : toolchain->probeObservations)
       {
-        if (toolFingerprints.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected) return false;
+        if (toolFingerprints.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(expected)) != expected) return false;
         if (!detail::merge_native_path_observation(*compilerObservations, path, expected, toolFingerprints)) return false;
       }
       return true;
@@ -3824,8 +3825,8 @@ namespace vix::engine::native
             const auto [existing, inserted] = merged.emplace(path, expected);
             if (!inserted && existing->second != expected)
             {
-              const bool oldFollow = !existing->second.starts_with("native-file-binding-v1:");
-              const bool newFollow = !expected.starts_with("native-file-binding-v1:");
+              const bool oldFollow = !vix::engine::detail::is_native_file_binding_identity(existing->second);
+              const bool newFollow = !vix::engine::detail::is_native_file_binding_identity(expected);
               if (oldFollow == newFollow)
               { diagnostic = "native published linker input observations disagree"; discard_unpublished(); return false; }
               if (newFollow) existing->second = expected;

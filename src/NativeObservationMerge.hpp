@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_NATIVE_OBSERVATION_MERGE_HPP
 #define VIX_ENGINE_NATIVE_OBSERVATION_MERGE_HPP
 #include <vix/engine/ObjectCache.hpp>
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include <map>
 
 namespace vix::engine::native::detail
@@ -14,14 +15,14 @@ namespace vix::engine::native::detail
   {
     const auto found = observations.find(path);
     if (found != observations.end() && found->second == expected) return true;
-    const bool follow = !expected.starts_with("native-file-binding-v1:");
+    const bool follow = !vix::engine::detail::is_native_file_binding_identity(expected);
     if (inputs.file_observation_identity(path, follow) != expected) return false;
     if (found == observations.end())
     {
       observations.emplace(path, expected);
       return true;
     }
-    const bool previousFollow = !found->second.starts_with("native-file-binding-v1:");
+    const bool previousFollow = !vix::engine::detail::is_native_file_binding_identity(found->second);
     if (follow == previousFollow || inputs.file_observation_identity(path, previousFollow) != found->second)
       return false;
     if (follow) found->second = expected;

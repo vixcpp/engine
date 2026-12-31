@@ -1,4 +1,5 @@
 #include "MsvcCompilerProbe.hpp"
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include "CompilerToolQueryDirectory.hpp"
 #include "MsvcNativeEnvironment.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
@@ -49,7 +50,7 @@ namespace vix::engine::native::detail
               if (inserted || old->second == *value) return true;
               // A full fact contains its link binding. Verify the preceding
               // contract before retaining the stronger observation.
-              const bool previousFollow = !old->second.starts_with("native-file-binding-v1:");
+              const bool previousFollow = !vix::engine::detail::is_native_file_binding_identity(old->second);
               if (previousFollow == follow || inputs.file_observation_identity(entry, previousFollow) != old->second) return false;
               if (follow) old->second = *value;
               return true;

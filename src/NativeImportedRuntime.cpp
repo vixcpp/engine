@@ -1,4 +1,5 @@
 #include "NativeImportedRuntime.hpp"
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include "NativeArtifactNaming.hpp"
 #include "NativeCompileCommand.hpp"
 #include "NativePathBindings.hpp"
@@ -228,7 +229,7 @@ namespace vix::engine::native::detail
         const auto value = observations.file_observation_identity(key, follow); if (!value) return false;
         const auto [old, inserted] = toolObservations.emplace(key, *value);
         if (inserted || old->second == *value) return true;
-        const bool previousFollow = !old->second.starts_with("native-file-binding-v1:");
+        const bool previousFollow = !vix::engine::detail::is_native_file_binding_identity(old->second);
         if (previousFollow == follow || observations.file_observation_identity(key, previousFollow) != old->second) return false;
         if (follow) old->second = *value;
         return true;

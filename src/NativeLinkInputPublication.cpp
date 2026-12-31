@@ -1,4 +1,5 @@
 #include "NativeLinkInputPublication.hpp"
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include "NativeLinkInputOperation.hpp"
 #include "WindowsEnvironment.hpp"
 #include <vix/engine/NativeLinkInputs.hpp>
@@ -175,8 +176,8 @@ namespace vix::engine::native::detail
           const auto [existing, inserted] = observations.emplace(path, expected);
           if (!inserted && existing->second != expected)
           {
-            const bool oldFollow = !existing->second.starts_with("native-file-binding-v1:");
-            const bool newFollow = !expected.starts_with("native-file-binding-v1:");
+            const bool oldFollow = !vix::engine::detail::is_native_file_binding_identity(existing->second);
+            const bool newFollow = !vix::engine::detail::is_native_file_binding_identity(expected);
             if (oldFollow == newFollow) return reject("native linker lookup observations disagree between tasks");
             if (newFollow) existing->second = expected;
           }

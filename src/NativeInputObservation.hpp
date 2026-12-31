@@ -96,13 +96,24 @@ namespace vix::engine::detail
       const std::filesystem::path &path, bool followTarget = true)
   {
 #if defined(__linux__) || defined(__APPLE__)
-    const auto observed = observe_input_file(path);
+    std::optional<NativeFileObservation> observed;
+    if (followTarget) observed = observe_input_file(path);
+    else
+    {
+      // A leaf binding witness must not stat a symlink target. In particular,
+      // an unknown target may be cyclic, inaccessible or network-backed.
+      NativeFileObservation binding;
+      if (::lstat(path.c_str(), &binding.link) == 0) binding.present = true;
+      else if (errno != ENOENT && errno != ENOTDIR) return std::nullopt;
+      observed = binding;
+    }
     if (!observed) return std::nullopt;
+    const auto &facts = *observed;
     std::ostringstream record;
     record.imbue(std::locale::classic());
-    record << (followTarget ? "native-file-observation-v1:" : "native-file-binding-v1:") << observed->present;
+    record << (followTarget ? "native-file-observation-v1:" : "native-file-binding-v2:") << facts.present;
     const struct stat empty{};
-    for (const auto *value : {&observed->link, followTarget ? &observed->target : &empty})
+    for (const auto *value : {&facts.link, followTarget ? &facts.target : &empty})
     {
 #if defined(__APPLE__)
       const auto &modified = value->st_mtimespec;
@@ -116,11 +127,25 @@ namespace vix::engine::detail
     }
     return record.str();
 #elif defined(_WIN32)
+    if (!followTarget)
+    {
+      const auto handle = windows_open_input(path, false, false);
+      if (!handle)
+      {
+        if (!windows_missing_input(GetLastError())) return std::nullopt;
+        return "native-file-binding-v2:windows:" + windows_input_facts_identity(WindowsInputFacts{});
+      }
+      const auto before = windows_input_facts(handle->value);
+      if (!before) return std::nullopt;
+      const auto after = windows_input_facts(handle->value);
+      if (!after || *after != *before) return std::nullopt;
+      return "native-file-binding-v2:windows:" + windows_input_facts_identity(*before);
+    }
     const auto observed = observe_input_file(path);
     if (!observed) return std::nullopt;
-    return std::string{followTarget ? "native-file-observation-v1:windows:" : "native-file-binding-v1:windows:"} +
+    return std::string{"native-file-observation-v1:windows:"} +
         windows_input_facts_identity(observed->link) + ':' +
-        (followTarget ? windows_input_facts_identity(observed->target) : std::string{});
+        windows_input_facts_identity(observed->target);
 #else
     (void)path; (void)followTarget;
     return std::nullopt;

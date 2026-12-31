@@ -1,4 +1,5 @@
 #include <vix/engine/BootstrapRecipe.hpp>
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/DependencyFile.hpp>
 #include <vix/engine/ExecutableLookup.hpp>
@@ -53,7 +54,7 @@ namespace vix::engine::bootstrap
         for (const auto &[path, expected] : nativeWitnesses)
         {
           stop.check();
-          if (current.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != std::optional{expected})
+          if (current.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(expected)) != std::optional{expected})
             reject("bootstrap tool/runtime observation changed: " + path_to_utf8(path));
         }
       }

@@ -105,6 +105,8 @@ namespace vix::engine
     // Operation-scoped native identity observation. This is not a content
     // fingerprint and must never authorize persistent cache reuse by itself.
     // Unsupported native observation backends return nullopt.
+    // followTarget=false observes the leaf binding without opening its symlink
+    // target. Parent path lookup retains normal OS filesystem semantics.
     std::optional<std::string> file_observation_identity(const fs::path &path, bool followTarget = true) const;
     // Namespace content facts, excluding byte timestamps and inode numbers.
     // Permissions/ownership and the effective access principal can affect

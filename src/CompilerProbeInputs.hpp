@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_COMPILER_PROBE_INPUTS_HPP
 #define VIX_ENGINE_COMPILER_PROBE_INPUTS_HPP
 #include <vix/engine/DependencyFile.hpp>
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include <vix/engine/NativeBuildState.hpp>
 #include <vix/engine/ObjectCache.hpp>
 #include "NativePathBindings.hpp"
@@ -35,7 +36,7 @@ namespace vix::engine::native::detail
         const auto value = inputs.file_observation_identity(key, follow); if (!value) return false;
         const auto [old, inserted] = observations.emplace(key, *value);
         if (inserted || old->second == *value) return true;
-        const bool previousFollow = !old->second.starts_with("native-file-binding-v1:");
+        const bool previousFollow = !vix::engine::detail::is_native_file_binding_identity(old->second);
         if (follow == previousFollow || inputs.file_observation_identity(key, previousFollow) != old->second) return false;
         if (follow) old->second = *value;
         return true;
@@ -73,7 +74,7 @@ namespace vix::engine::native::detail
         if (inputs.sha256_file_identity_bounded(file, fileBytes) != hash) return false;
       }
       for (const auto &[path, expected] : observations)
-        if (inputs.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected) return false;
+        if (inputs.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(expected)) != expected) return false;
       return inputs.valid();
     }
 
@@ -122,9 +123,9 @@ namespace vix::engine::native::detail
         const auto value = inputs.file_observation_identity(path, follow);
         if (!value) return false;
         const auto [old, inserted] = observations.emplace(path, *value);
-        if (!inserted && follow != !old->second.starts_with("native-file-binding-v1:"))
+        if (!inserted && follow != !vix::engine::detail::is_native_file_binding_identity(old->second))
         {
-          if (inputs.file_observation_identity(path, !old->second.starts_with("native-file-binding-v1:")) != old->second) return false;
+          if (inputs.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(old->second)) != old->second) return false;
           // A full observation already includes the link binding. Prefer it
           // if both contracts are requested for the same logical locator.
           if (follow) old->second = *value;

@@ -1,4 +1,5 @@
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include "FileReplacement.hpp"
 #include "CompilerProbeInputs.hpp"
 #include "CompilerDriverCommand.hpp"
@@ -838,7 +839,7 @@ namespace vix::engine::native
         }
         InputFingerprintSession finalPrograms;
         for (const auto &[path, expected] : compilerPrograms.observations)
-          if (finalPrograms.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected)
+          if (finalPrograms.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(expected)) != expected)
           { identity.compilerFamily = "unknown"; return identity; }
         if (!compilerPrograms.inputs.empty())
         {
@@ -849,7 +850,7 @@ namespace vix::engine::native
           if (!verified.valid() || verified.identity != compilerPrograms.identity)
           { identity.compilerFamily = "unknown"; return identity; }
           for (const auto &[path, expected] : compilerPrograms.observations)
-            if (finalPrograms.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected)
+            if (finalPrograms.file_observation_identity(path, !vix::engine::detail::is_native_file_binding_identity(expected)) != expected)
             { identity.compilerFamily = "unknown"; return identity; }
         }
       }

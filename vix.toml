@@ -516,6 +516,18 @@ name = "windows-reparse-record-tests"
 target = "windows-reparse-record-tests"
 
 [[targets]]
+name = "native-file-binding-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeFileBindingTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { warnings = "strict", warnings-as-errors = true } }
+
+[[tests]]
+name = "native-file-binding-tests"
+target = "native-file-binding-tests"
+
+[[targets]]
 name = "content-hash-stream-tests"
 kind = "executable"
 default-build = false

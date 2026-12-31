@@ -1,4 +1,5 @@
 #include <vix/engine/Engine.hpp>
+#include <vix/engine/detail/NativeObservationIdentity.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/DependencyFile.hpp>
 #include <vix/engine/Process.hpp>
@@ -124,7 +125,7 @@ namespace
     InputFingerprintSession fresh;
     require(files->contains(file) && fresh.file_observation_identity(file) != files->at(file), "restored file timestamp hid an in-flight byte mutation");
     require(std::all_of(directories->begin(), directories->end(), [&](const auto &item) {
-      return fresh.file_observation_identity(item.first, !item.second.starts_with("native-file-binding-v1:")) == item.second;
+      return fresh.file_observation_identity(item.first, !vix::engine::detail::is_native_file_binding_identity(item.second)) == item.second;
     }), "a regular file byte change was confused with a directory name change");
   }
   void project(bool nested, bool probeOnly)
