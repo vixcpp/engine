@@ -204,6 +204,12 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Cl
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_compile_definitions(vix_engine_native_compile_fail_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  add_executable(vix_engine_native_sdk_prefix_identity_tests NativeSdkPrefixIdentityTests.cpp)
+  target_compile_definitions(vix_engine_native_sdk_prefix_identity_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+  target_link_libraries(vix_engine_native_sdk_prefix_identity_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_sdk_prefix_identity_tests COMMAND vix_engine_native_sdk_prefix_identity_tests)
+  set_tests_properties(vix_engine_native_sdk_prefix_identity_tests PROPERTIES TIMEOUT 60 RUN_SERIAL TRUE)
   add_executable(vix_engine_native_build_api_tests NativeBuildApiTests.cpp)
   target_compile_definitions(vix_engine_native_build_api_tests PRIVATE
     VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")

@@ -1596,15 +1596,30 @@ namespace vix::engine::native
         targetToolchain->executableContentIdentity != *compilerContent || !native_toolchain_matches(*targetToolchain, selectedPlatform)))
     { plan.issues.push_back("native target toolchain must match the selected observed compiler and its content"); return plan; }
     auto compilerObservations = std::make_shared<std::map<fs::path, std::string>>();
-    const auto retainCompiler = [&](const fs::path &path, const std::optional<std::string> &before) {
+    const auto retainObservedInput = [&](const fs::path &path, const std::optional<std::string> &before) {
       const auto after = toolFingerprints.file_observation_identity(path);
       if (!before || !after || *before != *after) return false;
       compilerObservations->emplace(path, *after); return true;
     };
-    if (!retainCompiler(detail::native_environment_path(plan.compiler), compilerBefore) ||
-        (!plan.cCompiler.empty() && !retainCompiler(detail::native_environment_path(plan.cCompiler), cCompilerBefore)))
+    if (!retainObservedInput(detail::native_environment_path(plan.compiler), compilerBefore) ||
+        (!plan.cCompiler.empty() && !retainObservedInput(detail::native_environment_path(plan.cCompiler), cCompilerBefore)))
     { plan.issues.push_back("native compiler changed or cannot be observed reliably during planning"); return plan; }
     plan.compilerObservations = compilerObservations;
+    // A selected prefix only changes compilation when it contributes an
+    // include directory (or resolved SDK usage). Observe the lookup once so
+    // all translation units use the same decision, and reject changes before
+    // execution/publication without making an unused prefix a cache input.
+    std::optional<fs::path> selectedSdkInclude;
+    if (!sdkPrefix.empty())
+    {
+      const auto directory = fs::absolute(sdkPrefix).lexically_normal() / "include";
+      const auto before = toolFingerprints.file_observation_identity(directory);
+      std::error_code includeError;
+      if (fs::is_directory(directory, includeError) && !includeError)
+        selectedSdkInclude = directory;
+      if (!retainObservedInput(directory, before))
+      { plan.issues.push_back("native SDK include lookup changed or cannot be observed during planning"); return plan; }
+    }
     const auto retainProbe = [&](const NativeToolchainIdentity *toolchain) {
       if (!toolchain) return true;
       for (const auto &[path, hash] : toolchain->probeInputHashes)
@@ -1644,7 +1659,7 @@ namespace vix::engine::native
         (role == NativeBuildRole::host ? std::string{"host\n"} : std::string{}) + plan.compilerIdentity + "\ncompiler-content-v1:" + *compilerContent + ":" + *cCompilerContent + "\n" + std::string{profile} + "\n" +
         std::to_string(static_cast<int>(diagnostics)) + "\n" +
         detail::native_command_path(plan.projectRoot) + "\n" +
-        (sdkPrefix.empty()
+        ((sdkPrefix.empty() || (!sdkUsage && !selectedSdkInclude))
              ? std::string{}
              : detail::native_command_path(fs::absolute(sdkPrefix).lexically_normal())) +
         "\n" + (sdkUsage ? sdkUsage->fingerprint + native_sdk_target_identity(*sdkUsage) : std::string{}) +
@@ -2157,13 +2172,6 @@ namespace vix::engine::native
           return false;
         }
         const auto depfile = fs::path{object}.concat(".d");
-        std::optional<fs::path> sdkInclude;
-        if (!sdkPrefix.empty())
-        {
-          std::error_code includeError;
-          const auto directory = fs::absolute(sdkPrefix).lexically_normal() / "include";
-          if (fs::is_directory(directory, includeError) && !includeError) sdkInclude = directory;
-        }
         detail::NativeCompileCommandInput commandInput{
             .compiler = isC ? plan.cCompiler : plan.compiler,
             .language = language, .forceLanguage = isC || target.language.has_value(),
@@ -2172,7 +2180,7 @@ namespace vix::engine::native
             .policy = isC ? *cPolicy : *cxxPolicy, .options = compile, .threads = threads,
             .includes = includes, .definitions = definitions, .sdkOptions = sdkCompileOptions,
             .projectRoot = plan.projectRoot, .source = source, .object = object, .depfile = depfile,
-            .sdkInclude = std::move(sdkInclude), .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
+            .sdkInclude = selectedSdkInclude, .syntaxOnly = compileProbe && compileTest->kind == NativeTestKind::compile_fail,
             .interproceduralOptimization = ipo,
             .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories,
             .sysroot = targetToolchain ? targetToolchain->sysroot : fs::path{},
