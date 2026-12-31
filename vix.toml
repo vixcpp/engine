@@ -153,6 +153,7 @@ sources = [
     "src/NativeTargetResolution.cpp",
     "src/NativeTestInvocation.cpp",
     "src/NativeUsage.cpp",
+    "src/NativeSdkProject.cpp",
     "src/NativeValidation.cpp",
     "src/NativeWorkspace.cpp",
     "src/Preset.cpp",
@@ -305,6 +306,26 @@ visibility = "private"
 [[tests]]
 name = "native-sdk-selection-tests"
 target = "native-sdk-selection-tests"
+when = { os = ["linux", "windows", "macos"] }
+timeout-ms = 120000
+run-serial = true
+
+[[targets]]
+name = "native-sdk-project-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSdkProjectTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { warnings = "strict", warnings-as-errors = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-sdk-project-tests"
+target = "native-sdk-project-tests"
 when = { os = ["linux", "windows", "macos"] }
 timeout-ms = 120000
 run-serial = true

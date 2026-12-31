@@ -624,6 +624,24 @@ the native context identity; no SDK filesystem inventory or network request is
 performed by this admission API. Binary input validation is still required and
 these facts alone do not prove a complete C++ ABI or runtime closure.
 
+SDK providers can alternatively load an imported/interface-only `vix.toml`
+through `load_native_sdk_project` in `NativeSdkProject.hpp` and place its owned,
+immutable result in `NativeSdkUsage::nativeProject`. Explicit component names
+map to local SDK targets. The common native parser, validation and planner
+preserve ordered edges, private static link dependencies, interface compiler
+requirements and minimum language standards. The SDK project cannot contain
+source builds, generators, package acquisition, workspace members or tests;
+it cannot be combined with the legacy flattened SDK descriptors. Compiled
+SDK projects require explicit target, C++ library and applicable ABI facts.
+
+The planner binds the SDK document and its source-directory locator and
+observes the actual imported artifacts. A changed document invalidates an old
+load result before execution. These are build correctness checks, not SDK
+authentication: providers must still authenticate their metadata and verify
+the expected distributed content. Loading a project performs no compilation,
+process execution or network access. This API does not define an installed
+distribution's JSON format or publish a new SDK automatically.
+
 Resolved SDK shared components supply `NativeSdkComponent::runtime` with the
 actual image's absolute path, loader name and expected SHA-256. Managed
 providers use `NativeSdkUsage::managedRuntimes`; their link operands and expected

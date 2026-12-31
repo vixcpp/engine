@@ -3,6 +3,7 @@
 #include <vix/engine/NativePreparedLibrary.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
+#include <vix/engine/NativeSdkProject.hpp>
 #include "NativeCompileCommand.hpp"
 #include <algorithm>
 
@@ -56,6 +57,15 @@ namespace vix::engine::native::detail
           usage->targetPlatform != sdk.targetPlatform || usage->compilerTarget != sdk.compilerTarget ||
           usage->cxxStandardLibrary != sdk.cxxStandardLibrary)
         return fail("publication requires the same resolved SDK identity and target facts");
+      if (static_cast<bool>(usage->nativeProject) != static_cast<bool>(sdk.nativeProject) ||
+          (sdk.nativeProject && (usage->nativeProject->manifest_identity() != sdk.nativeProject->manifest_identity() ||
+              usage->nativeProject->declared_root() != sdk.nativeProject->declared_root() ||
+              usage->nativeProject->source_root() != sdk.nativeProject->source_root() ||
+              !std::all_of(sdk.nativeProject->exports().begin(), sdk.nativeProject->exports().end(), [&](const auto &required) {
+                const auto available = usage->nativeProject->exports().find(required.first);
+                return available != usage->nativeProject->exports().end() && available->second == required.second;
+              }))))
+        return fail("publication native SDK project differs");
       // A consumer may require additional components. Every producer-used
       // descriptor must remain identical, including ordered options/edges and
       // physical locators; a provider fingerprint alone is insufficient.

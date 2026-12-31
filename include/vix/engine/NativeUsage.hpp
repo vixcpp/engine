@@ -3,12 +3,14 @@
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 namespace vix::engine::native
 {
   struct NativeToolchainIdentity;
+  class NativeSdkProject;
   // Native capability spellings, plus the existing Threads::Threads SDK alias.
   // These adapters use the same admission and command policies as local targets.
   [[nodiscard]] std::optional<SystemRequirement> native_sdk_system_requirement(std::string_view name);
@@ -56,6 +58,10 @@ namespace vix::engine::native
     std::string compilerTarget{};
     std::string cxxStandardLibrary{};
     std::map<std::string, NativeSdkRuntime> managedRuntimes{};
+    // Modern SDKs supply an immutable native imported/interface project.
+    // Legacy flattened descriptors above remain supported, but the two forms
+    // cannot be mixed. The ordinary native planner owns usage propagation.
+    std::shared_ptr<const NativeSdkProject> nativeProject{};
   };
 
   // Pure admission of supplied facts, not SDK acquisition or an ABI proof.

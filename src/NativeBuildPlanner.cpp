@@ -23,6 +23,7 @@
 #include "ArtifactPublicationPaths.hpp"
 #include "NativeImportedRuntime.hpp"
 #include "NativePreparedLibraryProjection.hpp"
+#include "NativeSdkProjectProjection.hpp"
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
 #include "NativeCompilerArguments.hpp"
@@ -1150,8 +1151,30 @@ namespace vix::engine::native
         }
       }
     }
-    const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool produceFinal = !compileTest && native_emission_requires_final_artifact(controls);
+    std::set<std::string> sdkBinaryTargets;
+    const bool nativeSdk = providedUsage && providedUsage->nativeProject;
+    if (nativeSdk)
+    {
+      const auto &source = selectedProject ? *selectedProject : declaredProject;
+      if (!verifiedGraph)
+      {
+        const auto validation = validate_native_project(source);
+        if (!validation.valid())
+        {
+          for (const auto &issue : validation.issues) plan.issues.push_back(issue.message);
+          return plan;
+        }
+      }
+      if (role != NativeBuildRole::target)
+      { plan.issues.push_back("a target SDK project cannot supply a host-tool build context"); return plan; }
+      auto projected = detail::project_native_sdk_project(source, *providedUsage, requestedTarget,
+          defaultTargets, produceFinal, selectedPlatform);
+      if (!projected.valid()) { plan.issues = std::move(projected.issues); return plan; }
+      selectedProject = std::move(*projected.project);
+      sdkBinaryTargets = std::move(projected.binaryTargets);
+    }
+    const auto &project = selectedProject ? *selectedProject : declaredProject;
     const bool cross = targetToolchain ? !native_host_toolchain_compatible(*targetToolchain) : false;
     if (const auto issue = gnu_native_target_capability_issue(selectedPlatform, controls, diagnostics, compileTest != nullptr); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
@@ -1224,7 +1247,7 @@ namespace vix::engine::native
 
     if (has_native_generation(project) && !generated)
     { plan.issues.emplace_back("native generators must be prepared before compilation planning"); return plan; }
-    const auto rootValidation = verifiedGraph ? ProjectValidationResult{} : validate_native_project(project);
+    const auto rootValidation = verifiedGraph || nativeSdk ? ProjectValidationResult{} : validate_native_project(project);
     if (!rootValidation.valid())
     {
       plan.issues.emplace_back(rootValidation.issues.empty()
@@ -1517,6 +1540,16 @@ namespace vix::engine::native
       if (!plan.issues.empty()) return plan;
     }
     plan.sdkUsage = sdkUsage;
+    if (nativeSdk)
+    {
+      const auto &sdk = *providedUsage->nativeProject;
+      NativeConfigurationInput document;
+      document.path = sdk.declared_root() / "vix.toml";
+      document.sha256 = sdk.manifest_identity();
+      document.sourceRootAtLoad = sdk.source_root();
+      document.maximumBytes = 16u * 1024u * 1024u;
+      plan.configurationInputs.push_back(std::move(document));
+    }
     std::optional<fs::path> selectedArchiver;
     const auto archiverPath = [&]() -> const std::optional<fs::path> & {
       if (!selectedArchiver)
@@ -1724,6 +1757,7 @@ namespace vix::engine::native
         (void)component;
         for (const auto &include : usage.includes) namespacePolicy->sourceRoots.insert(include);
       }
+    if (nativeSdk) namespacePolicy->sourceRoots.insert(providedUsage->nativeProject->declared_root());
     namespacePolicy->generatedDirectories = plan.generatedDirectories;
     for (const auto &[name, groups] : configuredIncludes)
     {
@@ -2121,10 +2155,12 @@ namespace vix::engine::native
       { plan.issues.push_back("target " + name + ": unsupported native compiler/profile/sanitizer policy"); return false; }
 
       if (sdkUsage && (!targetToolchain || targetToolchain->cxxStandardLibrary == "libstdc++") &&
+          (std::any_of(visitedRequirements.begin(), visitedRequirements.end(),
+              [&](const auto &dependency) { return sdkBinaryTargets.contains(dependency); }) ||
           std::any_of(visitedSdkComponents.begin(), visitedSdkComponents.end(),
                       [&](const auto &component) {
                         return sdkUsage->components.at(component).kind != "interface";
-                      }))
+                      })))
       {
         if (compilerLibstdcxxAbi != sdkUsage->libstdcxxAbi)
         {
