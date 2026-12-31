@@ -290,6 +290,26 @@ timeout-ms = 120000
 run-serial = true
 
 [[targets]]
+name = "native-sdk-selection-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeSdkSelectionTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { warnings = "strict", warnings-as-errors = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[tests]]
+name = "native-sdk-selection-tests"
+target = "native-sdk-selection-tests"
+when = { os = ["linux", "windows", "macos"] }
+timeout-ms = 120000
+run-serial = true
+
+[[targets]]
 name = "feature-model-test"
 kind = "executable"
 default-build = false

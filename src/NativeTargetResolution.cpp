@@ -14,6 +14,50 @@ namespace vix::engine::native
         ? NativeLanguage::c : NativeLanguage::cxx);
   }
 
+  NativeSdkSelection native_sdk_components(const std::vector<NativeTarget> &targets,
+      const std::optional<std::string> &requested, const std::set<std::string> &defaultTargets,
+      bool produceFinal)
+  {
+    NativeSdkSelection result;
+    const auto selection = resolve_targets(targets, requested, defaultTargets, produceFinal);
+    if (!selection.valid()) { result.issues = selection.issues; return result; }
+    std::map<std::string, const NativeTarget *> byName;
+    for (const auto &target : targets) byName.emplace(target.name, &target);
+    std::set<std::string> seenComponents;
+    const auto append = [&](const SdkRequirement &requirement) {
+      if (seenComponents.insert(requirement.component).second)
+        result.components.push_back(requirement.component);
+    };
+    if (produceFinal)
+    {
+      for (const auto &name : selection.selected)
+        for (const auto &requirement : byName.at(name)->sdkRequirements) append(requirement);
+      return result;
+    }
+    std::set<std::string> inherited;
+    std::vector<const NativeTarget *> pending;
+    for (const auto &target : targets)
+    {
+      const bool root = requested ? target.name == *requested : !defaultTargets.empty()
+          ? defaultTargets.contains(target.name) : target.defaultBuild && !target.hostTool;
+      if (!root || native_target_is_imported(target) || target.kind == TargetKind::interface_library) continue;
+      for (const auto &requirement : target.sdkRequirements)
+        if (requirement.visibility != UsageVisibility::interface_) append(requirement);
+      for (const auto &use : target.uses)
+        if (use.visibility != UsageVisibility::interface_) pending.push_back(byName.at(use.target));
+    }
+    while (!pending.empty())
+    {
+      const auto *target = pending.back(); pending.pop_back();
+      if (!inherited.insert(target->name).second) continue;
+      for (const auto &requirement : target->sdkRequirements)
+        if (requirement.visibility != UsageVisibility::private_) append(requirement);
+      for (const auto &use : target->uses)
+        if (use.visibility != UsageVisibility::private_) pending.push_back(byName.at(use.target));
+    }
+    return result;
+  }
+
   NativeTargetBindings resolve_native_target_bindings(const std::vector<ResolvedNativeTarget> &graph)
   {
     NativeTargetBindings result;

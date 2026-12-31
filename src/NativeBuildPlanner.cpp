@@ -1444,10 +1444,11 @@ namespace vix::engine::native
     }
 
     std::optional<NativeSdkUsage> sdkUsage = providedUsage;
-    std::vector<std::string> requestedSdkComponents;
-    for (const auto &name : selected)
-      for (const auto &requirement : targets.at(name)->sdkRequirements)
-        requestedSdkComponents.push_back(requirement.component);
+    NativeSdkSelection sdkSelection;
+    if (std::any_of(selected.begin(), selected.end(), [&](const auto &name) { return !targets.at(name)->sdkRequirements.empty(); }))
+      sdkSelection = native_sdk_components(project.targets, requestedTarget, defaultTargets, produceFinal);
+    if (!sdkSelection.valid()) { plan.issues = sdkSelection.issues; return plan; }
+    const auto &requestedSdkComponents = sdkSelection.components;
     if (cross && (!sdkPrefix.empty() || !requestedSdkComponents.empty()) && !sdkUsage)
     { plan.issues.push_back("cross-target SDK include prefixes and usage require target-aware SDK metadata from their provider"); return plan; }
     if (sdkUsage)
@@ -1465,10 +1466,9 @@ namespace vix::engine::native
         plan.issues.emplace_back("native SDK usage metadata is unavailable: provider did not supply resolved usage");
         return plan;
       }
-      for (const auto &name : selected)
-        for (const auto &requirement : targets.at(name)->sdkRequirements)
-          if (!sdkUsage->components.contains(requirement.component))
-            plan.issues.emplace_back("selected SDK does not provide component " + requirement.component);
+      for (const auto &component : requestedSdkComponents)
+        if (!sdkUsage->components.contains(component))
+          plan.issues.emplace_back("selected SDK does not provide component " + component);
       if (!plan.issues.empty())
         return plan;
     }

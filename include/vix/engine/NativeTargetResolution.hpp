@@ -30,6 +30,22 @@ namespace vix::engine::native
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 
+  struct NativeSdkSelection
+  {
+    std::vector<std::string> components;
+    std::vector<std::string> issues;
+    [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
+  };
+  // Select provider requirements for the requested operation. Intermediate
+  // emission needs the compiled roots' own and inherited compile requirements;
+  // it does not require private SDKs of dependencies whose artifacts are unused.
+  // Input targets must already have platform/feature/provider edges resolved.
+  // No SDK acquisition, filesystem access or provenance validation occurs here.
+  [[nodiscard]] NativeSdkSelection native_sdk_components(
+      const std::vector<NativeTarget> &targets,
+      const std::optional<std::string> &requested = std::nullopt,
+      const std::set<std::string> &defaultTargets = {}, bool produceFinal = true);
+
   [[nodiscard]] NativeLanguage source_language(const NativeTarget &target, std::string_view source);
   struct NativeSourceLanguages
   {
