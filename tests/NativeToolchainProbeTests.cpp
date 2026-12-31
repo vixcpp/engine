@@ -105,6 +105,13 @@ int main(int argc, char **argv)
       if (read(parent / "alias/headers/probe-input") != "transient") return 19;
       fs::remove(parent / "alias"); fs::create_directory_symlink(original, parent / "alias");
     }
+    if (mode == "rebind-working-directory")
+    {
+      const auto alias = fs::path{read(fs::absolute(argv[0]).parent_path() / "working-alias")};
+      const auto original = fs::read_symlink(alias);
+      fs::remove(alias); fs::create_directory_symlink("missing-transient-working-directory", alias);
+      fs::remove(alias); fs::create_directory_symlink(original, alias);
+    }
     for (int index = 1; index + 1 < argc; ++index)
       if (std::string_view{argv[index]} == "-MF" && mode != "missing-report")
       {
@@ -197,6 +204,14 @@ int main(int argc, char **argv)
     require(changed.compilerFamily == "clang" && changed.probeObservations.contains(alternate.path) &&
         read(tools.path / "probe-record").size() > recorded.size(),
         "retargeting a working-directory alias reused facts from another physical directory");
+    Root mutatedState;
+    { std::ofstream mode(tools.path / "mode"); mode << "rebind-working-directory"; }
+    { std::ofstream locator(tools.path / "working-alias"); locator << alias.string(); }
+    const auto mutated = n::native_toolchain_identity(alias, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, mutatedState.path);
+    require(mutated.compilerFamily == "unknown" && mutated.compilerProgramsIssue.find("working-directory binding changed") != std::string::npos,
+        "in-flight working-directory alias replacement and restoration authorized compiler facts");
+    fs::remove(tools.path / "working-alias");
     fs::remove(tools.path / "mode");
   }
   {

@@ -481,6 +481,24 @@ namespace vix::engine::native
       probeEnvironment.push_back('\n');
       const auto physicalWorkingRoot = fs::canonical(workingRoot, ec);
       if (ec) { identity.compilerFamily = "unknown"; return identity; }
+      // Alias bindings are transient execution prerequisites, not portable
+      // search namespaces. Retain their native epochs through observation
+      // without tying future source relocation to unrelated parent contents.
+      std::map<std::pair<fs::path, bool>, std::string> workingBindings;
+      const auto retainWorking = [&](const fs::path &path, bool follow) {
+        const auto observed = inputs.file_observation_identity(path, follow);
+        if (!observed) return false;
+        const auto [old, inserted] = workingBindings.emplace(std::pair{path, follow}, *observed);
+        return inserted || old->second == *observed;
+      };
+      std::size_t workingVisits = 0;
+      std::string workingIssue;
+      if (!retainWorking(physicalWorkingRoot, true) || !detail::observe_native_path_bindings(workingRoot,
+          [&](const fs::path &path, bool follow) { return follow || retainWorking(path, false); },
+          [&] { return ++workingVisits <= 4096; }, workingIssue))
+      { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = "cannot observe native compiler working-directory bindings"; return identity; }
+      if (fs::canonical(workingRoot, ec) != physicalWorkingRoot || ec)
+      { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = "native compiler working directory changed during observation"; return identity; }
       const auto physicalWorkingText = path_text(physicalWorkingRoot);
       probeEnvironment += "physical-working-directory:" + std::to_string(physicalWorkingText.size()) + ':' + physicalWorkingText + '\n';
       for (const auto *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
@@ -833,6 +851,11 @@ namespace vix::engine::native
       if (identity.cxxStandardLibrary.empty()) identity.cxxStandardLibrary = "unknown";
       if (identity.libstdcxxAbi != "0" && identity.libstdcxxAbi != "1")
         identity.libstdcxxAbi = "unknown";
+      for (const auto &[binding, expected] : workingBindings)
+        if (inputs.file_observation_identity(binding.first, binding.second) != expected)
+        { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = "native compiler working-directory binding changed during observation"; return identity; }
+      if (fs::canonical(workingRoot, ec) != physicalWorkingRoot || ec)
+      { identity.compilerFamily = "unknown"; identity.compilerProgramsIssue = "native compiler working directory changed during observation"; return identity; }
       if (identity.executableStatAvailable && identity.compilerFamily != "unknown" &&
           identity.compilerTarget != "unknown" && identity.dataLayout.valid())
       {
