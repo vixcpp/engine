@@ -140,6 +140,34 @@ artifacts in a dependent operation. They are operation-local evidence, not a
 persistent artifact certificate or a substitute for provider integrity checks.
 The default retains no additional snapshots and uses the same build identities.
 
+A format-2 target can declare the source headers intended for publication:
+
+```toml
+[[targets]]
+name = "api"
+kind = "interface"
+includes = { interface = ["include"] }
+
+[[targets.public-headers]]
+root = "include"
+files = ["example/api.h", "example/types.hpp"]
+```
+
+Each root belongs to the target's owning project. File names are explicit,
+portable include paths relative to that root; include search directories do not
+implicitly export their contents. Up to 64 roots and 65,536 files per target are
+supported, with bounded names and rejection of duplicate/case-colliding paths,
+source escapes and private build-state inputs. Existing manifests retain their
+behavior when this optional inventory is absent.
+
+`<vix/engine/NativePublicHeaders.hpp>` provides
+`project_native_public_headers(target, sourceRoot, format)`. It returns owned
+source paths and include names after local validation, without running tools or
+using the CLI or Registry. This inventory describes source headers. A publisher
+must bind the bytes it copies and its successful publication using the normal
+fingerprint and artifact contracts; projection alone does not certify content.
+Official SDK membership remains distribution policy.
+
 `Engine::build_native_library(request)` builds a selected local static/shared
 library through that same pipeline and returns an owned `library` handle. A
 dependency provider can attach it to `ResolvedNativeTarget::preparedLibrary`

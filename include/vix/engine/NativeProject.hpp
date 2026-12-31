@@ -357,6 +357,15 @@ namespace vix::engine::native
     std::vector<NativeArchitecture> architectures{};
   };
 
+  struct NativePublicHeaders
+  {
+    // Explicit source inventory, separate from compiler include search roots.
+    // root belongs to the owning project; files name relocatable include paths
+    // beneath that root. No globbing, directory expansion or implicit install.
+    std::string root;
+    std::vector<std::string> files;
+  };
+
   struct NativeTarget
   {
     std::string name;
@@ -416,6 +425,7 @@ namespace vix::engine::native
     std::vector<NativePlatformArtifact> platformArtifacts{};
     // Artifact availability only: no linkage or compile usage propagation.
     std::vector<NativeArtifactUse> artifactUses{};
+    std::vector<NativePublicHeaders> publicHeaders{};
   };
 
   [[nodiscard]] inline bool native_target_is_imported(const NativeTarget &target) noexcept

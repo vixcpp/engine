@@ -1,4 +1,5 @@
 #include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/NativePublicHeaders.hpp>
 #include "NativeCompileRequirements.hpp"
 #include "PortableOutputPath.hpp"
 #include "NativeMacroDefinition.hpp"
@@ -217,6 +218,9 @@ namespace vix::engine::native
     {
       for (const auto &target : project.targets)
       {
+        auto headers = validate_native_public_header_declarations(target, project.format);
+        result.issues.insert(result.issues.end(), std::make_move_iterator(headers.issues.begin()),
+            std::make_move_iterator(headers.issues.end()));
         std::unordered_set<std::string> sources;
         for (const auto &source : target.sources)
         {
@@ -861,13 +865,14 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_path, subject, "path resolves outside project root");
         return;
       }
-      if (role == "template" || role == "generator input")
+      if (role == "template" || role == "generator input" || role == "public header" || role == "public header root")
       {
         auto first = rel.begin()->string();
         for (auto &ch : first) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
         if (first == ".vix")
         {
-          add(result, ProjectValidationCode::invalid_path, subject, role == "template" ? "configured header template resolves into Vix build state" : "generator input resolves into Vix build state");
+          add(result, ProjectValidationCode::invalid_path, subject, role == "template" ? "configured header template resolves into Vix build state" :
+              role == "generator input" ? "generator input resolves into Vix build state" : "public headers cannot refer to Vix build state");
           return;
         }
       }
@@ -904,6 +909,21 @@ namespace vix::engine::native
     }
     for (const auto &target : project.targets)
     {
+      std::size_t publicHeaderEntries = 0;
+      if (target.publicHeaders.size() <= 64)
+        for (const auto &group : target.publicHeaders)
+        {
+          if (publicHeaderEntries >= 65536) break;
+          check(group.root, false, target.name + ".public-headers.root", "public header root");
+          if (group.files.size() <= 65536)
+            for (const auto &file : group.files)
+            {
+              if (publicHeaderEntries >= 65536) break;
+              ++publicHeaderEntries;
+              check(group.root == "." ? file : group.root + '/' + file,
+                  true, target.name + ".public-headers.files", "public header");
+            }
+        }
       for (const auto &reference : target.pathDefinitions)
         if (!reference.source.empty()) check(reference.source, false, target.name + ".path-definitions.source", "path definition");
       for (const auto &header : target.configuredHeaders) check(header.input, true, target.name + ".configured-headers.input", "template");

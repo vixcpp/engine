@@ -330,9 +330,20 @@ namespace vix::engine::native
       if (format == 1)
         strict_keys(table, {"name", "kind", "sources", "cxx-standard", "includes", "uses", "definitions", "package-uses", "sdk"}, path);
       else
-        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "system-includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "platform-artifacts", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions", "artifact-uses"}, path);
+        strict_keys(table, {"name", "kind", "sources", "source-groups", "cxx-standard", "c-standard", "language", "includes", "system-includes", "uses", "definitions", "package-uses", "local-uses", "sdk", "artifact", "platform-artifacts", "system", "compile", "default-build", "interprocedural-optimization", "configured-headers", "configured-sources", "requires-features", "feature-uses", "host-tool", "generated-sources", "generated-includes", "generators", "artifact-role", "platform-requirements", "output-name", "library-prefix", "shared-version", "runtime", "path-definitions", "artifact-uses", "public-headers"}, path);
       NativeTarget target;
       target.name = required_string(table, "name", path);
+      if (const auto *headers = table.get("public-headers"))
+        if (as_array(*headers, path + ".public-headers").size() > 64)
+          fail(ParseErrorCode::invalid_value, path + ".public-headers", "a target supports at most 64 public header roots", headers);
+      target.publicHeaders = table_array<NativePublicHeaders>(table, "public-headers", path, false,
+          [](const Table &item, const std::string &field) {
+            strict_keys(item, {"root", "files"}, field);
+            const auto &files = required(item, "files", field);
+            if (as_array(files, field + ".files").size() > 65536)
+              fail(ParseErrorCode::invalid_value, field + ".files", "a public header inventory supports at most 65536 entries", &files);
+            return NativePublicHeaders{required_string(item, "root", field), string_array(files, field + ".files")};
+          });
       if (const auto *runtime = table.get("runtime"))
       {
         const auto field = path + ".runtime";
