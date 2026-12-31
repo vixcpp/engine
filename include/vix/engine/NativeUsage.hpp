@@ -17,6 +17,7 @@ namespace vix::engine::native
     std::filesystem::path file;
     std::string name;
     std::string sha256;
+    bool operator==(const NativeSdkRuntime &) const = default;
   };
   struct NativeSdkComponent
   {
@@ -31,6 +32,7 @@ namespace vix::engine::native
     std::vector<std::string> managedRequirements;
     std::vector<std::string> linkOptions;
     std::optional<NativeSdkRuntime> runtime{};
+    bool operator==(const NativeSdkComponent &) const = default;
   };
 
   struct NativeSdkUsage

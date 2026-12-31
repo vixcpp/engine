@@ -140,6 +140,20 @@ artifacts in a dependent operation. They are operation-local evidence, not a
 persistent artifact certificate or a substitute for provider integrity checks.
 The default retains no additional snapshots and uses the same build identities.
 
+`Engine::build_native_library(request)` builds a selected local static/shared
+library through that same pipeline and returns an owned `library` handle. A
+dependency provider can attach it to `ResolvedNativeTarget::preparedLibrary`
+while retaining the original source declarations and resolved edges. The native
+planner consumes the published library instead of producing it again, preserving
+public language requirements, static LTO linkage, generated includes and runtime
+metadata. It validates matching toolchain/profile/SDK facts and inherits the
+producer's input/publication observations through dependent publication. This API
+neither acquires sources nor authenticates a provider; source verification and
+the choice of shared source/build storage remain explicit provider duties.
+Prepared shared libraries currently use the strict imported-runtime policy:
+unsupported loader search paths and incomplete runtime provider closures are
+rejected explicitly.
+
 `NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
 selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can
 be supplied independently of the host compiler:

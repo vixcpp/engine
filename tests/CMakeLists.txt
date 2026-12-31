@@ -191,6 +191,27 @@ target_link_libraries(vix_engine_native_verified_input_tests PRIVATE vix::engine
 add_test(NAME vix_engine_native_verified_input_tests COMMAND vix_engine_native_verified_input_tests)
 set_tests_properties(vix_engine_native_verified_input_tests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 
+if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows|Darwin)$" AND
+    CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|MSVC")
+  if(MSVC)
+    set(VIX_ENGINE_PREPARED_TEST_C_COMPILER "${CMAKE_CXX_COMPILER}")
+  else()
+    get_filename_component(_prepared_compiler_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+      find_program(VIX_ENGINE_PREPARED_TEST_C_COMPILER NAMES gcc cc HINTS "${_prepared_compiler_directory}" REQUIRED)
+    else()
+      find_program(VIX_ENGINE_PREPARED_TEST_C_COMPILER NAMES clang cc HINTS "${_prepared_compiler_directory}" REQUIRED)
+    endif()
+  endif()
+  add_executable(vix_engine_native_prepared_library_tests NativePreparedLibraryTests.cpp)
+  target_compile_definitions(vix_engine_native_prepared_library_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_PREPARED_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_prepared_library_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_prepared_library_tests COMMAND vix_engine_native_prepared_library_tests)
+  set_tests_properties(vix_engine_native_prepared_library_tests PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+endif()
+
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_definitions(vix_engine_native_compiler_target_condition_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_compile_definitions(vix_engine_native_include_classification_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")

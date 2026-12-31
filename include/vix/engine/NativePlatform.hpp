@@ -22,6 +22,7 @@ namespace vix::engine::native
     // OS/architecture alone cannot establish a WASI environment or target ABI.
     std::string compilerTarget{};
     std::optional<unsigned> androidApi{};
+    bool operator==(const NativeSourcePlatform &) const = default;
   };
   [[nodiscard]] std::string native_platform_identity();
   [[nodiscard]] NativeSourcePlatform native_host_source_platform();

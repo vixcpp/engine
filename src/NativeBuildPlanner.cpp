@@ -20,6 +20,7 @@
 #include "IncludeNamespace.hpp"
 #include "ArtifactPublicationPaths.hpp"
 #include "NativeImportedRuntime.hpp"
+#include "NativePreparedLibraryProjection.hpp"
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
 #include "NativeCompilerArguments.hpp"
@@ -291,12 +292,13 @@ namespace vix::engine::native
         if (!visited.insert(target->name).second) continue;
         // Export the declared minimum and public/interface edges. A standard
         // needed only by a private implementation must not leak to consumers.
-        if (!native_target_is_imported(*target) && target->cxxStandard.value_or(projectStandard) == CxxStandard::cxx23)
+        if ((target->cxxStandard && *target->cxxStandard == CxxStandard::cxx23) ||
+            (!native_target_is_imported(*target) && !target->cxxStandard && projectStandard == CxxStandard::cxx23))
           standard = CxxStandard::cxx23;
         const auto owner = ownerCMinima.find(target->name);
         const auto requiredC = owner != ownerCMinima.end() ? owner->second :
-            target->cStandard ? target->cStandard : projectCStandard;
-        if (!native_target_is_imported(*target) && requiredC && *requiredC > cStandard) cStandard = *requiredC;
+            target->cStandard ? target->cStandard : native_target_is_imported(*target) ? std::nullopt : projectCStandard;
+        if (requiredC && *requiredC > cStandard) cStandard = *requiredC;
         for (const auto &requirement : target->compileRequirements)
           if (requirement.visibility != UsageVisibility::private_)
           {
@@ -3277,6 +3279,30 @@ namespace vix::engine::native
     std::set<std::string> identities;
     for (const auto &entry : graph)
       identities.insert(entry.buildName);
+    std::set<std::string> roots;
+    if (!defaultTargets.empty()) roots = defaultTargets;
+    else for (const auto &target : rootProject.targets)
+      if (target.defaultBuild && !target.hostTool && !native_target_is_imported(target) && target.kind != TargetKind::interface_library) roots.insert(target.name);
+    if (!requestedTarget && roots.empty())
+    { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
+    std::set<std::string> preparedSelection;
+    if (role == NativeBuildRole::target && std::any_of(graph.begin(), graph.end(), [](const auto &entry) { return entry.preparedLibrary != nullptr; }))
+    {
+      auto bound = resolve_native_target_bindings(graph);
+      if (!bound.valid()) { invalid.issues = std::move(bound.issues); return invalid; }
+      for (auto &target : bound.targets)
+        if (!target.artifactUses.empty())
+        {
+          auto selected = select_native_artifact_uses(target, pathPlatform);
+          if (!selected.valid()) { invalid.issues = std::move(selected.issues); return invalid; }
+          target = std::move(*selected.target);
+        }
+      const NativeBuildControls defaults;
+      const auto selected = resolve_targets(bound.targets, requestedTarget, roots,
+          !compileTest && native_emission_requires_final_artifact(controls ? *controls : defaults));
+      if (!selected.valid()) { invalid.issues = selected.issues; return invalid; }
+      preparedSelection = selected.selected;
+    }
     detail::NativeArtifactTargetBindings artifactBindings(graph);
     for (const auto &entry : graph)
     {
@@ -3295,6 +3321,9 @@ namespace vix::engine::native
       // do not acquire C17 merely because the current root defaults to it.
       if (!target.cStandard && !native_target_is_imported(target) && entry.projectFormat >= 2 && target.kind == TargetKind::interface_library)
         target.cStandard = entry.projectCStandard;
+      if (preparedSelection.contains(entry.buildName) && entry.preparedLibrary &&
+          !detail::project_prepared_native_library(entry, target, profile, diagnostics, targetToolchain, cToolchain, usage, environment, invalid.issues))
+        continue;
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
         source = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(source)).lexically_normal());
@@ -3325,12 +3354,6 @@ namespace vix::engine::native
       merged.targets.push_back(std::move(target));
     }
     if (!invalid.valid()) return invalid;
-    std::set<std::string> roots;
-    if (!defaultTargets.empty()) roots = defaultTargets;
-    else for (const auto &target : rootProject.targets)
-      if (target.defaultBuild && !target.hostTool && !native_target_is_imported(target) && target.kind != TargetKind::interface_library) roots.insert(target.name);
-    if (!requestedTarget && roots.empty())
-    { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
     if (merged.format >= 2 && !legacyCTargets.empty())
     {
       auto targets = merged.targets;
@@ -3349,10 +3372,21 @@ namespace vix::engine::native
           invalid.issues.push_back("C sources require native manifest format 2: " + name);
       if (!invalid.valid()) return invalid;
     }
-    return plan_native_project_impl(merged, projectRoot, buildRoot,
+    auto plan = plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
         std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput, compilerInputs, targetToolchain);
+    if (role == NativeBuildRole::target)
+    {
+      std::set<const NativePreparedLibrary *> retained;
+      for (const auto &entry : graph)
+        if (preparedSelection.contains(entry.buildName) && entry.preparedLibrary && retained.insert(entry.preparedLibrary.get()).second)
+        {
+          const auto &inputs = entry.preparedLibrary->data().inputs;
+          plan.inheritedInputSnapshots.insert(plan.inheritedInputSnapshots.end(), inputs.begin(), inputs.end());
+        }
+    }
+    return plan;
   }
 
   bool publish_native_plan_outputs(const NativeBuildPlan &plan,

@@ -6,6 +6,7 @@
 #include <map>
 namespace vix::engine::native
 {
+  class NativePreparedLibrary;
   struct NativeGenerationCatalog
   {
     std::vector<NativeGenerator> generators;
@@ -36,6 +37,9 @@ namespace vix::engine::native
       // order, followed by artifact-uses in declaration order.
       // These provide artifact availability, not linkage or usage propagation.
       std::vector<std::string> resolvedArtifactTargets{};
+      // Optional successful Engine publication for this exact source owner.
+      // It replaces local production, never the target's semantic requirements.
+      std::shared_ptr<const NativePreparedLibrary> preparedLibrary{};
     };
 }
 #endif

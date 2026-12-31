@@ -377,9 +377,12 @@ namespace vix::engine::native
           result.targetGenerators[node.name].emplace(name, identity);
           node.uses.push_back({UsageVisibility::private_, identity});
         };
-        for (const auto &source : entry.target.generatedSources) useGenerator(source.generator);
-        for (const auto &include : entry.target.generatedIncludes) useGenerator(include.generator);
-        for (const auto &name : entry.target.generatorUses) useGenerator(name);
+        if (role == NativeBuildRole::host || !entry.preparedLibrary)
+        {
+          for (const auto &source : entry.target.generatedSources) useGenerator(source.generator);
+          for (const auto &include : entry.target.generatedIncludes) useGenerator(include.generator);
+          for (const auto &name : entry.target.generatorUses) useGenerator(name);
+        }
         if (!append(std::move(node))) return result;
       }
     std::vector<std::string> roots;

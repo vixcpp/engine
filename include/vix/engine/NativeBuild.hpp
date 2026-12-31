@@ -100,5 +100,9 @@ namespace vix::engine
     native::NativeBuildPlan plan;
     NativePreparationResult preparation;
   };
+  struct NativeLibraryBuildResult : NativeBuildResult
+  {
+    std::shared_ptr<const native::NativePreparedLibrary> library;
+  };
 }
 #endif

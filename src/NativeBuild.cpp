@@ -14,6 +14,9 @@
 #include "MsvcNativeEnvironment.hpp"
 #include "NativeCompileCommand.hpp"
 #include <vix/engine/NativeWorkspace.hpp>
+#include <vix/engine/NativeRuntime.hpp>
+#include "NativeArtifactNaming.hpp"
+#include "NativeEnvironmentValue.hpp"
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
 #include <algorithm>
@@ -355,6 +358,101 @@ namespace vix::engine
 
   NativeBuildResult Engine::build(const NativeBuildRequest &request) const
   { return build_impl(request, std::nullopt); }
+
+  NativeLibraryBuildResult Engine::build_native_library(const NativeBuildRequest &request) const
+  {
+    NativeLibraryBuildResult result;
+    if (!request.target || request.controls.emit || request.outputPath)
+    {
+      fail(result, "prepared native libraries require one selected local library and its normal final publication",
+          ExecutionStatus::Unsupported, 2);
+      return result;
+    }
+    auto observed = request;
+    observed.controls.retainInputSnapshots = true;
+    static_cast<NativeBuildResult &>(result) = build(observed);
+    if (!result.success()) return result;
+    const auto reject = [&](std::string message, ExecutionStatus status = ExecutionStatus::Failed, int code = 1) {
+      result.published = false; result.verifiedInputSnapshots.clear();
+      fail(result, std::move(message), status, code);
+    };
+    if (request.stopRequested && request.stopRequested->load())
+    { reject("native library preparation cancelled", ExecutionStatus::Cancelled, 130); return result; }
+    const auto declaration = std::find_if(result.project.targets.begin(), result.project.targets.end(),
+        [&](const auto &target) { return target.name == *request.target; });
+    const auto artifact = std::find_if(result.plan.artifacts.begin(), result.plan.artifacts.end(),
+        [&](const auto &value) { return value.target == result.plan.requestedTarget; });
+    if (declaration == result.project.targets.end() || native::native_target_is_imported(*declaration) ||
+        (declaration->kind != native::TargetKind::static_library && declaration->kind != native::TargetKind::shared_library) ||
+        artifact == result.plan.artifacts.end() || artifact->imported || artifact->kind != declaration->kind ||
+        result.verifiedInputSnapshots.empty())
+    {
+      reject("prepared native libraries require a selected static/shared target owned by the source project", ExecutionStatus::Unsupported, 2);
+      return result;
+    }
+    native::NativePreparedLibraryData data;
+    data.sourceRoot = result.plan.projectRoot; data.localName = declaration->name;
+    data.artifact = *artifact; data.linkFile = artifact->path;
+    data.profile = request.profile; data.diagnosticMode = request.diagnosticMode;
+    data.toolchain = result.context.toolchain;
+    if (request.environment) data.closedEnvironmentIdentity = request.environment->identity();
+    data.sdkUsage = result.plan.sdkUsage;
+    data.language = result.plan.minimumCxxStandards.contains(artifact->target) ? native::NativeLanguage::cxx : native::NativeLanguage::c;
+    data.inputs = result.verifiedInputSnapshots;
+    if (const auto generated = result.preparation.inputs.targets.find(artifact->target);
+        generated != result.preparation.inputs.targets.end())
+      for (const auto &include : generated->second.includes)
+        if (include.visibility != native::UsageVisibility::private_) data.generatedIncludes.push_back(include);
+    for (const auto &header : result.plan.configuredHeaders)
+      if (header.target == artifact->target && header.visibility != native::UsageVisibility::private_)
+        data.generatedIncludes.push_back({header.visibility, {native::detail::native_command_path(header.path.parent_path())}});
+    if (artifact->kind == native::TargetKind::shared_library)
+    {
+      const auto platform = native::native_source_platform_from_compiler_target(data.toolchain.compilerTarget);
+      std::string issue;
+      const auto runtime = native::inspect_native_runtime(artifact->path, platform, issue);
+      if (!runtime || !runtime->sharedLibrary)
+      { reject("cannot retain published shared-library runtime evidence: " + issue); return result; }
+      auto name = runtime->name.value_or(native::detail::native_command_path(artifact->path.filename()));
+      if (platform.operatingSystem == native::NativeOperatingSystem::macos && name.starts_with("@rpath/"))
+        name.erase(0, std::string_view{"@rpath/"}.size());
+      native::NativeImportedRuntime imported{name, {}, {}};
+      for (const auto &dependency : runtime->dependencies)
+        if (native::native_platform_runtime_name(dependency, platform)) imported.system.push_back(dependency);
+      if (platform.operatingSystem == native::NativeOperatingSystem::windows)
+      {
+        // The planner owns this associated-output naming contract, including
+        // unchanged builds where no new publication task is necessary.
+        const auto names = native::detail::native_artifact_names(*declaration, *platform.operatingSystem);
+        data.linkFile = result.plan.buildRoot / native::detail::native_environment_path(names.primary + ".lib");
+        imported.file = native::detail::native_command_path(artifact->path);
+      }
+      data.runtime = std::move(imported);
+    }
+    const auto retained = [&](const std::filesystem::path &file) {
+      return std::any_of(data.inputs.begin(), data.inputs.end(), [&](const auto &snapshot) {
+        return snapshot.artifactContents.contains(file);
+      });
+    };
+    if (!retained(data.artifact.path) || !retained(data.linkFile))
+    { reject("published library or its link operand lacks verified publication evidence"); return result; }
+    process::ObservationOptions observation; observation.stopRequested = request.stopRequested;
+    for (const auto &snapshot : data.inputs)
+    {
+      std::string issue;
+      if (!native::native_input_snapshot_matches(snapshot, issue, &observation))
+      {
+        if (request.stopRequested && request.stopRequested->load())
+          reject("native library preparation cancelled", ExecutionStatus::Cancelled, 130);
+        else reject("published native library changed before dependent use: " + issue);
+        return result;
+      }
+    }
+    if (request.stopRequested && request.stopRequested->load())
+    { reject("native library preparation cancelled", ExecutionStatus::Cancelled, 130); return result; }
+    result.library = std::shared_ptr<const native::NativePreparedLibrary>{new native::NativePreparedLibrary{std::move(data)}};
+    return result;
+  }
 
   NativeBuildResult Engine::check_native_compile_test(const NativeBuildRequest &request, const std::string &registration) const
   { return build_impl(request, registration); }

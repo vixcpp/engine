@@ -9,6 +9,7 @@
 #include <vix/engine/ExecutionResult.hpp>
 #include <vix/engine/Options.hpp>
 #include <vix/engine/NativeBuild.hpp>
+#include <vix/engine/NativePreparedLibrary.hpp>
 #include <vix/engine/InterruptionScopeFwd.hpp>
 
 namespace vix::engine
@@ -24,6 +25,9 @@ namespace vix::engine
   public:
     ExecutionResult execute(const Options &options) const;
     [[nodiscard]] NativeBuildResult build(const NativeBuildRequest &request) const;
+    // Build a selected local library with the ordinary Engine, retaining its
+    // complete publication/input observations for another resolved graph.
+    [[nodiscard]] NativeLibraryBuildResult build_native_library(const NativeBuildRequest &request) const;
     [[nodiscard]] NativeBuildResult check_native_compile_test(
         const NativeBuildRequest &request, const std::string &registration) const;
     // Owns the project lock and interruption scope. The borrowed-scope overload
