@@ -9,6 +9,11 @@
 namespace vix::engine::native
 {
   struct NativeToolchainIdentity;
+  // Native capability spellings, plus the existing Threads::Threads SDK alias.
+  // These adapters use the same admission and command policies as local targets.
+  [[nodiscard]] std::optional<SystemRequirement> native_sdk_system_requirement(std::string_view name);
+  [[nodiscard]] std::string native_sdk_system_requirement_issue(std::string_view name,
+      NativeOperatingSystem platform, bool msvc);
   // Resolved local usage requirements. Providers authenticate their own data;
   // Engine neither discovers distributions nor acquires packages.
   // Provider-authenticated runtime image, distinct from a Windows import library.

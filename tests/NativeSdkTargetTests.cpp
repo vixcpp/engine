@@ -1,5 +1,6 @@
 #include <vix/engine/NativeUsage.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeValidation.hpp>
 #include <iostream>
 #include <stdexcept>
 namespace n = vix::engine::native;
@@ -12,6 +13,30 @@ int main()
 {
   try
   {
+    using O = n::NativeOperatingSystem;
+    for (const auto *name : {"threads", "math", "dynamic-loader", "ws2_32", "crypt32", "advapi32", "user32", "gdi32", "framework:CoreFoundation"})
+    {
+      const auto canonical = n::parse_native_system_requirement(name, n::UsageVisibility::interface_);
+      const auto sdk = n::native_sdk_system_requirement(name);
+      require(canonical && sdk && canonical->kind == sdk->kind && canonical->name == sdk->name,
+          "SDK and manifest capabilities use different semantic recognition");
+    }
+    require(n::native_sdk_system_requirement("Threads::Threads")->kind == n::SystemRequirementKind::threads,
+        "legacy SDK threads spelling lost compatibility");
+    for (const auto *name : {"", "-ldl", "user32.lib", "framework:", "framework:../Other", "framework:-Wl,anything", "threads\n"})
+      require(!n::native_sdk_system_requirement(name), "SDK metadata admitted an unknown or command-like capability");
+    for (const auto os : {O::linux_, O::macos, O::windows, O::android, O::wasi})
+    {
+      require(n::native_sdk_system_requirement_issue("dynamic-loader", os, os == O::windows).empty() ==
+          (os == O::linux_ || os == O::macos || os == O::android), "SDK dynamic-loader admission differs from native targets");
+      require(n::native_sdk_system_requirement_issue("user32", os, os == O::windows).empty() == (os == O::windows),
+          "SDK Windows system library was admitted for a different target");
+      require(n::native_sdk_system_requirement_issue("framework:CoreFoundation", os, false).empty() == (os == O::macos),
+          "SDK framework requirement was admitted for a different target");
+    }
+    require(!n::native_sdk_system_requirement_issue("Threads::Threads", O::wasi, false).empty() &&
+        !n::native_sdk_system_requirement_issue("threads", O::wasi, false).empty(),
+        "SDK thread alias bypassed unsupported WASI runtime admission");
     struct Case { const char *triple; n::NativeOperatingSystem os; n::NativeArchitecture arch; const char *library; };
     for (const auto &test : {
         Case{"x86_64-pc-linux-gnu", n::NativeOperatingSystem::linux_, n::NativeArchitecture::x86_64, "libstdc++"},

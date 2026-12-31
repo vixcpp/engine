@@ -1,8 +1,24 @@
 #include <vix/engine/NativeUsage.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeValidation.hpp>
+#include "NativeSystemRequirements.hpp"
 #include <algorithm>
 namespace vix::engine::native
 {
+  std::optional<SystemRequirement> native_sdk_system_requirement(std::string_view name)
+  {
+    return parse_native_system_requirement(name == "Threads::Threads" ? "threads" : name,
+        UsageVisibility::interface_);
+  }
+  std::string native_sdk_system_requirement_issue(std::string_view name,
+      NativeOperatingSystem platform, bool msvc)
+  {
+    const auto requirement = native_sdk_system_requirement(name);
+    if (!requirement) return "unsupported resolved SDK system requirement: " + std::string{name};
+    if (requirement->kind == SystemRequirementKind::threads && platform == NativeOperatingSystem::wasi)
+      return "SDK thread requirements need a qualified WASI thread runtime; this backend does not provide one";
+    return detail::native_system_requirement_issue(requirement->kind, platform, msvc);
+  }
   std::string native_sdk_target_issue(const NativeSdkUsage &usage, const NativeSourcePlatform &target,
       const NativeToolchainIdentity *toolchain)
   {

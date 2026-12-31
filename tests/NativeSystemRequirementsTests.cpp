@@ -2,6 +2,7 @@
 #include <vix/engine/Process.hpp>
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeValidation.hpp>
+#include <vix/engine/NativeToolchain.hpp>
 #include "../src/NativeSystemRequirements.hpp"
 #include <algorithm>
 #include <cassert>
@@ -73,6 +74,57 @@ namespace
   }
   bool threaded(const BuildTask &task)
   { return std::find(task.command.begin(), task.command.end(), "-pthread") != task.command.end(); }
+  void sdk_system_requirements(const fs::path &root)
+  {
+    write(root / "value.c", "int value(void){return 42;}\n");
+    write(root / "main.cpp", "#include <vector>\n#ifndef _REENTRANT\n#error SDK thread requirement was lost\n#endif\n"
+        "extern \"C\" int value(void);int main(){std::vector<int> v{value()};return v[0]==42?0:1;}\n");
+    Engine engine;
+    NativeBuildRequest producer; producer.projectRoot = root; producer.profile = "release";
+    producer.compiler = VIX_ENGINE_TEST_COMPILER; producer.cCompiler = VIX_ENGINE_TEST_C_COMPILER; producer.jobs = 1;
+    n::NativeProject project; project.format = 2; project.name = "sdk-system-producer";
+    n::NativeTarget library; library.name = "library"; library.kind = n::TargetKind::static_library; library.sources = {"value.c"};
+    project.targets = {library}; producer.sourceProject = project; producer.target = "library";
+    const auto built = engine.build(producer); check(built);
+    assert(built.plan.artifacts.size() == 1);
+    n::NativeSdkUsage usage; usage.prefix = root; usage.fingerprint = "isolated-system-capability-fixture";
+    const auto tools = n::native_toolchain_identity(root, VIX_ENGINE_TEST_COMPILER);
+    assert(!tools.libstdcxxAbi.empty() && tools.cxxStandardLibrary != "unknown");
+    usage.libstdcxxAbi = tools.libstdcxxAbi;
+    usage.cxxStandardLibrary = tools.cxxStandardLibrary;
+    usage.compilerTarget = tools.compilerTarget;
+    usage.targetPlatform = n::native_source_platform_from_compiler_target(tools.compilerTarget);
+    n::NativeSdkComponent component; component.name = "Fixture"; component.kind = "static";
+    component.library = built.plan.artifacts.front().path;
+    component.systemRequirements = {"Threads::Threads", "math", "dynamic-loader"};
+    usage.components.emplace(component.name, component);
+    n::NativeTarget app; app.name = "app"; app.sources = {"main.cpp"};
+    app.sdkRequirements = {{n::UsageVisibility::private_, "Fixture"}};
+    project.name = "sdk-system-consumer"; project.targets = {app};
+    auto request = producer; request.sourceProject = project; request.target = "app"; request.usage = usage;
+    for (const auto *threads : {"Threads::Threads", "threads"})
+    {
+      request.usage->components.at("Fixture").systemRequirements.front() = threads;
+      const auto consumer = engine.build(request); check(consumer);
+      for (const auto &task : consumer.plan.tasks)
+      {
+        if (task.kind == BuildTaskKind::Compile) assert(threaded(task));
+        if (task.kind != BuildTaskKind::Link) continue;
+        assert(threaded(task));
+        assert(std::find(task.command.begin(), task.command.end(), "-lm") != task.command.end());
+#ifndef __APPLE__
+        assert(std::find(task.command.begin(), task.command.end(), "-ldl") != task.command.end());
+#endif
+      }
+      process::Command run; run.argv = {consumer.plan.artifacts.front().path.string()};
+      const auto executed = process::execute(run);
+      assert(executed.started && executed.exitCode == 0);
+      const auto warm = engine.build(request); check(warm); assert(warm.plan.tasks.empty());
+    }
+    request.usage->components.at("Fixture").systemRequirements = {"user32"};
+    const auto incompatible = engine.build(request);
+    assert(!incompatible.success() && incompatible.diagnostic.find("system requirement") != std::string::npos);
+  }
   std::size_t count(const NativeBuildResult &built, BuildTaskKind kind)
   { return static_cast<std::size_t>(std::count_if(built.plan.tasks.begin(), built.plan.tasks.end(),
       [&](const auto &task) { return task.kind == kind; })); }
@@ -329,5 +381,6 @@ int main()
   scoped_cpp_requirements(temporary.path / "scoped");
   math_link_requirements(temporary.path / "math");
   dynamic_loader_dependency(temporary.path / "dynamic-loader");
+  sdk_system_requirements(temporary.path / "sdk");
 #endif
 }

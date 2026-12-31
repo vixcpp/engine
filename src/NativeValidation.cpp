@@ -32,6 +32,24 @@ namespace vix::engine::native
       return alphanumeric(value) || value == '.' || value == '+' || value == '-';
     });
   }
+  std::optional<SystemRequirement> parse_native_system_requirement(std::string_view name,
+      UsageVisibility visibility)
+  {
+    if (visibility != UsageVisibility::private_ && visibility != UsageVisibility::public_ &&
+        visibility != UsageVisibility::interface_) return std::nullopt;
+    if (name.starts_with("framework:"))
+    {
+      const auto bundle = name.substr(10);
+      if (!is_valid_framework_name(bundle)) return std::nullopt;
+      return SystemRequirement{visibility, SystemRequirementKind::apple_framework, std::string{bundle}};
+    }
+    for (const auto kind : {SystemRequirementKind::threads, SystemRequirementKind::math,
+        SystemRequirementKind::windows_sockets, SystemRequirementKind::windows_crypto,
+        SystemRequirementKind::windows_advapi, SystemRequirementKind::dynamic_loader,
+        SystemRequirementKind::windows_user, SystemRequirementKind::windows_gdi})
+      if (name == to_string(kind)) return SystemRequirement{visibility, kind, {}};
+    return std::nullopt;
+  }
   namespace
   {
     void add(ProjectValidationResult &result, ProjectValidationCode code,

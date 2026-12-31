@@ -10,6 +10,10 @@ namespace vix::engine::native
 {
   // A portable single bundle name, independent of SDK availability or file I/O.
   [[nodiscard]] bool is_valid_framework_name(std::string_view name) noexcept;
+  // Canonical semantic capability spelling, shared by native manifests and
+  // authenticated usage providers. Does not resolve or open system libraries.
+  [[nodiscard]] std::optional<SystemRequirement> parse_native_system_requirement(
+      std::string_view name, UsageVisibility visibility = UsageVisibility::private_);
   // Domain constraint violations, adapted to Diagnostics by the consumer.
   enum class ProjectValidationCode
   {

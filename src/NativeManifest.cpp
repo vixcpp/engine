@@ -174,17 +174,12 @@ namespace vix::engine::native
               const auto field = path + ".system." + std::string{key} + "[" + std::to_string(index) + "]";
               const auto &value = requirements[index];
               const auto name = string_value(value, field);
-              const auto kind = name == "threads" ? SystemRequirementKind::threads : name == "math" ? SystemRequirementKind::math :
-                  name == "ws2_32" ? SystemRequirementKind::windows_sockets : name == "crypt32" ? SystemRequirementKind::windows_crypto :
-                  name == "advapi32" ? SystemRequirementKind::windows_advapi : name == "dynamic-loader" ? SystemRequirementKind::dynamic_loader :
-                  name == "user32" ? SystemRequirementKind::windows_user : name == "gdi32" ? SystemRequirementKind::windows_gdi : name.starts_with("framework:") ?
-                  SystemRequirementKind::apple_framework : static_cast<SystemRequirementKind>(-1);
-              if (to_string(kind) == "unknown")
-                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads, math, dynamic-loader, ws2_32, crypt32, advapi32, user32, gdi32 or framework:<bundle-name>", &value);
-              const auto framework = kind == SystemRequirementKind::apple_framework ? name.substr(10) : std::string{};
-              if (kind == SystemRequirementKind::apple_framework && !is_valid_framework_name(framework))
+              const auto requirement = parse_native_system_requirement(name, visibility);
+              if (!requirement && name.starts_with("framework:"))
                 fail(ParseErrorCode::invalid_value, field, "framework requires a portable bundle name of at most 128 characters, without paths or options", &value);
-              result.push_back({visibility, kind, framework});
+              if (!requirement)
+                fail(ParseErrorCode::invalid_value, field, "unsupported system requirement; expected threads, math, dynamic-loader, ws2_32, crypt32, advapi32, user32, gdi32 or framework:<bundle-name>", &value);
+              result.push_back(*requirement);
             }
           }
       }

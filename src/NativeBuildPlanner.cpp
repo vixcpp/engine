@@ -1485,8 +1485,8 @@ namespace vix::engine::native
         if (component.kind != "interface" && component.library.empty())
           plan.issues.push_back("resolved SDK component lacks its library: " + name);
         for (const auto &system : component.systemRequirements)
-          if (system != "Threads::Threads" && !(msvc && (system == "ws2_32" || system == "crypt32" || system == "advapi32")))
-            plan.issues.push_back("unsupported resolved SDK system requirement: " + system);
+          if (const auto issue = native_sdk_system_requirement_issue(system, *selectedPlatform.operatingSystem, msvc); !issue.empty())
+            plan.issues.push_back("resolved SDK component " + name + ": " + issue);
         NativeTarget node;
         node.name = name;
         node.kind = TargetKind::interface_library;
@@ -1876,7 +1876,9 @@ namespace vix::engine::native
         definitions.insert(definitions.end(), component.definitions.begin(), component.definitions.end());
         options.insert(options.end(), component.compileOptions.begin(), component.compileOptions.end());
         for (const auto &system : component.systemRequirements)
-          if (system == "Threads::Threads" && !msvc) options.push_back("-pthread");
+          if (const auto requirement = native_sdk_system_requirement(system);
+              requirement && requirement->kind == SystemRequirementKind::threads && !msvc)
+            options.push_back("-pthread");
         for (auto required = component.requiresComponents.rbegin(); required != component.requiresComponents.rend(); ++required)
           pending.push_back(*required);
       }
@@ -2516,8 +2518,8 @@ namespace vix::engine::native
             if (!msvc) linkLibraries.insert(linkLibraries.end(), component.linkOptions.begin(), component.linkOptions.end());
             sdkLinkOptions.insert(sdkLinkOptions.end(), component.linkOptions.begin(), component.linkOptions.end());
             for (const auto &system : component.systemRequirements)
-              if (system == "Threads::Threads" && !msvc) linkLibraries.push_back("-pthread");
-              else if (msvc && system != "Threads::Threads") linkLibraries.push_back(system + ".lib");
+              if (const auto requirement = native_sdk_system_requirement(system))
+                detail::append_native_system_link_options(*requirement, linkLibraries, *selectedPlatform.operatingSystem, msvc);
             continue;
           }
           if (!withinLinkBudget()) return;
