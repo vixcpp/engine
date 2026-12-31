@@ -275,8 +275,21 @@ sources=["bottom.cpp"]
     const auto built = engine.build(app); check(built); output(built, "42\n");
     require(count(built, e::BuildTaskKind::Compile) == 1 && count(built, e::BuildTaskKind::Archive) == 0 &&
         count(built, e::BuildTaskKind::Link) == 1, "transitive consumer repeated package work");
+    require(built.plan.inheritedInputSnapshots.empty() &&
+        built.plan.preparedInputSnapshots.size() == builtTop.library->data().inputs.size(),
+        "a transitive library duplicated its ancestor input observations");
+    for (const auto &snapshot : builtBottom.library->data().inputs)
+      require(std::count(builtTop.library->data().inputs.begin(), builtTop.library->data().inputs.end(), snapshot) == 1,
+          "transitive producer copied or duplicated an ancestor observation");
     const auto warm = engine.build(app); check(warm);
     require(warm.plan.tasks.empty(), "transitive warm reuse repeated build work");
+    auto incomplete = warm.plan;
+    incomplete.preparedInputSnapshots.push_back({});
+    const auto rejected = engine.execute_native_plan(incomplete, {});
+    require(!rejected.success() && rejected.execution.tasksRun == 0 &&
+        rejected.diagnostic.find("owned input snapshot") != std::string::npos,
+        "missing prepared dependency observation permitted native execution");
+    output(warm, "42\n");
     if (shared && n::native_host_source_platform().operatingSystem != n::NativeOperatingSystem::windows)
     {
       const auto requirement = std::find_if(warm.plan.runtimeRequirements.begin(), warm.plan.runtimeRequirements.end(),

@@ -242,6 +242,9 @@ namespace vix::engine::native
     NativeBuildInputSnapshot inputSnapshot;
     bool retainInputSnapshots{false};
     std::vector<NativeBuildInputSnapshot> inheritedInputSnapshots;
+    // Prepared dependency closures share immutable witnesses. A diamond graph
+    // retains each owned snapshot once rather than copying every ancestor path.
+    std::vector<std::shared_ptr<const NativeBuildInputSnapshot>> preparedInputSnapshots;
     std::vector<NativeEmittedArtifact> emittedArtifacts;
     struct Inspection
     {

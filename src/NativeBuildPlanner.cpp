@@ -1001,6 +1001,12 @@ namespace vix::engine::native
     if (!input_snapshot_matches(plan.inputSnapshot, diagnostic, observations, checkNamespaces, observation)) return false;
     for (const auto &snapshot : plan.inheritedInputSnapshots)
       if (!input_snapshot_matches(snapshot, diagnostic, observations, checkNamespaces, observation)) return false;
+    for (const auto &snapshot : plan.preparedInputSnapshots)
+    {
+      if (!snapshot)
+      { diagnostic = "prepared native library lacks an owned input snapshot"; return false; }
+      if (!input_snapshot_matches(*snapshot, diagnostic, observations, checkNamespaces, observation)) return false;
+    }
     if (checkNamespaces && !namespace_observations_match(plan.includeNamespaceDirectoryObservations, observations, diagnostic)) return false;
     // Metadata queries execute the selected driver. Recheck tool witnesses
     // after those processes, as well as before permitting their execution.
@@ -3387,11 +3393,13 @@ namespace vix::engine::native
     if (role == NativeBuildRole::target)
     {
       std::set<const NativePreparedLibrary *> retained;
+      std::set<const NativeBuildInputSnapshot *> snapshots;
       for (const auto &entry : graph)
         if (preparedSelection.contains(entry.buildName) && entry.preparedLibrary && retained.insert(entry.preparedLibrary.get()).second)
         {
           const auto &inputs = entry.preparedLibrary->data().inputs;
-          plan.inheritedInputSnapshots.insert(plan.inheritedInputSnapshots.end(), inputs.begin(), inputs.end());
+          for (const auto &snapshot : inputs)
+            if (snapshots.insert(snapshot.get()).second) plan.preparedInputSnapshots.push_back(snapshot);
         }
     }
     return plan;

@@ -339,6 +339,15 @@ namespace vix::engine
           !retain_published_compile_inputs(plan, *publishedInputs, result.diagnostic, &metadataObservation))
       { result.published = false; validationFailure(result.diagnostic); return result; }
       result.verifiedInputSnapshots = plan.inheritedInputSnapshots;
+      for (const auto &snapshot : plan.preparedInputSnapshots)
+      {
+        if (!snapshot)
+        {
+          result.verifiedInputSnapshots.clear(); result.published = false;
+          validationFailure("prepared native library lacks an owned input snapshot"); return result;
+        }
+        result.verifiedInputSnapshots.push_back(*snapshot);
+      }
       native::NativeBuildInputSnapshot configuration;
       configuration.configurationInputs = plan.configurationInputs;
       configuration.configurationInputs.insert(configuration.configurationInputs.end(),
@@ -403,7 +412,15 @@ namespace vix::engine
     if (request.environment) data.closedEnvironmentIdentity = request.environment->identity();
     data.sdkUsage = result.plan.sdkUsage;
     data.language = result.plan.minimumCxxStandards.contains(artifact->target) ? native::NativeLanguage::cxx : native::NativeLanguage::c;
-    data.inputs = result.verifiedInputSnapshots;
+    data.inputs = result.plan.preparedInputSnapshots;
+    const auto hostInputs = result.plan.inheritedInputSnapshots.size();
+    const auto preparedInputs = data.inputs.size();
+    if (hostInputs > result.verifiedInputSnapshots.size() ||
+        preparedInputs > result.verifiedInputSnapshots.size() - hostInputs)
+    { reject("published native library has an incomplete input snapshot closure"); return result; }
+    for (std::size_t index = 0; index < result.verifiedInputSnapshots.size(); ++index)
+      if (index < hostInputs || index - hostInputs >= preparedInputs)
+        data.inputs.push_back(std::make_shared<const native::NativeBuildInputSnapshot>(result.verifiedInputSnapshots[index]));
     if (const auto definitions = result.plan.resolvedPathDefinitions.find(artifact->target);
         definitions != result.plan.resolvedPathDefinitions.end())
       for (const auto &group : definitions->second)
@@ -467,7 +484,7 @@ namespace vix::engine
     }
     const auto retained = [&](const std::filesystem::path &file) {
       return std::any_of(data.inputs.begin(), data.inputs.end(), [&](const auto &snapshot) {
-        return snapshot.artifactContents.contains(file);
+        return snapshot && snapshot->artifactContents.contains(file);
       });
     };
     if (!retained(data.artifact.path) || !retained(data.linkFile))
@@ -476,7 +493,7 @@ namespace vix::engine
     for (const auto &snapshot : data.inputs)
     {
       std::string issue;
-      if (!native::native_input_snapshot_matches(snapshot, issue, &observation))
+      if (!snapshot || !native::native_input_snapshot_matches(*snapshot, issue, &observation))
       {
         if (request.stopRequested && request.stopRequested->load())
           reject("native library preparation cancelled", ExecutionStatus::Cancelled, 130);

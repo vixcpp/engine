@@ -163,6 +163,10 @@ int main()
   incomplete.plan.inheritedInputSnapshots.push_back(cold.plan.inputSnapshot);
   require(b::export_native_plan(incomplete).issue.find("inherited") != std::string::npos,
       "export silently dropped an inherited native snapshot");
+  incomplete = cold;
+  incomplete.plan.preparedInputSnapshots.push_back(std::make_shared<const e::native::NativeBuildInputSnapshot>(cold.plan.inputSnapshot));
+  require(b::export_native_plan(incomplete).issue.find("inherited") != std::string::npos,
+      "export silently dropped a prepared dependency input snapshot");
   const auto warm = e::Engine{}.build(request);
   require(warm.success() && warm.execution.tasksRun == 0, "unchanged native graph did unnecessary work");
   require(b::export_native_plan(warm).issue.find("cold") != std::string::npos, "cache-only graph lost prerequisite commands during export");

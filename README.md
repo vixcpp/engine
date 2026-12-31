@@ -147,7 +147,9 @@ while retaining the original source declarations and resolved edges. The native
 planner consumes the published library instead of producing it again, preserving
 public language requirements, static LTO linkage, generated includes and runtime
 metadata. It validates matching toolchain/profile/SDK facts and inherits the
-producer's input/publication observations through dependent publication. This API
+producer's input/publication observations through dependent publication. Immutable
+snapshots are shared and deduplicated across transitive dependency paths; each
+dependent operation still validates their current filesystem observations. This API
 neither acquires sources nor authenticates a provider; source verification and
 the choice of shared source/build storage remain explicit provider duties.
 Prepared shared libraries preserve Engine-owned loader-relative runtime layouts

@@ -27,7 +27,7 @@ namespace vix::engine::native
     std::vector<CompileDefinitions> pathDefinitions;
     std::optional<NativeImportedRuntime> runtime;
     std::set<std::string> runtimeDirectoryAliases;
-    std::vector<NativeBuildInputSnapshot> inputs;
+    std::vector<std::shared_ptr<const NativeBuildInputSnapshot>> inputs;
   };
 
   // An owned view of one successful Engine publication. Provider trust policy

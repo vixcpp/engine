@@ -46,7 +46,7 @@ namespace vix::engine::bootstrap
         !build.plan.configuredHeaders.empty() || !build.plan.configuredSources.empty() || !build.plan.inspections.empty() ||
         !build.plan.runtimeRequirements.empty() || !build.plan.compilerChecks.empty())
       return {{}, "bootstrap export requires a prepared compile/archive/link source closure"};
-    if (!build.plan.inheritedInputSnapshots.empty())
+    if (!build.plan.inheritedInputSnapshots.empty() || !build.plan.preparedInputSnapshots.empty())
       return {{}, "bootstrap export cannot discard inherited native input snapshots"};
     try
     {
