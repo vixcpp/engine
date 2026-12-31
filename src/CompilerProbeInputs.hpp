@@ -16,6 +16,7 @@ namespace vix::engine::native::detail
   // does not enumerate an SDK or claim a hermetic compiler/runtime closure.
   struct CompilerProbeInputs
   {
+    static constexpr std::string_view captureSchema = "compiler-probe-inputs-physical-cwd-v2";
     static constexpr std::size_t fileLimit = 1024, observationLimit = 2048, pathLimit = 4096;
     static constexpr std::uintmax_t fileBytes = 4 * 1024 * 1024, totalBytes = 32 * 1024 * 1024;
     std::map<std::filesystem::path, std::string> files, observations;
@@ -81,18 +82,26 @@ namespace vix::engine::native::detail
       namespace fs = std::filesystem;
       const auto parsed = read_dependency_file(report);
       if (!parsed || parsed->target != "vix-toolchain-probe" || parsed->dependencies.size() > fileLimit) return false;
-      std::vector<fs::path> roots{normalize_dependency_path(workingDirectory)};
+      // A child process has a physical working directory after chdir. The
+      // caller's alias spelling is not an implicit include-search dependency.
+      // Explicit compiler search paths and reported files retain their own
+      // logical alias bindings below. Retaining the alias parent's namespace
+      // here would bind a relocatable source root to unrelated sibling files.
+      std::error_code error;
+      const auto physicalWorking = fs::canonical(workingDirectory, error);
+      if (error) return false;
+      std::vector<fs::path> roots{physicalWorking};
       const auto search = compiler_include_search(output);
       if (!search) return false;
       // Preserve this probe's actually searched roots. The shared parser
       // reports ignored candidates separately for local bootstrap resolution.
       for (const auto &directory : search->directories)
       {
-        auto root = normalize_dependency_path(directory.is_absolute() ? directory : workingDirectory / directory);
+        auto root = normalize_dependency_path(directory.is_absolute() ? directory : physicalWorking / directory);
         if (!root.has_filename() && root != root.root_path()) root = root.parent_path();
         roots.push_back(std::move(root));
       }
-      return capture_dependencies(parsed->dependencies, roots, workingDirectory, inputs);
+      return capture_dependencies(parsed->dependencies, roots, physicalWorking, inputs);
     }
 
     // The same finite content/binding contract serves GNU dependency evidence

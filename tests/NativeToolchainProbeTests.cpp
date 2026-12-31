@@ -122,7 +122,8 @@ int main(int argc, char **argv)
               << "\n#define __SIZEOF_LONG__ " << sizeof(long) << "\n#define __CHAR_BIT__ " << CHAR_BIT
               << "\n#define __BYTE_ORDER__ " << (std::endian::native == std::endian::little ? "__ORDER_LITTLE_ENDIAN__" : "__ORDER_BIG_ENDIAN__") << '\n';
     if (mode == "layout-malformed") std::cout << "#define __SIZEOF_POINTER__ 9999999999999999999999999999\n";
-    const auto includeRoot = fs::absolute(argv[0]).parent_path() / (mode == "rebind-input" ? "sdk-view/alias/headers" : ".");
+    const auto includeRoot = mode == "relative-search" ? fs::path{"."} :
+        fs::absolute(argv[0]).parent_path() / (mode == "rebind-input" ? "sdk-view/alias/headers" : ".");
     std::cerr << "#include <...> search starts here:\n " << includeRoot.generic_string()
               << "\nEnd of search list.\n";
 
@@ -174,6 +175,30 @@ int main(int argc, char **argv)
       "compatible compiler identity cache changed its probe contract");
   require(cached.predefinedMacrosIdentity == identity.predefinedMacrosIdentity,
       "persistent tool identity omitted the preprocessing evidence identity");
+  {
+    Root views, alternate, aliasState;
+    const auto alias = views.path / "source alias";
+    fs::create_directory_symlink(project.path, alias);
+    { std::ofstream mode(tools.path / "mode"); mode << "relative-search"; }
+    const auto initial = n::native_toolchain_identity(alias, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, aliasState.path);
+    require(initial.compilerFamily == "clang" && initial.probeObservations.contains(project.path) &&
+        !initial.probeObservations.contains(views.path) && !initial.probeObservations.contains(alias),
+        "implicit probe working directory retained unrelated source-alias parent bindings");
+    const auto recorded = read(tools.path / "probe-record");
+    { std::ofstream unrelated(views.path / "sibling.txt"); unrelated << "unrelated"; }
+    const auto reused = n::native_toolchain_identity(alias, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, aliasState.path);
+    require(reused.compilerFamily == "clang" && read(tools.path / "probe-record") == recorded,
+        "unrelated siblings of a working-directory alias invalidated compiler facts");
+    fs::remove(alias); fs::create_directory_symlink(alternate.path, alias);
+    const auto changed = n::native_toolchain_identity(alias, compiler.string(), &observation,
+        n::NativeLanguage::cxx, nullptr, aliasState.path);
+    require(changed.compilerFamily == "clang" && changed.probeObservations.contains(alternate.path) &&
+        read(tools.path / "probe-record").size() > recorded.size(),
+        "retargeting a working-directory alias reused facts from another physical directory");
+    fs::remove(tools.path / "mode");
+  }
   {
     Root otherProject;
     const auto before = read(tools.path / "probe-record");

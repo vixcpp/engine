@@ -477,7 +477,12 @@ namespace vix::engine::native
       // already bounded/validated; inherited values are hashed, never logged.
       // Re-observe facts cached under older evidence parsing assumptions.
       std::string probeEnvironment{detail::compiler_include_search_schema};
+      probeEnvironment += detail::CompilerProbeInputs::captureSchema;
       probeEnvironment.push_back('\n');
+      const auto physicalWorkingRoot = fs::canonical(workingRoot, ec);
+      if (ec) { identity.compilerFamily = "unknown"; return identity; }
+      const auto physicalWorkingText = path_text(physicalWorkingRoot);
+      probeEnvironment += "physical-working-directory:" + std::to_string(physicalWorkingText.size()) + ':' + physicalWorkingText + '\n';
       for (const auto *name : {"PATH", "CPATH", "CPLUS_INCLUDE_PATH", "C_INCLUDE_PATH", "OBJC_INCLUDE_PATH",
           "GCC_EXEC_PREFIX", "COMPILER_PATH", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET"})
       {
