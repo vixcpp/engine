@@ -122,6 +122,7 @@ sources = [
     "src/GnuNativeCompileCommand.cpp",
     "src/IncludeNamespace.cpp",
     "src/MsvcNativeLinkInputs.cpp",
+    "src/NativeBootstrapEntry.cpp",
     "src/NativeBootstrapPlan.cpp",
     "src/NativeBootstrapRecipe.cpp",
     "src/NativeBuild.cpp",

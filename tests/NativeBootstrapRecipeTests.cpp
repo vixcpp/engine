@@ -1,5 +1,6 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeBootstrapRecipe.hpp>
+#include <vix/engine/NativeBootstrapEntry.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/Process.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
@@ -37,7 +38,7 @@ int main(int argc, char **argv)
   require(!compiler.empty() && !cCompiler.empty(), "native recipe fixture compilers are not configured");
   vix::engine::native::detail::CompilerToolQueryDirectory owner;
   require(!owner.path.empty(), "cannot own isolated native recipe fixture");
-  const auto source = owner.path / b::path_from_utf8("native source @ \xCE\xA9");
+  const auto source = owner.path / b::path_from_utf8("native source ' @ \xCE\xA9");
   const auto state = owner.path / "native-state";
   fs::create_directory(source); fs::create_directory(source / "usr");
   auto header = source / "usr/value.h";
@@ -58,6 +59,7 @@ int main(int argc, char **argv)
   vix::engine::NativeBuildRequest request;
   request.projectRoot = source; request.stateDirectory = state; request.target = "app";
   request.compiler = compiler; request.cCompiler = cCompiler; request.profile = "release"; request.jobs = 1;
+  request.controls.compilerArguments = {"-DVIX_STAGE0_LITERAL=\"'$(touch stage0-injected) @source@'\""};
   const auto cold = vix::engine::Engine{}.build(request);
   require(cold.success(), cold.diagnostic);
   std::vector<b::RecipeRoot> roots{{"system", toolRoot}};
@@ -99,6 +101,14 @@ int main(int argc, char **argv)
   require(std::any_of(recipe.steps.begin(), recipe.steps.end(), [](const auto &step) {
     return std::find(step.arguments.begin(), step.arguments.end(), "@source@/usr") != step.arguments.end();
   }), "source directory named usr was rewritten as a system tool root");
+  const auto entrypoint = b::export_native_stage0(cold, roots, recipe.variant);
+  require(entrypoint.recipe && !entrypoint.posixShell.empty() && !entrypoint.executable.empty(), entrypoint.issue);
+  require(entrypoint.posixShell.find(vix::engine::sha256_hex(*encoded)) != entrypoint.posixShell.npos,
+      "Stage 0 transcript is not identified by the actual Engine recipe");
+  require(entrypoint.posixShell.find(b::path_to_utf8(source)) == entrypoint.posixShell.npos,
+      "Stage 0 transcript retained producer source paths");
+  const auto script = owner.path / "Stage 0 ' @ entry.sh";
+  write(script, entrypoint.posixShell);
   const auto destination = owner.path / "published.recipe";
   const auto published = b::publish_native_recipe(cold, roots, recipe.variant, destination);
   require(published.recipe && published.output == destination, published.issue);
@@ -117,10 +127,48 @@ int main(int argc, char **argv)
   const auto partial = b::export_native_recipe(warm, roots, "invalid-warm");
   require(!partial.recipe && partial.issue.find("complete successful cold") != partial.issue.npos,
       "incomplete warm task graph was accepted as a complete recipe");
-  const auto relocated = owner.path / b::path_from_utf8("relocated @ \xC3\xA9");
+  const auto relocated = owner.path / b::path_from_utf8("relocated ' @ \xC3\xA9");
   fs::copy(source, relocated, fs::copy_options::recursive | fs::copy_options::copy_symlinks);
   const auto relocatedHeader = relocated / header.lexically_relative(source);
   fs::rename(source, owner.path / "held-original");
+  const auto initialState = owner.path / "stage0-state";
+  fs::create_directory(initialState);
+  vix::engine::process::Command initial;
+  initial.argv = {"/bin/sh", b::path_to_utf8(script), b::path_to_utf8(relocated), b::path_to_utf8(initialState)};
+  for (const auto &name : entrypoint.recipe->roots)
+  {
+    const auto binding = std::find_if(roots.begin(), roots.end(), [&](const auto &root) { return root.name == name; });
+    require(binding != roots.end(), "Stage 0 root has no fixture binding");
+    initial.argv.push_back(b::path_to_utf8(binding->directory));
+  }
+  initial.workingDirectory = owner.path;
+  const auto initialBuild = vix::engine::process::execute(initial);
+  require(initialBuild.success(), "generated Stage 0 transcript failed: " + initialBuild.output);
+  const auto marker = initialBuild.output.rfind("Stage 0 executable: ");
+  require(marker != initialBuild.output.npos, "Stage 0 transcript did not report its provisional executable");
+  auto initialPath = initialBuild.output.substr(marker + std::string_view{"Stage 0 executable: "}.size());
+  while (!initialPath.empty() && (initialPath.back() == '\n' || initialPath.back() == '\r')) initialPath.pop_back();
+  vix::engine::process::Command initialRun;
+  initialRun.argv = {initialPath}; initialRun.workingDirectory = initialState;
+  const auto initialResult = vix::engine::process::execute(initialRun);
+  require(initialResult.started && initialResult.exitCode == 41, "system-tool transcript produced an incorrect provisional program");
+  require(!fs::exists(relocated / "stage0-injected"), "Stage 0 interpreted a literal compiler argument as shell code");
+  const auto sourceTime = fs::last_write_time(relocated / "main.cpp");
+  write(relocated / "main.cpp", "this is deliberately invalid C++\n");
+  const auto failedInitial = vix::engine::process::execute(initial);
+  write(relocated / "main.cpp", "#include <string>\nextern \"C\" int core(void);\nint main(){std::string text=\"vix\";return text.empty()?1:core();}\n");
+  fs::last_write_time(relocated / "main.cpp", sourceTime);
+  require(failedInitial.started && failedInitial.exitCode != 0 && failedInitial.output.find("Stage 0 executable: ") == failedInitial.output.npos,
+      "Stage 0 reported a provisional executable after a failed compilation");
+  const auto retryInitial = vix::engine::process::execute(initial);
+  require(retryInitial.success() && retryInitial.output.find("Stage 0 executable: ") != retryInitial.output.npos,
+      "Stage 0 could not retry in a fresh private operation after failure");
+  require(!fs::exists(initialState / ".bootstrap-complete") && !fs::exists(relocated / ".vix"),
+      "Stage 0 transcript certified an unverified result or changed sources");
+  auto overlap = initial; overlap.argv[3] = b::path_to_utf8(relocated);
+  const auto rejectedState = vix::engine::process::execute(overlap);
+  require(rejectedState.started && rejectedState.exitCode == 2 && rejectedState.output.find("separate source") != rejectedState.output.npos,
+      "Stage 0 transcript accepted source-owned build state");
   auto localRecipe = recipe;
   // The selected machine tools/runtime must be observed locally; retaining
   // only preparation-time filenames is insufficient when driver selection
