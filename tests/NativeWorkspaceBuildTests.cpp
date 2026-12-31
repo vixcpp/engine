@@ -128,6 +128,33 @@ sources=["main.cpp"]
   assert(built.plan.configurationInputs.size() == 5);
   output(built, "root-tool", "41"); output(built, "app::app", "41"); output(built, "other::app", "other");
   {
+    // An independent bootstrap-shaped closure must not acquire an unused
+    // provider just to read its publication inventory. Selected provider
+    // artifacts and actual public header projection still require real files.
+    std::ifstream input(root / "vix.toml", std::ios::binary);
+    const std::string manifest{std::istreambuf_iterator<char>{input}, {}};
+    fs::create_directories(root / "provider");
+    write(root / "provider/vix.toml", R"(format=2
+[project]
+name="provider"
+[[targets]]
+name="unavailable"
+kind="static"
+artifact="local/lib/provider.a"
+default-build=false
+[[targets.public-headers]]
+root="local/include"
+files=["provider.h"]
+)");
+    write(root / "vix.toml", manifest + "\n[[workspace.members]]\nname='provider'\npath='provider'\n");
+    request.target = "root-tool";
+    const auto independent = Engine{}.build(request);
+    check(independent);
+    output(independent, "root-tool", "41");
+    write(root / "vix.toml", manifest);
+    request.target.reset();
+  }
+  {
     const auto workspace = native::load_native_workspace(root);
     assert(workspace.valid());
     auto incomplete = workspace.value->targets;

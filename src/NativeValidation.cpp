@@ -920,8 +920,13 @@ namespace vix::engine::native
             {
               if (publicHeaderEntries >= 65536) break;
               ++publicHeaderEntries;
+              // Header inventories describe publication inputs, including
+              // providers outside the selected build closure. Defer their
+              // availability with native planning, but never their containment
+              // checks or strict package/publication admission.
               check(group.root == "." ? file : group.root + '/' + file,
-                  true, target.name + ".public-headers.files", "public header");
+                  true, target.name + ".public-headers.files", "public header",
+                  requireImports || conditional == ConditionalInputAvailability::selected_platform);
             }
         }
       for (const auto &reference : target.pathDefinitions)

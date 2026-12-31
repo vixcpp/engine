@@ -82,6 +82,8 @@ namespace vix::engine::native
       ConditionalInputAvailability conditional = ConditionalInputAvailability::selected_platform);
   // Checks declared paths and source availability before build selection.
   // Import availability/content belongs to the selected native planning closure.
+  // Deferred build admission also permits unavailable public header inventories;
+  // their strict publication projection remains a separate validation boundary.
   // Publication/package validation retains validate_native_project_paths.
   [[nodiscard]] ProjectValidationResult validate_native_build_paths(
       const NativeProject &project, const std::filesystem::path &root,

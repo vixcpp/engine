@@ -84,14 +84,31 @@ try
       "public header projection retained a caller-cwd-dependent source path");
   fs::remove(fixture.root / "include/vix/api.h");
   require(!n::project_native_public_headers(target, fixture.root).valid(), "missing declared public header was ignored");
+  require(n::validate_native_build_paths(*parsed.value, fixture.root, nullptr,
+      n::ConditionalInputAvailability::deferred_to_native_plan).valid(),
+      "an unavailable publication inventory blocked deferred build selection");
+  require(!n::validate_native_build_paths(*parsed.value, fixture.root).valid(),
+      "default availability admission silently deferred public headers");
+  const auto publication = n::validate_native_project_paths(*parsed.value, fixture.root, true, nullptr,
+      n::ConditionalInputAvailability::deferred_to_native_plan);
+  require(!publication.valid() && publication.issues.front().subject == "api.public-headers.files" &&
+      publication.issues.front().message == "public header file does not exist",
+      "deferred build availability weakened strict publication admission");
   write(fixture.root / ".vix/private.hpp", "private build state\n");
   auto state = target; state.publicHeaders = {{".vix", {"private.hpp"}}};
   require(!n::project_native_public_headers(state, fixture.root).valid(), "public metadata exposed private Vix build state");
+  model = *parsed.value; model.targets.front() = state;
+  require(!n::validate_native_build_paths(model, fixture.root, nullptr,
+      n::ConditionalInputAvailability::deferred_to_native_plan).valid(),
+      "deferred public headers exposed private build state");
 #ifndef _WIN32
   Fixture outside;
   write(outside.root / "api.h", "outside\n");
   fs::create_symlink(outside.root / "api.h", fixture.root / "include/vix/api.h");
   require(!n::project_native_public_headers(target, fixture.root).valid(), "public header followed a source alias outside its owner");
+  require(!n::validate_native_build_paths(*parsed.value, fixture.root, nullptr,
+      n::ConditionalInputAvailability::deferred_to_native_plan).valid(),
+      "deferred public header containment followed an escaping alias");
 #endif
   const auto standalone = n::parse_native_manifest_text("format=1\n[project]\nname='legacy'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
   require(standalone.valid(), "legacy manifests lost compatibility");
