@@ -257,6 +257,7 @@ namespace vix::engine::native
       // Explicit inspected target. Empty retains the legacy host-only reader.
       NativeSourcePlatform machinePlatform{};
       std::map<std::string, std::string> expectedDigests{};
+      std::set<std::string> directoryAliases{};
     };
     // The produced image must retain its declared, relative runtime closure.
     std::vector<RuntimeRequirement> runtimeRequirements{};

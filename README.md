@@ -150,9 +150,11 @@ metadata. It validates matching toolchain/profile/SDK facts and inherits the
 producer's input/publication observations through dependent publication. This API
 neither acquires sources nor authenticates a provider; source verification and
 the choice of shared source/build storage remain explicit provider duties.
-Prepared shared libraries currently use the strict imported-runtime policy:
-unsupported loader search paths and incomplete runtime provider closures are
-rejected explicitly.
+Prepared shared libraries preserve Engine-owned loader-relative runtime layouts
+inside the consumer's verified bundle. Content-bound directory aliases retain
+those layouts without rewriting the images or copying nested dependency trees.
+Arbitrary imports keep the strict loader-relative policy; unowned search paths
+and incomplete runtime provider closures are rejected explicitly.
 
 `NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
 selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can

@@ -222,18 +222,25 @@ API int core(void);
     return published.context.toolchain.compilerFamily;
   }
 
-  void transitive(const fs::path &root, bool lto)
+  void transitive(const fs::path &root, bool lto, bool shared = false)
   {
     const auto bottomRoot = root / "bottom";
-    write(bottomRoot / "vix.toml", std::string{R"(format=2
+    auto bottomManifest = std::string{R"(format=2
 [project]
 name="bottom"
 [[targets]]
 name="core"
 kind="static"
 sources=["bottom.cpp"]
-)"} + (lto ? "interprocedural-optimization=true\n" : ""));
-    write(bottomRoot / "bottom.cpp", "extern \"C\" int bottom(){return 41;}\n");
+)"} + (lto ? "interprocedural-optimization=true\n" : "");
+    if (shared)
+    {
+      const auto kind = bottomManifest.find("kind=\"static\""); require(kind != std::string::npos, "bottom kind missing");
+      bottomManifest.replace(kind, std::string{"kind=\"static\""}.size(), "kind=\"shared\"\noutput-name=\"bottom\"");
+    }
+    const std::string exports = shared ? "#ifdef _WIN32\n#define API __declspec(dllexport)\n#else\n#define API\n#endif\n" : "#define API\n";
+    write(bottomRoot / "vix.toml", bottomManifest);
+    write(bottomRoot / "bottom.cpp", exports + "extern \"C\" API int bottom(){return 41;}\n");
     e::NativeBuildRequest bottom; bottom.projectRoot = bottomRoot; bottom.target = "core";
     bottom.compiler = VIX_ENGINE_TEST_COMPILER; bottom.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
     bottom.profile = "release"; bottom.jobs = 1; bottom.stateDirectory = root / "cache/bottom";
@@ -245,14 +252,16 @@ sources=["bottom.cpp"]
       const auto offset = topManifest.find(before); require(offset != std::string::npos, "transitive fixture declaration missing");
       topManifest.replace(offset, before.size(), after);
     };
-    replace("name=\"app\"", "name=\"core\""); replace("kind=\"executable\"", "kind=\"static\"");
+    replace("name=\"app\"", "name=\"core\"");
+    replace("kind=\"executable\"", shared ? "kind=\"shared\"\noutput-name=\"top\"" : "kind=\"static\"");
     write(topRoot / "vix.toml", topManifest);
-    write(topRoot / "main.cpp", "extern \"C\" int bottom();extern \"C\" int core(){return bottom()+1;}\n");
+    write(topRoot / "main.cpp", exports + "extern \"C\" int bottom();extern \"C\" API int core(){return bottom()+1;}\n");
     auto top = consumer(topRoot, bottomRoot, builtBottom.library);
     top.target = "core"; top.stateDirectory = root / "cache/top";
     top.resolvedTargets.front().localName = top.resolvedTargets.front().buildName = "core";
     const auto builtTop = engine.build_native_library(top); check(builtTop);
-    require(builtTop.library && count(builtTop, e::BuildTaskKind::Compile) == 1 && count(builtTop, e::BuildTaskKind::Archive) == 1,
+    require(builtTop.library && count(builtTop, e::BuildTaskKind::Compile) == 1 &&
+        count(builtTop, shared ? e::BuildTaskKind::Link : e::BuildTaskKind::Archive) == 1,
         "transitive producer rebuilt its prepared dependency");
     const auto appRoot = root / "app";
     write(appRoot / "vix.toml", consumerManifest);
@@ -268,6 +277,54 @@ sources=["bottom.cpp"]
         count(built, e::BuildTaskKind::Link) == 1, "transitive consumer repeated package work");
     const auto warm = engine.build(app); check(warm);
     require(warm.plan.tasks.empty(), "transitive warm reuse repeated build work");
+    if (shared && n::native_host_source_platform().operatingSystem != n::NativeOperatingSystem::windows)
+    {
+      const auto requirement = std::find_if(warm.plan.runtimeRequirements.begin(), warm.plan.runtimeRequirements.end(),
+          [&](const auto &value) { return value.artifact == program(warm).path; });
+      require(requirement != warm.plan.runtimeRequirements.end() && !requirement->directoryAliases.empty(),
+          "transitive shared publication lost its owned runtime directory layouts");
+      const auto aliasDirectory = requirement->directory / ".vix-runtime";
+      const auto savedDirectory = requirement->directory / "saved-owned-aliases";
+      const auto outside = root / "outside-runtime";
+      fs::create_directories(outside / ".vix-runtime");
+      for (const auto &entry : fs::directory_iterator(requirement->directory))
+        if (entry.is_regular_file()) fs::copy_file(entry.path(), outside / entry.path().filename());
+      for (const auto &fingerprint : requirement->directoryAliases)
+        fs::create_directory_symlink(fs::path{".."}, outside / ".vix-runtime" / fingerprint);
+      fs::rename(aliasDirectory, savedDirectory);
+      fs::create_directory_symlink(outside / ".vix-runtime", aliasDirectory);
+      e::Options options; options.jobs = 1;
+      const auto redirected = engine.execute_native_plan(warm.plan, options);
+      require(!redirected.success() && redirected.execution.tasksRun == 0 &&
+          redirected.diagnostic.find("configuration input location changed") != std::string::npos,
+          "identical receipt bytes and alias text hid an external runtime-directory redirection");
+      require(fs::remove(aliasDirectory), "cannot remove owned redirected alias-directory fixture");
+      fs::rename(savedDirectory, aliasDirectory);
+      const auto alias = requirement->directory / ".vix-runtime" / *requirement->directoryAliases.begin();
+      require(fs::read_symlink(alias) == fs::path{".."} && fs::canonical(alias) == fs::canonical(requirement->directory),
+          "runtime directory alias escapes its verified flat closure");
+      require(fs::remove(alias), "cannot remove owned runtime alias fixture");
+      const auto repaired = engine.build(app); check(repaired); output(repaired, "42\n");
+      require(repaired.plan.tasks.empty(), "restoring an identical runtime alias relinked the consumer");
+      require(fs::remove(alias), "runtime alias repair did not publish the alias");
+      write(alias, "obstructed runtime alias\n");
+      const auto executableIdentity = e::sha256_file(program(repaired).path);
+      const auto obstructed = engine.build(app);
+      require(!obstructed.success() && obstructed.execution.tasksRun == 0 &&
+          e::sha256_file(program(repaired).path) == executableIdentity, "obstructed runtime alias certified or replaced a consumer artifact");
+      require(fs::remove(alias), "cannot remove owned runtime alias obstruction");
+      const auto resumed = engine.build(app); check(resumed); output(resumed, "42\n");
+      require(resumed.plan.tasks.empty(), "runtime layout repair discarded compatible published consumer inputs");
+      const auto relocated = root / "relocated program";
+      fs::create_directories(relocated / ".vix-runtime");
+      fs::copy(requirement->directory, relocated / ".vix-runtime" / requirement->directory.filename(),
+          fs::copy_options::recursive | fs::copy_options::copy_symlinks);
+      const auto moved = relocated / program(resumed).path.filename();
+      fs::copy_file(program(resumed).path, moved);
+      e::process::Command command; const auto bytes = moved.generic_u8string(); command.argv = {std::string{bytes.begin(), bytes.end()}};
+      const auto ran = e::process::execute(command);
+      require(ran.success() && ran.output == "42\n", "relocated prepared shared runtime closure cannot execute independently");
+    }
     if (lto)
     {
       const auto link = std::find_if(built.plan.tasks.begin(), built.plan.tasks.end(),
@@ -275,7 +332,7 @@ sources=["bottom.cpp"]
       require(link != built.plan.tasks.end() && std::any_of(link->command.begin(), link->command.end(),
           [](const auto &argument) { return argument.starts_with("-flto"); }), "prepared static dependency lost its LTO linkage requirement");
     }
-    write(bottomRoot / "bottom.cpp", "extern \"C\" int bottom(){return 42;}\n");
+    write(bottomRoot / "bottom.cpp", exports + "extern \"C\" API int bottom(){return 42;}\n");
     const auto stale = engine.build(app);
     require(!stale.success() && stale.execution.tasksRun == 0, "transitive producer source mutation reused stale publication evidence");
   }
@@ -354,14 +411,21 @@ sdk={private=["FixtureSdk"]}
     require(resumed.library && resumed.plan.tasks.empty(), "late cancellation discarded a valid already-published producer artifact");
   }
 }
-int main() try
+int main(int argc, char **argv) try
 {
   n::detail::CompilerToolQueryDirectory fixture;
   require(!fixture.path.empty(), "cannot create isolated prepared-library fixture");
+  if (argc == 2 && std::string_view{argv[1]} == "--shared-transitive")
+  {
+    transitive(fixture.path / "transitive-shared", false, true);
+    std::cout << "Native prepared shared transitive libraries: PASS\n"; return 0;
+  }
+  require(argc == 1, "unexpected prepared-library test argument");
   const auto family = reuse(fixture.path / "static", false, false);
   reuse(fixture.path / "shared", true, false);
   reuse(fixture.path / "c-static", false, true);
   transitive(fixture.path / "transitive", family == "gcc");
+  transitive(fixture.path / "transitive-shared", false, true);
   sdk_context(fixture.path / "sdk-context");
   std::cout << "Native prepared libraries: PASS\n";
 }

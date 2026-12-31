@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 
 namespace vix::engine
@@ -20,12 +21,16 @@ namespace vix::engine
     std::string sdkFingerprint;
     std::map<std::string, std::filesystem::path> libraries;
     std::map<std::string, std::string> expectedDigests;
+    // Owned relative runtime layouts, represented by fingerprint directories
+    // below .vix-runtime which resolve back to this bundle's flat closure.
+    std::set<std::string> directoryAliases{};
   };
   struct RuntimeBundle
   {
     std::string fingerprint;
     std::map<std::string, std::filesystem::path> libraries;
     std::map<std::string, std::string> expectedDigests;
+    std::set<std::string> directoryAliases{};
   };
   // Content-verified local runtime closure. This uses the same storage,
   // ownership receipt and publication lock as SDK runtime bundles. Reads and

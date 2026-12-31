@@ -4,6 +4,8 @@
 #include "NativePathBindings.hpp"
 #include "AndroidSdkLayout.hpp"
 #include "NativeEnvironmentValue.hpp"
+#include "NativeRuntimeNames.hpp"
+#include <vix/engine/NativePreparedLibrary.hpp>
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/ArtifactPublication.hpp>
 #include <vix/engine/NativeBuildState.hpp>
@@ -18,24 +20,6 @@ namespace vix::engine::native::detail
     constexpr std::uintmax_t libraryLimit = 64 * 1024 * 1024;
     constexpr std::uintmax_t linkLibraryLimit = 256 * 1024 * 1024;
     constexpr std::uintmax_t linkClosureLimit = 1024ull * 1024 * 1024;
-    // These are platform/compiler runtimes, not a fallback package provider.
-    // Other backends must define their own explicit platform policy.
-    std::string runtime_key(std::string name, const NativeSourcePlatform &platform)
-    {
-      if (platform.operatingSystem == NativeOperatingSystem::windows)
-        for (auto &value : name) if (value >= 'A' && value <= 'Z') value = static_cast<char>(value - 'A' + 'a');
-      return name;
-    }
-    std::optional<std::string> dependency_key(std::string_view name, const NativeSourcePlatform &platform)
-    {
-      if (platform.operatingSystem == NativeOperatingSystem::macos)
-      {
-        for (const auto prefix : {"@rpath/", "@loader_path/", "/usr/lib/"})
-          if (name.starts_with(prefix)) { name.remove_prefix(std::string_view{prefix}.size()); break; }
-      }
-      if (name.empty() || name.find_first_of("/\\:") != name.npos) return std::nullopt;
-      return runtime_key(std::string{name}, platform);
-    }
     std::set<std::string> closure(const std::string &root,
         const std::map<std::string, const NativeTarget *> &targets)
     {
@@ -209,7 +193,8 @@ namespace vix::engine::native::detail
       const std::map<std::string, const NativeTarget *> &targets,
       const std::set<std::string> &selected, NativeBuildRole role,
       InputFingerprintSession &observations, const NativeSourcePlatform &platform,
-      const NativeToolchainIdentity *toolchain, std::map<fs::path, std::string> &toolObservations, const std::set<std::string> &sdkProviders)
+      const NativeToolchainIdentity *toolchain, std::map<fs::path, std::string> &toolObservations, const std::set<std::string> &sdkProviders,
+      const std::map<std::string, std::shared_ptr<const NativePreparedLibrary>> &prepared)
   {
     ImportedRuntimeLibraries libraries;
     std::map<std::string, std::string> names;
@@ -328,12 +313,37 @@ namespace vix::engine::native::detail
         for (const auto &needed : dynamic->dependencies)
           if (const auto key = dependency_key(needed, platform); key && sdkPlatformRuntime(*key))
             declaration.system.push_back(*key);
+      const auto producer = prepared.find(name);
+      const std::set<std::string> noAliases;
+      const auto &aliases = producer == prepared.end() ? noAliases : producer->second->data().runtimeDirectoryAliases;
+      const std::string origin = platform.operatingSystem == NativeOperatingSystem::macos ? "@loader_path" : "$ORIGIN";
       for (const auto &search : dynamic->searchPaths)
-        if (search != (platform.operatingSystem == NativeOperatingSystem::macos ? "@loader_path" : "$ORIGIN"))
-        { fail(name, "shared import search paths must be absent or exactly relative to its loader directory"); return {}; }
+      {
+        if (producer == prepared.end())
+        {
+          if (search != origin)
+          { fail(name, "shared import search paths must be absent or exactly relative to its loader directory"); return {}; }
+          continue;
+        }
+        std::size_t begin = 0;
+        do
+        {
+          const auto end = platform.operatingSystem == NativeOperatingSystem::macos ? std::string::npos : search.find(':', begin);
+          const auto part = search.substr(begin, end == std::string::npos ? end : end - begin);
+          const auto prefix = origin + "/.vix-runtime/";
+          const bool owned = producer != prepared.end() && part.starts_with(prefix) && aliases.contains(part.substr(prefix.size()));
+          if (part != origin && !owned)
+          {
+            fail(name, "prepared shared library contains an unowned runtime search path");
+            return {};
+          }
+          if (end == std::string::npos) break;
+          begin = end + 1;
+        } while (begin <= search.size());
+      }
       if (!retain(plan, file, *after, true))
       { fail(name, "cannot retain the verified shared import contents and locator"); return {}; }
-      libraries.emplace(name, ImportedRuntimeLibrary{file, *after, declaration, *dynamic});
+      libraries.emplace(name, ImportedRuntimeLibrary{file, *after, declaration, *dynamic, aliases});
     }
     for (const auto &[name, library] : libraries)
     {
@@ -372,10 +382,12 @@ namespace vix::engine::native::detail
         const auto &library = found->second;
         bundle.libraries.emplace(library.declaration.name, library.source);
         bundle.expectedDigests.emplace(library.declaration.name, library.sha256);
+        bundle.directoryAliases.insert(library.directoryAliases.begin(), library.directoryAliases.end());
       }
     if (bundle.libraries.empty()) return {};
     for (const auto &[name, sha] : bundle.expectedDigests)
       material += std::to_string(name.size()) + ":" + name + ":" + sha + "\n";
+    for (const auto &alias : bundle.directoryAliases) material += "directory-alias=" + alias + "\n";
     bundle.fingerprint = sha256_hex(material);
     std::string diagnostic;
     if (!publish_runtime_bundle(plan.buildRoot, bundle, diagnostic))
@@ -389,9 +401,33 @@ namespace vix::engine::native::detail
     requirement.directory = directory;
     requirement.machinePlatform = platform;
     requirement.expectedDigests = bundle.expectedDigests;
+    requirement.directoryAliases = bundle.directoryAliases;
     for (const auto &[name, source] : bundle.libraries)
     { (void)source; requirement.names.push_back(name); }
     plan.runtimeRequirements.push_back(std::move(requirement));
+    if (!bundle.directoryAliases.empty())
+    {
+      // Reuse configuration-file locator observations to bind the complete
+      // parent chain of every directory alias. A literal ".." alone would
+      // still match after its parent was redirected to a different bundle.
+      const auto receipt = directory / ".vix-runtime-receipt.json";
+      std::error_code error; const auto resolved = fs::canonical(receipt, error);
+      const auto digest = sha256_file_bounded(receipt, 8192);
+      if (error || !digest)
+      { plan.issues.push_back("cannot observe owned runtime directory alias receipt"); return {}; }
+      for (const auto &alias : bundle.directoryAliases)
+      {
+        const auto path = directory / ".vix-runtime" / alias;
+        plan.inputSnapshot.artifactAliases.emplace(path, fs::path{".."});
+        const auto locator = path / ".vix-runtime-receipt.json";
+        const auto previous = std::find_if(plan.configurationInputs.begin(), plan.configurationInputs.end(),
+            [&](const auto &input) { return input.path == locator; });
+        if (previous == plan.configurationInputs.end())
+          plan.configurationInputs.push_back({locator, *digest, false, {}, resolved, {}, 8192});
+        else if (previous->sha256 != *digest || previous->resolvedPathAtLoad != resolved)
+        { plan.issues.push_back("owned runtime directory alias receipt changed during planning"); return {}; }
+      }
+    }
     for (const auto &[name, source] : bundle.libraries)
       if (!retain(plan, source, bundle.expectedDigests.at(name), retainSnapshot) ||
           !retain(plan, directory / name, bundle.expectedDigests.at(name), retainSnapshot))

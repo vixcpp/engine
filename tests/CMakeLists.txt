@@ -191,6 +191,13 @@ target_link_libraries(vix_engine_native_verified_input_tests PRIVATE vix::engine
 add_test(NAME vix_engine_native_verified_input_tests COMMAND vix_engine_native_verified_input_tests)
 set_tests_properties(vix_engine_native_verified_input_tests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 
+if(UNIX)
+  add_executable(vix_engine_runtime_directory_alias_tests RuntimeDirectoryAliasTests.cpp)
+  target_link_libraries(vix_engine_runtime_directory_alias_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_runtime_directory_alias_tests COMMAND vix_engine_runtime_directory_alias_tests)
+  set_tests_properties(vix_engine_runtime_directory_alias_tests PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+endif()
+
 if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows|Darwin)$" AND
     CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|MSVC")
   if(MSVC)

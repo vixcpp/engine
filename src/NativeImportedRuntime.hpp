@@ -12,6 +12,7 @@ namespace vix::engine::native::detail
     std::string sha256;
     NativeImportedRuntime declaration;
     NativeRuntimeInfo dynamic;
+    std::set<std::string> directoryAliases{};
   };
   using ImportedRuntimeLibraries = std::map<std::string, ImportedRuntimeLibrary>;
   // Adapt provider-resolved SDK inputs into the same runtime graph as native
@@ -27,7 +28,8 @@ namespace vix::engine::native::detail
       const std::set<std::string> &selected, NativeBuildRole role,
       InputFingerprintSession &observations, const NativeSourcePlatform &platform,
       const NativeToolchainIdentity *toolchain, std::map<std::filesystem::path, std::string> &toolObservations,
-      const std::set<std::string> &sdkProviders = {});
+      const std::set<std::string> &sdkProviders = {},
+      const std::map<std::string, std::shared_ptr<const NativePreparedLibrary>> &prepared = {});
   // Materialize the selected consumer's declared closure through the existing
   // runtime publisher, retaining inputs through process execution/publication.
   std::filesystem::path prepare_imported_runtime(NativeBuildPlan &plan,

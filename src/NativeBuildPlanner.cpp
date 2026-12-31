@@ -1048,7 +1048,8 @@ namespace vix::engine::native
                       NativeBuildRole role = NativeBuildRole::target,
                       const NativeBuildControls *requestedControls = nullptr,
                       const std::map<std::string, fs::path> &argumentRoots = {},
-                      const fs::path &projectedOutput = {}, InputFingerprintSession *compilerInputs = nullptr, const NativeToolchainIdentity *targetToolchain = nullptr)
+                      const fs::path &projectedOutput = {}, InputFingerprintSession *compilerInputs = nullptr, const NativeToolchainIdentity *targetToolchain = nullptr,
+                      const std::map<std::string, std::shared_ptr<const NativePreparedLibrary>> &preparedLibraries = {})
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
@@ -1736,7 +1737,7 @@ namespace vix::engine::native
       runtimeView.clear(); runtimeSelection.clear();
       for (const auto &[name, target] : runtimeTargets) { runtimeView.emplace(name, &target); runtimeSelection.insert(name); }
     }
-    const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, runtimeView, runtimeSelection, role, inputFingerprints, selectedPlatform, targetToolchain, *compilerObservations, sdkRuntimeProviders) : detail::ImportedRuntimeLibraries{};
+    const auto importedRuntimes = produceFinal ? detail::inspect_imported_runtimes(plan, runtimeView, runtimeSelection, role, inputFingerprints, selectedPlatform, targetToolchain, *compilerObservations, sdkRuntimeProviders, preparedLibraries) : detail::ImportedRuntimeLibraries{};
     if (!plan.issues.empty()) return plan;
     std::map<std::tuple<std::string, NativeLanguage, bool, std::vector<std::string>, NativeArtifactKind>, detail::NativeLtoTools> ltoTools;
     const auto observeLto = [&](NativeLanguage language, bool linking,
@@ -3286,6 +3287,7 @@ namespace vix::engine::native
     if (!requestedTarget && roots.empty())
     { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
     std::set<std::string> preparedSelection;
+    std::map<std::string, std::shared_ptr<const NativePreparedLibrary>> preparedLibraries;
     if (role == NativeBuildRole::target && std::any_of(graph.begin(), graph.end(), [](const auto &entry) { return entry.preparedLibrary != nullptr; }))
     {
       auto bound = resolve_native_target_bindings(graph);
@@ -3324,6 +3326,8 @@ namespace vix::engine::native
       if (preparedSelection.contains(entry.buildName) && entry.preparedLibrary &&
           !detail::project_prepared_native_library(entry, target, profile, diagnostics, targetToolchain, cToolchain, usage, environment, invalid.issues))
         continue;
+      if (preparedSelection.contains(entry.buildName) && entry.preparedLibrary)
+        preparedLibraries.emplace(entry.buildName, entry.preparedLibrary);
       merged.format = std::max(merged.format, entry.projectFormat);
       for (auto &source : target.sources)
         source = detail::native_command_path((entry.sourceRoot / detail::native_environment_path(source)).lexically_normal());
@@ -3375,7 +3379,7 @@ namespace vix::engine::native
     auto plan = plan_native_project_impl(merged, projectRoot, buildRoot,
         std::move(compiler), std::move(compilerIdentity), profile,
         diagnostics, requestedTarget, sdkPrefix, true,
-        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput, compilerInputs, targetToolchain);
+        std::move(compilerLibstdcxxAbi), usage, observation, cToolchain, roots, compileTest, ownerCMinima, generated, environment, role, controls, argumentRoots, projectedOutput, compilerInputs, targetToolchain, preparedLibraries);
     if (role == NativeBuildRole::target)
     {
       std::set<const NativePreparedLibrary *> retained;

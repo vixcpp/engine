@@ -17,6 +17,7 @@
 #include <vix/engine/NativeRuntime.hpp>
 #include "NativeArtifactNaming.hpp"
 #include "NativeEnvironmentValue.hpp"
+#include "NativeRuntimeNames.hpp"
 #include <vix/engine/NativeLinkOptions.hpp>
 #include <vix/engine/CompileCommands.hpp>
 #include <algorithm>
@@ -417,8 +418,35 @@ namespace vix::engine
       if (platform.operatingSystem == native::NativeOperatingSystem::macos && name.starts_with("@rpath/"))
         name.erase(0, std::string_view{"@rpath/"}.size());
       native::NativeImportedRuntime imported{name, {}, {}};
+      std::set<std::string> provided;
+      const auto provide = [&](std::string_view value) {
+        if (const auto key = native::detail::dependency_key(value, platform)) provided.insert(*key);
+      };
+      for (const auto &other : result.plan.artifacts)
+        if (other.kind == native::TargetKind::shared_library && other.path != artifact->path)
+        {
+          provide(native::detail::native_command_path(other.path.filename()));
+          for (const auto &alias : other.aliases) provide(native::detail::native_command_path(alias.filename()));
+        }
+      for (const auto &requirement : result.plan.runtimeRequirements)
+      {
+        for (const auto &library : requirement.names) provide(library);
+        if (requirement.artifact != artifact->path || requirement.searchPath.empty()) continue;
+        const auto fingerprint = native::detail::native_command_path(requirement.directory.filename());
+        const auto expectedDirectory = artifact->path.parent_path() / ".vix-runtime" / native::detail::native_environment_path(fingerprint);
+        const auto prefix = platform.operatingSystem == native::NativeOperatingSystem::macos ? "@loader_path/" : "$ORIGIN/";
+        if (requirement.directory.lexically_normal() != expectedDirectory.lexically_normal() ||
+            requirement.searchPath != std::string{prefix} + ".vix-runtime/" + fingerprint)
+        { reject("published shared library has an unowned runtime directory layout"); return result; }
+        data.runtimeDirectoryAliases.insert(fingerprint);
+        data.runtimeDirectoryAliases.insert(requirement.directoryAliases.begin(), requirement.directoryAliases.end());
+      }
       for (const auto &dependency : runtime->dependencies)
-        if (native::native_platform_runtime_name(dependency, platform)) imported.system.push_back(dependency);
+        if (const auto key = native::detail::dependency_key(dependency, platform);
+            key && (native::native_platform_runtime_name(*key, platform) ||
+                (platform.operatingSystem == native::NativeOperatingSystem::android && !provided.contains(*key))) &&
+            std::find(imported.system.begin(), imported.system.end(), *key) == imported.system.end())
+          imported.system.push_back(*key);
       if (platform.operatingSystem == native::NativeOperatingSystem::windows)
       {
         // The planner owns this associated-output naming contract, including
@@ -801,6 +829,7 @@ namespace vix::engine
             if (requirement.artifact == emitted.path)
             {
               runtime.sdkFingerprint = requirement.directory.filename().string();
+              runtime.directoryAliases.insert(requirement.directoryAliases.begin(), requirement.directoryAliases.end());
               for (const auto &name : requirement.names)
               {
                 const auto image = requirement.directory / name;

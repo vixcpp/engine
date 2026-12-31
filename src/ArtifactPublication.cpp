@@ -271,10 +271,27 @@ namespace vix::engine
         }
         digests.emplace(name, *digest);
       }
-      if (digests.empty()) return true;
-      const nlohmann::json expected{{"format", 1},
+      if (digests.empty())
+      {
+        if (!bundle.directoryAliases.empty())
+        { diagnostic = "runtime directory aliases require a nonempty verified library closure"; return false; }
+        return true;
+      }
+      if (bundle.directoryAliases.size() > 256 ||
+          (!bundle.directoryAliases.empty() && bundle.libraries.contains(".vix-runtime")))
+      { diagnostic = "runtime directory aliases exceed their budget or collide with a library"; return false; }
+      for (const auto &alias : bundle.directoryAliases)
+        if (alias.size() != 64 || !std::all_of(alias.begin(), alias.end(), [](char value) {
+              return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'); }))
+        { diagnostic = "runtime directory alias must be a content fingerprint"; return false; }
+      nlohmann::json expected{{"format", 1},
                                     {"sdk_fingerprint", bundle.sdkFingerprint},
                                     {"libraries", digests}};
+      if (!bundle.directoryAliases.empty())
+      {
+        expected["format"] = 2;
+        expected["directory_aliases"] = bundle.directoryAliases;
+      }
       if (expected.dump().size() + 1 > 8192)
       {
         diagnostic = "runtime bundle ownership metadata exceeds 8192 bytes";
@@ -388,6 +405,35 @@ namespace vix::engine
         {
           diagnostic = "cannot publish SDK-managed runtime library: " + name;
           return false;
+        }
+      }
+      if (!bundle.directoryAliases.empty())
+      {
+        const auto aliases = directory / ".vix-runtime";
+        bool createdAliases = false;
+        if (!ensure_runtime_directory(aliases, createdAliases, diagnostic)) return false;
+        for (const auto &fingerprint : bundle.directoryAliases)
+        {
+          const auto alias = aliases / fingerprint;
+          const auto status = status_without_following(alias, ec);
+          if (ec) { diagnostic = "cannot inspect runtime directory alias"; return false; }
+          if (!fs::exists(status))
+          {
+            TemporaryFiles temporary;
+            const auto pending = temporary_path(aliases);
+            fs::create_directory_symlink(fs::path{".."}, pending, ec);
+            if (ec) { diagnostic = "cannot stage owned runtime directory alias: " + ec.message(); return false; }
+            temporary.paths.push_back(pending);
+            if (!install_without_replace(pending, alias, ec))
+            { diagnostic = "cannot publish owned runtime directory alias: " + ec.message(); return false; }
+          }
+          else if (!fs::is_symlink(status))
+          { diagnostic = "runtime directory alias is obstructed"; return false; }
+          if (fs::read_symlink(alias, ec) != fs::path{".."} || ec)
+          { diagnostic = "runtime directory alias changed outside Vix"; return false; }
+          const auto resolved = fs::canonical(alias, ec);
+          if (ec || resolved != fs::canonical(directory, ec) || ec)
+          { diagnostic = "runtime directory alias does not resolve to its owned closure"; return false; }
         }
       }
       (void)createdTop;
@@ -641,7 +687,7 @@ namespace vix::engine
   bool publish_runtime_bundle(const fs::path &artifactDirectory,
                               const RuntimeBundle &runtime, std::string &diagnostic)
   {
-    const SdkRuntimeBundle adapted{runtime.fingerprint, runtime.libraries, runtime.expectedDigests};
+    const SdkRuntimeBundle adapted{runtime.fingerprint, runtime.libraries, runtime.expectedDigests, runtime.directoryAliases};
     return publish_runtime_with_lock(artifactDirectory, adapted, diagnostic, 64 * 1024 * 1024);
   }
 }
