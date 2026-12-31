@@ -30,6 +30,15 @@
 namespace vix::engine::native
 {
   namespace fs = std::filesystem;
+  NativeToolchainProbeMode native_toolchain_probe_mode(const NativeSourcePlatform &platform,
+      bool linkRequired, bool disableDefaultLibraries)
+  {
+    const bool foreign = platform.operatingSystem && platform.operatingSystem != NativeOperatingSystem::linux_;
+    const bool runtimeFree = (platform.operatingSystem == NativeOperatingSystem::wasi ||
+        platform.operatingSystem == NativeOperatingSystem::macos) && disableDefaultLibraries;
+    return foreign && (!linkRequired || runtimeFree) ? NativeToolchainProbeMode::compiler_only :
+        NativeToolchainProbeMode::standard_library;
+  }
   namespace
   {
     constexpr std::size_t identityCacheLimit = 1024 * 1024;

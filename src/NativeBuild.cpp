@@ -361,6 +361,10 @@ namespace vix::engine
   { return build_impl(request, std::nullopt); }
 
   NativeLibraryBuildResult Engine::build_native_library(const NativeBuildRequest &request) const
+  { return build_native_library(request, false); }
+
+  NativeLibraryBuildResult Engine::build_native_library(const NativeBuildRequest &request,
+      bool requireStandardLibraryObservation) const
   {
     NativeLibraryBuildResult result;
     if (!request.target || request.controls.emit || request.outputPath)
@@ -371,7 +375,7 @@ namespace vix::engine
     }
     auto observed = request;
     observed.controls.retainInputSnapshots = true;
-    static_cast<NativeBuildResult &>(result) = build_impl(observed, std::nullopt, true);
+    static_cast<NativeBuildResult &>(result) = build_impl(observed, std::nullopt, true, requireStandardLibraryObservation);
     if (!result.success()) return result;
     const auto reject = [&](std::string message, ExecutionStatus status = ExecutionStatus::Failed, int code = 1) {
       result.published = false; result.verifiedInputSnapshots.clear();
@@ -490,7 +494,7 @@ namespace vix::engine
   { return build_impl(request, registration); }
 
   NativeBuildResult Engine::build_impl(const NativeBuildRequest &request, const std::optional<std::string> &compileTestName,
-      bool localLibraryOnly) const
+      bool localLibraryOnly, bool requireStandardLibraryObservation) const
   {
     auto outcome = [&]() -> NativeBuildResult
     {
@@ -670,7 +674,9 @@ namespace vix::engine
           sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos) && native::native_disables_default_libraries(request.controls,
           split_compile_command(native::native_environment_value(environment, "LDFLAGS").value_or("")));
       const bool windowsLink = sourcePlatform.operatingSystem == native::NativeOperatingSystem::windows && targetRuntimeLink;
-      auto probeMode = windowsLink || (foreignIntermediate && (!targetRuntimeLink || runtimeFreeTarget)) ? native::NativeToolchainProbeMode::compiler_only : native::NativeToolchainProbeMode::standard_library;
+      auto probeMode = requireStandardLibraryObservation ? native::NativeToolchainProbeMode::standard_library :
+          windowsLink ? native::NativeToolchainProbeMode::compiler_only :
+          native::native_toolchain_probe_mode(sourcePlatform, languages.linkRequired, runtimeFreeTarget);
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;
       InputFingerprintSession compilerInputs;
       auto tools = native::native_toolchain_identity(root,
@@ -761,7 +767,7 @@ namespace vix::engine
       const auto identity = native::native_toolchain_identity_material(tools);
       auto contextTools = tools;
       contextTools.buildEnvironmentIdentity = sha256_hex(native::native_compiler_environment_identity(compiler, &observation, root, cTools ? &*cTools : nullptr, environment, &compilerInputs, nullptr, tools.compilerTarget, tools.sysroot, tools.compilerFamily));
-      if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + root.generic_string());
+      if (!request.stateDirectory.empty()) contextTools.buildEnvironmentIdentity = sha256_hex(contextTools.buildEnvironmentIdentity + "\nsource-owner=" + native::detail::native_command_path(root));
       result.context = native::make_native_build_state_context(stateOwner, request.profile, platform, contextTools,
           "native-engine", request.diagnosticMode);
       if (request.clean && !native::reset_native_build_state_context(result.context, result.diagnostic))

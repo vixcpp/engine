@@ -5,6 +5,7 @@
 #include <vix/engine/ObjectCache.hpp>
 #include "NativePathBindings.hpp"
 #include "CompilerIncludeSearch.hpp"
+#include <algorithm>
 #include <map>
 #include <set>
 #include <string>
@@ -139,19 +140,36 @@ namespace vix::engine::native::detail
           return !error && observe(selected, follow);
         }, visit, bindingIssue);
       };
-      const auto observeDirectory = [&](fs::path directory) {
+      std::set<fs::path> observedDirectories;
+      const auto observeDirectory = [&](const fs::path &directory) {
         // Missing search roots need the nearest existing ancestor too, so
         // creation/removal cannot disappear between two observations.
-        for (;;)
+        if (observedDirectories.contains(directory)) return true;
+        if (directory.native().size() > pathLimit ||
+            directory.native().find(fs::path::value_type{}) != fs::path::string_type::npos) return false;
+        std::error_code error;
+        const bool exists = fs::exists(directory, error);
+        if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
+        if (exists)
         {
           if (!observe(directory)) return false;
-          std::error_code error;
-          if (fs::exists(directory, error) && !error) return true;
-          if (error && error != std::errc::no_such_file_or_directory && error != std::errc::not_a_directory) return false;
-          const auto parent = directory.parent_path();
-          if (parent.empty() || parent == directory) return false;
-          directory = parent;
         }
+        else
+        {
+          // A path such as missing/../header cannot have a leaf witness:
+          // lookup stops at the first missing component. Observe that ordered
+          // traversal and its existing parent instead of collapsing '..'.
+          // Ordinary missing locators keep their existing absence observation.
+          if (!bindings(directory)) return false;
+          const bool parent = std::any_of(directory.begin(), directory.end(),
+              [](const auto &component) { return component == ".."; });
+          if (!parent && !observe(directory)) return false;
+        }
+        // This memo belongs to one capture only. Every recorded witness is
+        // checked again around the independent second compiler probe.
+        if (observedDirectories.size() >= observationLimit) return false;
+        observedDirectories.insert(directory);
+        return true;
       };
       for (const auto &root : roots) if (!bindings(root) || !observeDirectory(root)) return false;
       std::uintmax_t bytes = 0;

@@ -15,6 +15,10 @@ namespace vix::engine::native
       const NativeToolchainIdentity &identity, NativeLanguage language);
   // Compiler-only probing establishes no standard-library or SDK ABI facts.
   enum class NativeToolchainProbeMode { standard_library, compiler_only };
+  // Required facts after backend admission. Windows final linkage can first
+  // use a compiler-only dialect probe before obtaining these runtime facts.
+  [[nodiscard]] NativeToolchainProbeMode native_toolchain_probe_mode(
+      const NativeSourcePlatform &platform, bool linkRequired, bool disableDefaultLibraries);
   // Admission using already observed compiler/SDK facts only. Successful
   // admission does not certify runtime deployment or execution; final links
   // must still observe and validate their actual runtime inputs.

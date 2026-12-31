@@ -1,6 +1,7 @@
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeDependencyBuild.hpp>
 #include <vix/engine/NativeWorkspace.hpp>
+#include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeRuntime.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
@@ -151,8 +152,25 @@ namespace
     }
   }
 }
-int main() try
+int main(int argc, char **argv) try
 {
+  for (const auto os : {n::NativeOperatingSystem::linux_, n::NativeOperatingSystem::windows,
+      n::NativeOperatingSystem::macos, n::NativeOperatingSystem::android, n::NativeOperatingSystem::wasi})
+  {
+    n::NativeSourcePlatform platform; platform.operatingSystem = os;
+    require(n::native_toolchain_probe_mode(platform, true, false) == n::NativeToolchainProbeMode::standard_library,
+        "a final target link did not require standard-library observations");
+    require(n::native_toolchain_probe_mode(platform, false, false) == (os == n::NativeOperatingSystem::linux_ ?
+        n::NativeToolchainProbeMode::standard_library : n::NativeToolchainProbeMode::compiler_only),
+        "an archive unexpectedly changed its normal observation contract");
+    require(n::native_toolchain_probe_mode(platform, true, true) ==
+        (os == n::NativeOperatingSystem::macos || os == n::NativeOperatingSystem::wasi ?
+            n::NativeToolchainProbeMode::compiler_only : n::NativeToolchainProbeMode::standard_library),
+        "runtime-free emission changed an unrelated backend's observation policy");
+  }
+  if (argc == 2 && std::string_view{argv[1]} == "--observation-policy")
+  { std::cout << "Native dependency observation policy: PASS\n"; return 0; }
+  require(argc == 1, "unexpected dependency build fixture argument");
   n::detail::CompilerToolQueryDirectory fixture; require(!fixture.path.empty(), "cannot create isolated dependency fixture");
   reuse(fixture.path / "static", false); reuse(fixture.path / "shared", true);
   std::cout << "Native dependency build: PASS\n";

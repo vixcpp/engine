@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeLinkInputPublication.hpp"
+#include "NativeObservationMerge.hpp"
 #include "NativeArtifactNaming.hpp"
 #include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
@@ -1648,8 +1649,7 @@ namespace vix::engine::native
       for (const auto &[path, expected] : toolchain->probeObservations)
       {
         if (toolFingerprints.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != expected) return false;
-        const auto [previous, inserted] = compilerObservations->emplace(path, expected);
-        if (!inserted && previous->second != expected) return false;
+        if (!detail::merge_native_path_observation(*compilerObservations, path, expected, toolFingerprints)) return false;
       }
       return true;
     };
@@ -1809,8 +1809,8 @@ namespace vix::engine::native
           }
           for (const auto &[path, expected] : tools.observations)
           {
-            const auto [previous, inserted] = compilerObservations->emplace(path, expected);
-            if ((!inserted && previous->second != expected) || compilerObservations->size() > detail::CompilerProbeInputs::observationLimit)
+            if (!detail::merge_native_path_observation(*compilerObservations, path, expected, toolFingerprints) ||
+                compilerObservations->size() > detail::CompilerProbeInputs::observationLimit)
               plan.issues.push_back("compiler execution tool changed during planning or exceeded its observation limit");
           }
         }
@@ -2669,8 +2669,7 @@ namespace vix::engine::native
         for (const auto &input : programs.inputs) plan.toolchainInputs.push_back(input);
         for (const auto &[path, expected] : programs.observations)
         {
-          const auto [prior, inserted] = compilerObservations->emplace(path, expected);
-          if (!inserted && prior->second != expected)
+          if (!detail::merge_native_path_observation(*compilerObservations, path, expected, toolFingerprints))
           { plan.issues.push_back("native MSVC linker toolset changed during planning"); return false; }
         }
         msvcLink.emplace();
@@ -2820,8 +2819,7 @@ namespace vix::engine::native
         }
         for (const auto &[path, expected] : runtime.observations)
         {
-          const auto [previous, inserted] = compilerObservations->emplace(path, expected);
-          if (!inserted && previous->second != expected)
+          if (!detail::merge_native_path_observation(*compilerObservations, path, expected, toolFingerprints))
           { plan.issues.push_back("target runtime search changed during planning"); return false; }
         }
       }
@@ -2912,8 +2910,7 @@ namespace vix::engine::native
         for (const auto &input : implicit.files) plan.toolchainInputs.push_back(input);
         for (const auto &[path, expected] : implicit.observations)
         {
-          const auto [prior, inserted] = compilerObservations->emplace(path, expected);
-          if (!inserted && prior->second != expected)
+          if (!detail::merge_native_path_observation(*compilerObservations, path, expected, toolFingerprints))
           { plan.issues.push_back("native MSVC implicit link input changed during planning"); return false; }
         }
       }

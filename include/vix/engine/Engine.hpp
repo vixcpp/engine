@@ -28,6 +28,11 @@ namespace vix::engine
     // Build a selected local library with the ordinary Engine, retaining its
     // complete publication/input observations for another resolved graph.
     [[nodiscard]] NativeLibraryBuildResult build_native_library(const NativeBuildRequest &request) const;
+    // Strengthen the observations when a dependent final build requires
+    // standard-library facts that an archive alone would not need. This never
+    // weakens a backend's mandatory compiler/SDK/runtime checks.
+    [[nodiscard]] NativeLibraryBuildResult build_native_library(const NativeBuildRequest &request,
+        bool requireStandardLibraryObservation) const;
     [[nodiscard]] NativeBuildResult check_native_compile_test(
         const NativeBuildRequest &request, const std::string &registration) const;
     // Owns the project lock and interruption scope. The borrowed-scope overload
@@ -49,7 +54,7 @@ namespace vix::engine
         const InterruptionScope &signals) const;
   private:
     NativeBuildResult build_impl(const NativeBuildRequest &, const std::optional<std::string> &compileTest,
-        bool localLibraryOnly = false) const;
+        bool localLibraryOnly = false, bool requireStandardLibraryObservation = false) const;
     ExecutionResult execute_impl(const Options &, const process::detail::SignalScope *) const;
     NativePlanExecution execute_native_plan_impl(const native::NativeBuildPlan &,
         const Options &, const process::detail::SignalScope *) const;

@@ -4,6 +4,9 @@
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeLinkOptions.hpp>
+#include <vix/engine/CompileCommands.hpp>
+#include <vix/engine/DependencyFile.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include "NativeEnvironmentValue.hpp"
 #include "NativeCompileCommand.hpp"
@@ -80,9 +83,13 @@ namespace vix::engine
     if (!selection.valid()) { fail(selection.issues.front()); return result; }
     const auto languages = n::native_source_languages(root.value->project, result.targets, request.target, roots, false, &platform);
     if (!languages.valid()) { fail(languages.issues.front()); return result; }
+    const auto *environment = request.environment ? &*request.environment : nullptr;
+    const bool requireStandardLibrary = n::native_toolchain_probe_mode(platform, languages.linkRequired,
+        n::native_disables_default_libraries(request.controls,
+            split_compile_command(n::native_environment_value(environment, "LDFLAGS").value_or("")))) ==
+        n::NativeToolchainProbeMode::standard_library;
     auto compiler = request.compiler; auto cCompiler = request.cCompiler;
     const auto resolve = [&](std::string &command, n::NativeLanguage language) {
-      const auto *environment = request.environment ? &*request.environment : nullptr;
       if (command.empty() && !environment) return true;
       if (!command.empty())
       {
@@ -115,6 +122,8 @@ namespace vix::engine
       if (!validation.valid()) { fail(validation.issues.front().message); return result; }
       NativeBuildRequest child = request;
       child.compiler = compiler; child.cCompiler = cCompiler;
+      if (!child.sysroot.empty()) child.sysroot = normalize_dependency_path(std::filesystem::absolute(request.projectRoot / child.sysroot));
+      if (!child.host.sysroot.empty()) child.host.sysroot = normalize_dependency_path(std::filesystem::absolute(request.projectRoot / child.host.sysroot));
       child.projectRoot = entry.sourceRoot; child.target = entry.localName;
       child.stateDirectory = stateOwners.at(entry.packageNodeId);
       child.clean = false; child.controls = {}; child.outputPath.reset(); child.sourceProject.reset();
@@ -156,7 +165,7 @@ namespace vix::engine
         }
         child.resolvedTargets.push_back(std::move(projected));
       }
-      auto built = engine.build_native_library(child);
+      auto built = engine.build_native_library(child, requireStandardLibrary);
       if (!built.success() || !built.library)
       {
         fail(built.diagnostic.empty() ? "native dependency library preparation failed" : built.diagnostic,
