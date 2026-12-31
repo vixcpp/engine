@@ -27,10 +27,64 @@ namespace
     std::ofstream stream(path, std::ios::binary); stream << bytes; stream.close();
     require(static_cast<bool>(stream), "cannot write native recipe fixture source");
   }
+  void windows_transcript_contract()
+  {
+    // Code-generation admission only: these paths do not exist, no MSVC tool
+    // or PowerShell is executed, and this is not Windows qualification.
+    b::Recipe recipe;
+    recipe.host = "windows-x86_64"; recipe.variant = "windows-render-fixture-only";
+    recipe.roots = {"tools", "sdk"};
+    recipe.sourceInputs = {{"@source@/not on disk.cpp", vix::engine::sha256_hex("fixture")}};
+    recipe.localInputs = {"@root:tools@/cl.exe", "@root:tools@/link.exe"};
+    b::Step compile;
+    compile.id = "compile"; compile.directory = "@source@"; compile.msvcArgumentFile = true; compile.machineOutput = true;
+    compile.arguments = {recipe.localInputs.front(), "/c", "/Fo@build@/objects/main.obj", "/sourceDependencies",
+        "@build@/objects/main.json", "/Tp@source@/not on disk.cpp", "/DUSER=\"'$(unexpected) @@source@@ \xCE\xA9'\""};
+    compile.outputs = {"objects/main.obj", "objects/main.json"};
+    compile.inheritEnvironment = false; compile.environment = {{"VIX_FIXTURE", "literal ' @@data"}};
+    b::Step link;
+    link.id = "link"; link.directory = "@source@"; link.dependencies = {compile.id};
+    link.msvcArgumentFile = true; link.machineOutput = true; link.linkImage = true;
+    link.arguments = {recipe.localInputs.back(), "@build@/objects/main.obj", "/OUT:@build@/app.exe"};
+    link.outputs = {"app.exe"}; recipe.steps = {compile, link}; recipe.artifacts = {"app.exe"};
+    b::RecipeProbe probe;
+    probe.step.id = "query"; probe.step.arguments = {recipe.localInputs.front(), "/?"};
+    probe.step.directory = "@source@"; probe.step.outputs = {"query/version"};
+    probe.expected = vix::engine::sha256_hex("compiler fixture evidence"); recipe.probes = {probe};
+    const auto rendered = b::render_stage0_entrypoint(recipe, "app.exe");
+    require(rendered.recipe.has_value(), rendered.issue);
+    require(rendered.dialect == b::Stage0Dialect::windows_powershell && rendered.posixShell.empty() &&
+        rendered.document() == rendered.windowsPowerShell, "Windows transcript did not retain its explicit dialect");
+    require(rendered.document().starts_with("\xef\xbb\xbf#requires -Version 5.1"), "Windows script lost its explicit UTF-8 BOM/host contract");
+    require(rendered.document().find("GetFinalPathNameByHandleW") != std::string_view::npos &&
+        rendered.document().find("CreateFileW") != std::string_view::npos,
+        "Windows transcript fell back to lexical path isolation");
+    require(rendered.document().find("WriteAllText($response, $body, [Text.UTF8Encoding]::new($true))") != std::string_view::npos &&
+        rendered.document().find("& $tool ('@' + $response)") != std::string_view::npos,
+        "Windows transcript lost its single-argument Unicode response transport");
+    require(rendered.document().find("Invoke-Expression") == std::string_view::npos &&
+        rendered.document().find("Set-ExecutionPolicy") == std::string_view::npos &&
+        rendered.document().find("Add-Type -") == std::string_view::npos,
+        "Windows transcript introduced shell evaluation, policy changes or a C# compiler");
+    require(rendered.document().find("literal '' @data") != std::string_view::npos,
+        "PowerShell environment data did not preserve apostrophes and literal root markers");
+    require(rendered.document().find(".bootstrap-complete") == std::string_view::npos,
+        "provisional Windows transcript could publish successful bootstrap evidence");
+    auto bad = recipe; bad.steps.front().msvcArgumentFile = false;
+    require(!b::render_stage0_entrypoint(bad, "app.exe").recipe, "Windows accepted unqualified native argument transport");
+    bad = recipe; bad.steps.front().arguments.push_back("@@external.rsp");
+    require(!b::render_stage0_entrypoint(bad, "app.exe").recipe, "Windows admitted an opaque nested response file");
+    require(!b::render_stage0_entrypoint(recipe, "missing.exe").recipe, "Stage 0 accepted an undeclared entry executable");
+    std::atomic<bool> stop{true}; b::LaunchOptions cancellation; cancellation.stopRequested = &stop;
+    const auto interrupted = b::render_stage0_entrypoint(recipe, "app.exe", cancellation);
+    require(!interrupted.recipe && interrupted.document().empty() && interrupted.cancelled,
+        "interrupted transcript rendering returned partial executable content");
+  }
 }
 
 int main(int argc, char **argv)
 {
+  windows_transcript_contract();
   require(argc == 1 || argc == 4, "expected CXX CC AUTHORIZED-TOOL-ROOT, or configured test compilers");
   const std::string compiler = argc == 4 ? argv[1] : VIX_ENGINE_TEST_COMPILER;
   const std::string cCompiler = argc == 4 ? argv[2] : VIX_ENGINE_TEST_C_COMPILER;
