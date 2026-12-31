@@ -179,6 +179,35 @@ does not publish packages. These candidate versions are independent of the Vix
 distribution version, and the additional Engine/Diagnostics APIs are not
 automatically included in the distribution SDK.
 
+The initial source candidates use `0.1.0` independently for Engine and
+Diagnostics and pin their declared foundation dependencies exactly. They are
+pre-release integration candidates, not published releases or a universal C++
+ABI promise. Consumers build them with their own compatible toolchain. Public
+entry points include `Engine.hpp`, native build requests/results and
+`Diagnostics.hpp`; headers under `detail/` and internal bootstrap wire formats
+remain implementation interfaces. Changing an exact foundation requirement
+requires preparing and qualifying a new candidate rather than substituting a
+different provider silently.
+
+The `tests/consumers` directory is a separate CMake project for an installed
+package prefix. It does not configure or link the CLI. Select `diagnostics`,
+`engine`, or `both` to check independent and combined consumption:
+
+```sh
+cmake -S tests/consumers -B consumer-build \
+  -DCMAKE_PREFIX_PATH=/absolute/path/to/package-prefix \
+  -DVIX_CONSUMER_KIND=both -DCMAKE_BUILD_TYPE=Release
+cmake --build consumer-build --parallel 2
+ctest --test-dir consumer-build --output-on-failure --parallel 1
+```
+
+The Engine consumer builds and executes a small mixed C/C++ project, checks
+unchanged reuse and header A-to-B-to-A restoration, and analyzes existing
+compiler and uncorroborated runtime evidence. Its fixture and build state belong
+to the consumer build directory. The Diagnostics-only consumer requires neither
+Engine nor its foundation libraries. These are targeted consumption tests;
+they do not establish qualification on unavailable platforms.
+
 `NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
 selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can
 be supplied independently of the host compiler:

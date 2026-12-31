@@ -39,6 +39,7 @@ sources = [
     "src/CompileCommands.cpp",
 ]
 includes = { public = ["include"] }
+uses = { public = ["diagnostics-headers"] }
 system = { private = ["threads"] }
 
 [[targets.platform-requirements]]
@@ -80,6 +81,13 @@ member = "env"
 target = "env-native"
 visibility = "private"
 
+# Native tool observation exposes the common diagnostic model in public types.
+# Bootstrap requires these headers without the evidence-analysis implementation.
+[[targets]]
+name = "diagnostics-headers"
+kind = "interface"
+includes = { interface = ["include"] }
+
 [[targets]]
 name = "diagnostics"
 kind = "static"
@@ -96,6 +104,7 @@ sources = [
     "src/diagnostics/SourceMap.cpp",
 ]
 includes = { public = ["include"] }
+uses = { public = ["diagnostics-headers"] }
 
 [[targets]]
 name = "engine"

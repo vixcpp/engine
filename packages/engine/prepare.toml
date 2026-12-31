@@ -7,6 +7,7 @@ primary-member = "engine"
 
 [external-targets]
 "engine::diagnostics" = "diagnostics/diagnostics"
+"engine::diagnostics-headers" = "diagnostics/diagnostics"
 "env::env" = "env/env"
 "env::env-native" = "env/env-native"
 "path::path" = "path/path"
