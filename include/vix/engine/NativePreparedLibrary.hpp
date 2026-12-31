@@ -24,6 +24,7 @@ namespace vix::engine::native
     std::optional<std::string> closedEnvironmentIdentity;
     std::optional<NativeSdkUsage> sdkUsage;
     std::vector<IncludeRequirement> generatedIncludes;
+    std::vector<CompileDefinitions> pathDefinitions;
     std::optional<NativeImportedRuntime> runtime;
     std::set<std::string> runtimeDirectoryAliases;
     std::vector<NativeBuildInputSnapshot> inputs;

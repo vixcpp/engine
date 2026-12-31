@@ -2,6 +2,7 @@
 #define VIX_ENGINE_NATIVE_PREPARED_LIBRARY_PROJECTION_HPP
 #include <vix/engine/NativePreparedLibrary.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeSourceSelection.hpp>
 #include "NativeCompileCommand.hpp"
 #include <algorithm>
 
@@ -69,6 +70,23 @@ namespace vix::engine::native::detail
           !contains(usage->managedRuntimes, sdk.managedRuntimes))
         return fail("publication SDK usage requirements differ");
     }
+    // Select source policy before constructing the internal imported view.
+    // Public manifest validation must continue to reject compile-only options
+    // on arbitrary prebuilt imports.
+    if (!target.platformRequirements.empty())
+    {
+      auto requirements = select_native_requirements(target,
+          native_source_platform_from_compiler_target(tools->compilerTarget), entry.projectFormat);
+      if (!requirements.valid())
+      { issues.insert(issues.end(), requirements.issues.begin(), requirements.issues.end()); return false; }
+      target = std::move(*requirements.target);
+    }
+    const auto removePrivate = [](auto &requirements) {
+      std::erase_if(requirements, [](const auto &group) { return group.visibility == UsageVisibility::private_; });
+    };
+    removePrivate(target.includes); removePrivate(target.definitions); removePrivate(target.compileRequirements);
+    target.definitions.insert(target.definitions.end(), data.pathDefinitions.begin(), data.pathDefinitions.end());
+    target.pathDefinitions.clear(); target.artifactUses.clear();
     target.sources.clear(); target.sourceGroups.clear(); target.configuredSources.clear();
     target.configuredHeaders.clear(); target.generatedSources.clear(); target.generatedIncludes.clear(); target.generatorUses.clear();
     target.artifact = native_command_path(data.linkFile); target.platformArtifacts.clear();

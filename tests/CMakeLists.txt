@@ -217,6 +217,13 @@ if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows|Darwin)$" AND
   target_link_libraries(vix_engine_native_prepared_library_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_prepared_library_tests COMMAND vix_engine_native_prepared_library_tests)
   set_tests_properties(vix_engine_native_prepared_library_tests PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+  add_executable(vix_engine_native_prepared_usage_tests NativePreparedUsageTests.cpp)
+  target_compile_definitions(vix_engine_native_prepared_usage_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_PREPARED_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_prepared_usage_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_prepared_usage_tests COMMAND vix_engine_native_prepared_usage_tests)
+  set_tests_properties(vix_engine_native_prepared_usage_tests PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
 endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

@@ -371,7 +371,7 @@ namespace vix::engine
     }
     auto observed = request;
     observed.controls.retainInputSnapshots = true;
-    static_cast<NativeBuildResult &>(result) = build(observed);
+    static_cast<NativeBuildResult &>(result) = build_impl(observed, std::nullopt, true);
     if (!result.success()) return result;
     const auto reject = [&](std::string message, ExecutionStatus status = ExecutionStatus::Failed, int code = 1) {
       result.published = false; result.verifiedInputSnapshots.clear();
@@ -400,6 +400,10 @@ namespace vix::engine
     data.sdkUsage = result.plan.sdkUsage;
     data.language = result.plan.minimumCxxStandards.contains(artifact->target) ? native::NativeLanguage::cxx : native::NativeLanguage::c;
     data.inputs = result.verifiedInputSnapshots;
+    if (const auto definitions = result.plan.resolvedPathDefinitions.find(artifact->target);
+        definitions != result.plan.resolvedPathDefinitions.end())
+      for (const auto &group : definitions->second)
+        if (group.visibility != native::UsageVisibility::private_) data.pathDefinitions.push_back(group);
     if (const auto generated = result.preparation.inputs.targets.find(artifact->target);
         generated != result.preparation.inputs.targets.end())
       for (const auto &include : generated->second.includes)
@@ -485,7 +489,8 @@ namespace vix::engine
   NativeBuildResult Engine::check_native_compile_test(const NativeBuildRequest &request, const std::string &registration) const
   { return build_impl(request, registration); }
 
-  NativeBuildResult Engine::build_impl(const NativeBuildRequest &request, const std::optional<std::string> &compileTestName) const
+  NativeBuildResult Engine::build_impl(const NativeBuildRequest &request, const std::optional<std::string> &compileTestName,
+      bool localLibraryOnly) const
   {
     auto outcome = [&]() -> NativeBuildResult
     {
@@ -575,6 +580,18 @@ namespace vix::engine
             native::ConditionalInputAvailability::deferred_to_native_plan);
         if (!paths.valid())
         { constraint_failure(result, paths); return result; }
+      }
+      if (localLibraryOnly)
+      {
+        const auto library = std::find_if(result.project.targets.begin(), result.project.targets.end(),
+            [&](const auto &target) { return request.target && target.name == *request.target; });
+        if (library == result.project.targets.end() || native::native_target_is_imported(*library) ||
+            (library->kind != native::TargetKind::static_library && library->kind != native::TargetKind::shared_library))
+        {
+          fail(result, "prepared native libraries require a selected static/shared target owned by the source project",
+              ExecutionStatus::Unsupported, 2);
+          return result;
+        }
       }
       if (!request.resolvedTargets.empty() && request.resolvedManifestIdentity != documentIdentity)
       { fail(result, "resolved native dependencies do not match the current root manifest"); return result; }

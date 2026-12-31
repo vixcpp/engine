@@ -1334,6 +1334,31 @@ timeout-ms = 180000
 run-serial = true
 
 [[targets]]
+name = "native-prepared-usage-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativePreparedUsageTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
+[[targets.path-definitions]]
+name = "VIX_ENGINE_TEST_C_COMPILER"
+tool = "c"
+visibility = "private"
+
+[[tests]]
+name = "native-prepared-usage-tests"
+target = "native-prepared-usage-tests"
+when = { os = ["linux", "windows", "macos"] }
+timeout-ms = 180000
+run-serial = true
+
+[[targets]]
 name = "native-verified-input-tests"
 kind = "executable"
 default-build = false

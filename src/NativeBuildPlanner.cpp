@@ -1551,6 +1551,7 @@ namespace vix::engine::native
         if (location.empty()) { plan.issues.push_back("selected tool path is unavailable: " + name + "." + reference.name); return plan; }
         pathDefinitions[name].push_back({reference.visibility, {reference.name + "=" + detail::native_path_literal(location)}});
       }
+    if (controls.retainInputSnapshots) plan.resolvedPathDefinitions = pathDefinitions;
 
     std::error_code ec;
     fs::create_directories(plan.buildRoot, ec);
@@ -3288,17 +3289,23 @@ namespace vix::engine::native
     { invalid.issues.emplace_back("native project has no buildable targets"); return invalid; }
     std::set<std::string> preparedSelection;
     std::map<std::string, std::shared_ptr<const NativePreparedLibrary>> preparedLibraries;
-    if (role == NativeBuildRole::target && std::any_of(graph.begin(), graph.end(), [](const auto &entry) { return entry.preparedLibrary != nullptr; }))
+    std::set<std::string> preparedNames;
+    if (role == NativeBuildRole::target)
+      for (const auto &entry : graph) if (entry.preparedLibrary) preparedNames.insert(entry.buildName);
+    if (!preparedNames.empty())
     {
       auto bound = resolve_native_target_bindings(graph);
       if (!bound.valid()) { invalid.issues = std::move(bound.issues); return invalid; }
       for (auto &target : bound.targets)
+      {
+        if (preparedNames.contains(target.name)) { target.pathDefinitions.clear(); target.artifactUses.clear(); }
         if (!target.artifactUses.empty())
         {
           auto selected = select_native_artifact_uses(target, pathPlatform);
           if (!selected.valid()) { invalid.issues = std::move(selected.issues); return invalid; }
           target = std::move(*selected.target);
         }
+      }
       const NativeBuildControls defaults;
       const auto selected = resolve_targets(bound.targets, requestedTarget, roots,
           !compileTest && native_emission_requires_final_artifact(controls ? *controls : defaults));

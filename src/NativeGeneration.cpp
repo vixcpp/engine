@@ -247,6 +247,7 @@ namespace vix::engine::native
         fail("native target has generated references without its source owner's catalog: " + entry.buildName);
       auto target = entry.target; target.name = entry.buildName; target.uses = entry.resolvedUses;
       if (!artifactBindings.apply(entry, target, result.selection.issues)) return result;
+      if (entry.preparedLibrary) { target.pathDefinitions.clear(); target.artifactUses.clear(); }
       if (!target.artifactUses.empty())
       {
         auto projected = select_native_artifact_uses(target, targetPlatform ? *targetPlatform : native_host_source_platform());
@@ -354,7 +355,7 @@ namespace vix::engine::native
           { fail("host executables cannot be consumed as linkage dependencies: " + use.target); return result; }
           node.uses.push_back({use.visibility, targetId(role, use.target)});
         }
-        if (role == NativeBuildRole::host || materializeTargetArtifacts)
+        if (role == NativeBuildRole::host || (materializeTargetArtifacts && !entry.preparedLibrary))
         {
           const auto pathCount = static_cast<std::size_t>(std::count_if(entry.target.pathDefinitions.begin(), entry.target.pathDefinitions.end(),
               [](const auto &reference) { return !reference.target.empty(); }));

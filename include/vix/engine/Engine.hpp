@@ -48,7 +48,8 @@ namespace vix::engine
         const native::NativeBuildPlan &plan, const Options &options,
         const InterruptionScope &signals) const;
   private:
-    NativeBuildResult build_impl(const NativeBuildRequest &, const std::optional<std::string> &compileTest) const;
+    NativeBuildResult build_impl(const NativeBuildRequest &, const std::optional<std::string> &compileTest,
+        bool localLibraryOnly = false) const;
     ExecutionResult execute_impl(const Options &, const process::detail::SignalScope *) const;
     NativePlanExecution execute_native_plan_impl(const native::NativeBuildPlan &,
         const Options &, const process::detail::SignalScope *) const;

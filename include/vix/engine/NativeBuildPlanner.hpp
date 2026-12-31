@@ -213,6 +213,9 @@ namespace vix::engine::native
     std::map<std::string, CxxStandard> minimumCxxStandards;
     std::map<std::string, CStandard> minimumCStandards; // Only targets compiling C.
     std::map<std::string, NativeCompileOptions> compileRequirements;
+    // Requested producer evidence retains the actual path-valued definitions;
+    // dependent builds must not resolve them against a different build root.
+    std::map<std::string, std::vector<CompileDefinitions>> resolvedPathDefinitions;
     struct ConfiguredFileOutput
     {
       std::string target;
