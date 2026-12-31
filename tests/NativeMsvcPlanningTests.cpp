@@ -148,6 +148,28 @@ int engine_test_main(int argc, char **argv)
       }
       require(fs::exists(build / "app.exe.pdb") == (std::string_view{profile} == "debug"), "PDB publication does not match the requested profile");
       auto warm = makePlan(); require(warm.valid() && warm.tasks.empty(), warm.issues.empty() ? "unchanged MSVC graph performed new work" : warm.issues.front());
+      for (const auto &artifact : warm.artifacts)
+      {
+        const auto cold = std::find_if(first.artifacts.begin(), first.artifacts.end(),
+            [&](const auto &other) { return other.target == artifact.target; });
+        require(cold != first.artifacts.end() && cold->linkFile == artifact.linkFile &&
+            cold->associatedFiles.size() == artifact.associatedFiles.size(),
+            "warm MSVC output descriptions differ from the successful cold plan");
+        const auto link = artifact.kind == n::TargetKind::shared_library ?
+            fs::path{artifact.path}.concat(".lib") : artifact.path;
+        require(artifact.linkFile == link, "MSVC output omitted its actual link operand");
+        for (std::size_t index = 0; index < artifact.associatedFiles.size(); ++index)
+        {
+          const auto &file = artifact.associatedFiles[index];
+          const auto &original = cold->associatedFiles[index];
+          require(file.path == original.path && file.kind == original.kind && file.symbolicTarget == original.symbolicTarget &&
+              fs::is_regular_file(file.path), "MSVC associated output was lost or misidentified on a warm plan");
+        }
+        require(std::any_of(artifact.associatedFiles.begin(), artifact.associatedFiles.end(), [](const auto &file) {
+          return file.kind == n::NativeAssociatedArtifactKind::debug_database;
+        }) == (std::string_view{profile} == "debug" && artifact.kind != n::TargetKind::static_library),
+            "MSVC debug database description has an incorrect target/profile scope");
+      }
       const auto headerTime = fs::last_write_time(owner / "value.h");
       write(owner / "value.h", "#define VALUE 42\n"); fs::last_write_time(owner / "value.h", headerTime);
       auto changed = makePlan(); run(changed);

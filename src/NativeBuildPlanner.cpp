@@ -2075,6 +2075,7 @@ namespace vix::engine::native
         dirtyTargets[name] = false;
         cxxObjects[name] = target.language.value_or(NativeLanguage::cxx) == NativeLanguage::cxx;
         plan.artifacts.push_back({name, target.kind, input, true, role});
+        plan.artifacts.back().linkFile = input;
         emit(NativeArtifactKind::artifact, input, {}, {}, target.runtime ? "verified imported shared library" : "imported native archive");
         return true;
       }
@@ -2899,6 +2900,13 @@ namespace vix::engine::native
           { plan.issues.push_back("target runtime search changed during planning"); return false; }
         }
       }
+      // Retain the backend's stable output set before staging rewrites or
+      // publication moves it. Warm plans expose exactly the same declarations.
+      const auto stableLinkFile = msvcLink && msvcLink->importLibrary ? *msvcLink->importLibrary : targetOutput;
+      std::vector<NativePlannedArtifact::AssociatedFile> artifactFiles;
+      artifactFiles.reserve(additionalOutputs.size());
+      for (const auto &output : additionalOutputs)
+        artifactFiles.push_back({output.finalPath, output.kind, output.symbolicTarget});
       auto signatureParts = linkArgv;
       if (!targetRuntimeIdentity.empty()) signatureParts.push_back(targetRuntimeIdentity);
       if (!msvcProgramIdentity.empty()) signatureParts.push_back(msvcProgramIdentity);
@@ -3146,6 +3154,8 @@ namespace vix::engine::native
           target.kind == TargetKind::static_library)
       {
         NativePlannedArtifact artifact{name, target.kind, targetOutput};
+        artifact.linkFile = stableLinkFile;
+        artifact.associatedFiles = std::move(artifactFiles);
         for (const auto &alias : artifactNames.at(name).aliases) artifact.aliases.push_back(plan.buildRoot / alias);
         if (msvc && !importedRuntimeDirectory.empty()) artifact.runtimeLibraryDirectories.push_back(importedRuntimeDirectory);
         plan.artifacts.push_back(std::move(artifact));

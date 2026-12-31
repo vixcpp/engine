@@ -267,6 +267,8 @@ uses=[{target="A",visibility="public"},{target="B",visibility="private"},{target
   const auto dynamic = engine.build_native_library(dynamicRequest); check(dynamic);
   require(dynamic.library && dynamic.library->data().runtime, "shared SDK fixture has no validated runtime descriptor");
   const auto &dynamicData = dynamic.library->data();
+  require(!dynamicData.artifact.linkFile.empty() && dynamicData.linkFile == dynamicData.artifact.linkFile,
+      "prepared shared library did not use the planner's actual link operand");
   fs::copy_file(dynamicData.linkFile, sdk / "lib" / dynamicData.linkFile.filename());
   std::string runtime = "runtime={name='" + dynamicData.runtime->name + "',system=[";
   for (const auto &name : dynamicData.runtime->system)

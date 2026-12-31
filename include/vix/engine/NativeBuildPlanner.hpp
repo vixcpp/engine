@@ -111,6 +111,12 @@ namespace vix::engine::native
 
   struct NativePlannedArtifact
   {
+    struct AssociatedFile
+    {
+      std::filesystem::path path;
+      NativeAssociatedArtifactKind kind{NativeAssociatedArtifactKind::regular_file};
+      std::optional<std::filesystem::path> symbolicTarget{};
+    };
     std::string target;
     TargetKind kind{TargetKind::executable};
     std::filesystem::path path;
@@ -122,6 +128,12 @@ namespace vix::engine::native
     // Child-only loader search directories. A frontend executes host artifacts
     // with these directories; cross builds do not imply host execution.
     std::vector<std::filesystem::path> runtimeLibraryDirectories{};
+    // Exact backend-selected names, also on unchanged plans. These are output
+    // declarations, not existence/content certificates. Consumers must retain
+    // and revalidate successful build evidence before packaging the files.
+    // A Windows DLL uses its distinct, potentially absent import library.
+    std::filesystem::path linkFile{};
+    std::vector<AssociatedFile> associatedFiles{};
   };
 
   struct NativeBuildPlan

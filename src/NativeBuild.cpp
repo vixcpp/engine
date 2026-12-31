@@ -406,7 +406,9 @@ namespace vix::engine
     }
     native::NativePreparedLibraryData data;
     data.sourceRoot = result.plan.projectRoot; data.localName = declaration->name;
-    data.artifact = *artifact; data.linkFile = artifact->path;
+    data.artifact = *artifact; data.linkFile = artifact->linkFile;
+    if (data.linkFile.empty())
+    { reject("published native library lacks its backend-selected link operand"); return result; }
     data.profile = request.profile; data.diagnosticMode = request.diagnosticMode;
     data.toolchain = result.context.toolchain;
     if (request.environment) data.closedEnvironmentIdentity = request.environment->identity();
@@ -474,10 +476,6 @@ namespace vix::engine
           imported.system.push_back(*key);
       if (platform.operatingSystem == native::NativeOperatingSystem::windows)
       {
-        // The planner owns this associated-output naming contract, including
-        // unchanged builds where no new publication task is necessary.
-        const auto names = native::detail::native_artifact_names(*declaration, *platform.operatingSystem);
-        data.linkFile = result.plan.buildRoot / native::detail::native_environment_path(names.primary + ".lib");
         imported.file = native::detail::native_command_path(artifact->path);
       }
       data.runtime = std::move(imported);
