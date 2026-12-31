@@ -1579,6 +1579,10 @@ namespace vix::engine::native
     std::set<fs::path> generatedContentFiles;
     for (const auto &files : plan.generatedFileSets)
       for (const auto &file : files->files) generatedContentFiles.insert(files->directory / fs::path{file.name});
+    // Configured files are also owned, content-verified generated inputs. A
+    // replacement timestamp must not invalidate an already verified cache hit.
+    for (const auto &header : plan.configuredHeaders) generatedContentFiles.insert(header.path);
+    for (const auto &source : plan.configuredSources) generatedContentFiles.insert(source.path);
     std::set<fs::path> generatedSourcePaths;
     for (const auto &source : plan.configuredSources) generatedSourcePaths.insert(source.path);
     for (const auto &source : plan.generatedSources) generatedSourcePaths.insert(source.path);

@@ -197,7 +197,7 @@ kind="compile-pass"
     write(root / "missing-template.in", "@UNKNOWN_IN_AN_UNSELECTED_TARGET@\n");
     write(root / "main.cpp", "int value();int extra();int main(){return value()+extra();}\n");
     write(root / "extra.cpp", "int extra(){return 0;}\n");
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
     Engine engine;
     const auto before = engine.build(request); check(before);
     require(before.plan.configuredSources.size() == 1 && before.plan.configuredHeaders.empty() && before.plan.configuredSources.front().written,
@@ -347,7 +347,7 @@ values={VALUE="42"}
     write(root / "main.cpp", "#include <value.h>\nint main(){return value();}\n");
     write(root / "value.in", "#include <value.h>\n#if defined(__cplusplus) || __STDC_VERSION__ != 201112L\n#error wrong_generated_c_language\n#endif\nint value(void){return @VALUE@;}\n");
     write(root / "main.in", "#if defined(__cplusplus) || __STDC_VERSION__ != 201112L\n#error wrong_generated_c_only_language\n#endif\nint main(void){return @VALUE@;}\n");
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER;
     request.cCompiler = VIX_ENGINE_TEST_C_COMPILER; request.profile = "release";
     Engine engine;
     const auto mixed = engine.build(request); check(mixed);
@@ -370,7 +370,7 @@ values={VALUE="42"}
     write(root / "configuration.in", "#pragma once\ninline constexpr int value=@VALUE@;\n");
     write(root / "unused.in", "@UNDECLARED_IN_AN_UNSELECTED_TARGET@\n");
     write(root / "main.cpp", "#include <public/value.hpp>\nint main(){return value;}\n");
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
     Engine engine;
     const auto before = engine.build(request); check(before);
     require(before.plan.configuredHeaders.size() == 1 && before.plan.configuredHeaders.front().written,
@@ -389,6 +389,20 @@ values={VALUE="42"}
     const auto warm = engine.build(request); check(warm);
     require(warm.plan.tasks.empty() && !warm.plan.configuredHeaders.front().written && fs::last_write_time(header) == date,
         "unchanged configuration rewrote a header or started build work");
+    // Comments change the generated dependency, but not the compiled object's
+    // bytes. Restoring an already matching cached object must not turn a newer
+    // owned header timestamp into an unnecessary compile/link operation.
+    const auto originalTemplate = std::string{"#pragma once\ninline constexpr int value=@VALUE@;\n"};
+    const auto originalArtifact = sha256_file(executable);
+    for (const auto *comment : {"// first generated comment\n", "// second generated comment\n", ""})
+    {
+      write(root / "configuration.in", originalTemplate + comment);
+      const auto commented = engine.build(request); check(commented); run(41);
+      require(commented.plan.configuredHeaders.front().written, "changed generated comment was not published");
+      require(sha256_file(executable) == originalArtifact, "a comment-only generated header changed the executable");
+      if (*comment == '\0')
+        require(commented.plan.tasks.empty(), "restoring identical cached object bytes recompiled a configured header consumer");
+    }
     for (const auto value : {42, 41, 42})
     {
       auto current = manifest;
@@ -518,7 +532,7 @@ values={NAME="exposed",NUMBER="7"}
       project += "[[targets.configured-headers]]\ninput=\"" + name + ".in\"\noutput=\"" + name + ".hpp\"\nvisibility=\"interface\"\n";
     }
     write(root / "vix.toml", project);
-    NativeBuildRequest request;
+    NativeBuildRequest request; request.jobs = 1;
     request.projectRoot = root; request.profile = "release"; request.target = "headers";
     request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
     const auto built = Engine{}.build(request); check(built);
@@ -546,7 +560,7 @@ values={VALUE="41"}
 )");
     write(root / "settings.in", "#define VALUE @VALUE@\r\n");
     write(root / "main.c", "#include <settings.h>\nint main(void){return VALUE;}\n");
-    NativeBuildRequest request;
+    NativeBuildRequest request; request.jobs = 1;
     request.projectRoot = root; request.profile = "release";
     request.compiler = "/vix-cxx-must-not-be-used";
     request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
@@ -564,7 +578,7 @@ values={VALUE="41"}
     write(root / "configuration.in", "#pragma once\ninline constexpr int value=@VALUE@;\n");
     write(root / "unused.in", "@UNUSED@\n");
     write(root / "main.cpp", "#include <public/value.hpp>\nint main(){return value;}\n");
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
     std::promise<void> start;
     const auto gate = start.get_future().share();
     auto first = std::async(std::launch::async, [&] { gate.wait(); return Engine{}.build(request); });
@@ -584,7 +598,7 @@ values={VALUE="41"}
     write(root / "unused.in", "@UNUSED@\n");
     write(root / "main.cpp", "#include <public/value.hpp>\nint main(){return value;}\n");
     write(root / "mutation-observed", "no");
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = compiler; request.profile = "release";
+    NativeBuildRequest request; request.jobs = 1; request.projectRoot = root; request.compiler = compiler; request.profile = "release";
     Engine engine;
     const auto baseline = engine.build(request); check(baseline);
     const auto executable = baseline.plan.artifacts.front().path;
@@ -645,9 +659,15 @@ int main(int argc, char **argv)
         write(*(source + 1), "int value(){return 99;}\n");
     }
     process::Command command; command.argv = {VIX_ENGINE_TEST_COMPILER};
+    command.mergeStdErr = false;
     command.argv.insert(command.argv.end(), arguments.begin(), arguments.end());
-    const auto result = process::execute(command);
-    std::cout << result.output; return result.exitCode;
+    // Preserve the real driver's stream provenance: toolchain qualification
+    // consumes verbose include-search evidence from stderr, macros from stdout.
+    const auto result = process::observe(command);
+    std::cout << result.stdoutEvidence;
+    std::cerr << result.stderrEvidence;
+    return result.started && result.evidenceComplete && result.captureComplete && result.inputComplete
+        ? result.exitCode : 222;
   }
 #else
   (void)argc; (void)argv;
