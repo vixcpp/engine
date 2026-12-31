@@ -41,6 +41,7 @@ namespace vix::engine::bootstrap
       std::map<std::string, std::string> files, directories;
       std::map<std::string, std::string> dependencyEvidence;
       std::set<fs::path> walked;
+      std::set<fs::path> probeObjects;
       std::map<fs::path, std::string> nativeWitnesses;
       InputFingerprintSession access;
       std::size_t nativeWitnessBytes{0};
@@ -245,12 +246,17 @@ namespace vix::engine::bootstrap
         if (!stream.read(text.data(), static_cast<std::streamsize>(text.size())) ||
             stream.peek() != std::char_traits<char>::eof() || stream.bad())
           reject("bootstrap compiler dependency report changed during its bounded read");
-        const auto parsed = parse_dependency_file_text(text, reportPath);
+        const bool msvc = probe.kind == RecipeProbeKind::msvc_dependencies;
+        std::string issue;
+        const auto format = msvc ? CompilerDependencyFormat::msvc_source_dependencies : CompilerDependencyFormat::make;
+        const auto object = operation / path_from_utf8(probe.dependencyTarget);
+        const auto parsed = parse_compiler_dependency_file_text(text, format, object, issue, reportPath);
         std::vector<fs::path> reported;
-        if (!parsed || !parsed_dependency_file_matches(*parsed, physical(probe.source),
-            operation / path_from_utf8(probe.dependencyTarget), reported) || reported.size() > maximum_entries)
+        if (!parsed || !parsed_compiler_dependency_file_matches(*parsed, format, physical(probe.source),
+            object, reported, issue) || reported.size() > maximum_entries)
           reject("bootstrap compiler dependency evidence does not match its declared source and output");
-        const auto search = native::detail::compiler_include_search(ran.stderrEvidence);
+        const auto search = msvc ? std::optional{native::detail::CompilerIncludeSearch{}} :
+            native::detail::compiler_include_search(ran.stderrEvidence);
         if (!search) reject("bootstrap compiler did not provide complete include-search evidence");
         const auto working = physical(probe.step.directory);
         std::string evidence;
@@ -297,8 +303,18 @@ namespace vix::engine::bootstrap
         if (!observed.issue.empty()) reject(observed.issue);
         check_native();
         std::string evidence;
+        const auto transient = [&](const fs::path &path) {
+          if (!inside(path, operation)) return false;
+          if (probeObjects.contains(path) || (fs::is_directory(path) &&
+              std::any_of(probeObjects.begin(), probeObjects.end(), [&](const auto &object) { return inside(object, path); }))) return true;
+          reject("bootstrap native input unexpectedly refers to private query state: " + path_to_utf8(path));
+        };
         for (const auto &[path, expected] : observed.witnesses)
         {
+          // MSVC runtime observation consumes COFF objects produced by the
+          // declared compatibility probes. Their lifetime belongs to this
+          // query operation, not to the subsequent build's input closure.
+          if (transient(path)) continue;
           const auto bytes = path_to_utf8(path).size() + expected.size();
           if (!nativeWitnesses.contains(path))
           {
@@ -328,6 +344,7 @@ namespace vix::engine::bootstrap
         }
         for (const auto &input : observed.files)
         {
+          if (transient(input.path)) continue;
           if (input.expectAbsent) lookup(input.path, true);
           else
           {
@@ -396,7 +413,7 @@ namespace vix::engine::bootstrap
             reject("local toolchain selected a different bootstrap executable");
         }
         else dependencies(probe, ran, initial);
-        if (probe.kind != RecipeProbeKind::make_dependencies)
+        if (probe.kind != RecipeProbeKind::make_dependencies && probe.kind != RecipeProbeKind::msvc_dependencies)
         {
           if (resolved.outputs.size() != 1) reject("bootstrap text query requires one declared evidence output");
           std::ofstream stream(operation / path_from_utf8(resolved.outputs.front()), std::ios::binary);
@@ -488,6 +505,9 @@ namespace vix::engine::bootstrap
       for (const auto &probe : recipe.probes) ordered.push_back(state.step(probe.step));
       ordered.insert(ordered.end(), admission.steps.begin(), admission.steps.end()); admission.steps = std::move(ordered);
       if (!encode(admission, issue)) reject(issue);
+      for (const auto &probe : recipe.probes)
+        if (probe.kind == RecipeProbeKind::msvc_dependencies)
+          state.probeObjects.insert(state.operation / path_from_utf8(probe.dependencyTarget));
       for (const auto &step : admission.steps)
         for (const auto &output : step.outputs)
         {

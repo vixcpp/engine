@@ -102,6 +102,17 @@ namespace vix::engine::detail
     try { return inspect(task).issue; }
     catch (const fs::filesystem_error &) { return "native linker input paths require representable UTF-8"; }
   }
+  std::optional<std::vector<std::string>> native_link_input_task_options(const BuildTask &task, std::string &issue)
+  {
+    try
+    {
+      auto command = inspect(task); issue = std::move(command.issue);
+      if (!issue.empty()) return std::nullopt;
+      return std::move(command.tuning);
+    }
+    catch (const fs::filesystem_error &)
+    { issue = "native linker input paths require representable UTF-8"; return std::nullopt; }
+  }
   std::string native_link_input_task_identity(const BuildTask &task)
   {
     const auto configuration = build_task_configuration_hash(task);

@@ -6,6 +6,9 @@
 #include <vix/engine/ToolIdentity.hpp>
 #include "NativeLtoTools.hpp"
 #include "NativeDriverLinkInputs.hpp"
+#include "MsvcNativeLinkInputs.hpp"
+#include "MsvcCompilerProbe.hpp"
+#include "NativeLinker.hpp"
 #include <map>
 
 namespace vix::engine::bootstrap::native_inputs
@@ -50,29 +53,49 @@ namespace vix::engine::bootstrap::native_inputs
     };
     for (const auto &[path, hash] : result.toolchain.probeInputHashes)
       result.files.push_back({path, hash});
-    const auto tools = native::detail::observe_native_driver_tools(compiler, language, working, request.toolOptions,
-        request.linking, request.interprocedural, request.compilerFamily, request.compilerTarget, &options, &inputs,
+    const bool msvc = request.compilerFamily == "msvc";
+    const auto tools = native::detail::observe_native_driver_tools(compiler, language, working,
+        msvc ? std::vector<std::string>{} : request.toolOptions,
+        msvc ? false : request.linking, request.interprocedural, request.compilerFamily, request.compilerTarget, &options, &inputs,
         environment, sysroot, native::NativeArtifactKind::object);
     if (!tools.valid() || !retain(tools.observations))
     { result.issue = tools.issue.empty() ? "bootstrap execution tools changed during observation" : tools.issue; return result; }
     result.files.insert(result.files.end(), tools.inputs.begin(), tools.inputs.end());
     if (request.linking)
     {
-      if (request.compilerFamily == "msvc")
-      { result.issue = "bootstrap native-input link proof requires a qualified GNU-compatible driver profile"; return result; }
-      std::map<fs::path, std::string> linkerWitnesses;
-      const auto linker = linker_file_identity(compiler, request.linkerSelection, request.toolOptions, &options,
-          working, environment, &inputs, &linkerWitnesses, true, request.compilerTarget, LinkerIdentityEvidence::driver_command);
-      if (linker.starts_with("unresolved") || linker.starts_with("unreadable") ||
-          linker.starts_with("unstable-or-unreadable") || !retain(linkerWitnesses))
-      { result.issue = "cannot retain stable bootstrap linker observations"; return result; }
       std::vector<fs::path> operands;
       for (const auto &operand : request.operands) operands.push_back(path_from_utf8(operand));
-      const auto runtime = native::detail::observe_native_driver_link_inputs(command, operands, working,
-          native::native_source_platform_from_compiler_target(request.compilerTarget), inputs, &options, environment);
-      if (!runtime.valid() || !retain(runtime.observations))
-      { result.issue = runtime.issue.empty() ? "bootstrap runtime inputs changed during observation" : runtime.issue; return result; }
-      result.files.insert(result.files.end(), runtime.files.begin(), runtime.files.end());
+      if (msvc)
+      {
+        const auto linker = native::detail::resolve_native_msvc_linker(path_from_utf8(compiler), request.compilerTarget,
+            working, environment, request.compilerFamily);
+        if (!linker || path_to_utf8(*linker) != request.linkerSelection)
+        { result.issue = "bootstrap MSVC linker differs from the explicitly selected local toolset"; return result; }
+        const auto programs = native::detail::observe_msvc_linker_programs(*linker, inputs, true);
+        if (!programs.valid() || !retain(programs.observations))
+        { result.issue = programs.issue.empty() ? "bootstrap MSVC linker toolset changed" : programs.issue; return result; }
+        result.files.insert(result.files.end(), programs.inputs.begin(), programs.inputs.end());
+        const auto runtime = native::detail::observe_msvc_native_link_inputs(operands, working,
+            native::native_source_platform_from_compiler_target(request.compilerTarget), request.toolOptions,
+            inputs, environment, &options, linker->parent_path());
+        if (!runtime.valid() || !retain(runtime.observations))
+        { result.issue = runtime.issue.empty() ? "bootstrap MSVC runtime inputs changed" : runtime.issue; return result; }
+        result.files.insert(result.files.end(), runtime.files.begin(), runtime.files.end());
+      }
+      else
+      {
+        std::map<fs::path, std::string> linkerWitnesses;
+        const auto linker = linker_file_identity(compiler, request.linkerSelection, request.toolOptions, &options,
+            working, environment, &inputs, &linkerWitnesses, true, request.compilerTarget, LinkerIdentityEvidence::driver_command);
+        if (linker.starts_with("unresolved") || linker.starts_with("unreadable") ||
+            linker.starts_with("unstable-or-unreadable") || !retain(linkerWitnesses))
+        { result.issue = "cannot retain stable bootstrap linker observations"; return result; }
+        const auto runtime = native::detail::observe_native_driver_link_inputs(command, operands, working,
+            native::native_source_platform_from_compiler_target(request.compilerTarget), inputs, &options, environment);
+        if (!runtime.valid() || !retain(runtime.observations))
+        { result.issue = runtime.issue.empty() ? "bootstrap runtime inputs changed during observation" : runtime.issue; return result; }
+        result.files.insert(result.files.end(), runtime.files.begin(), runtime.files.end());
+      }
     }
     for (const auto &[path, expected] : result.witnesses)
       if (inputs.file_observation_identity(path, !expected.starts_with("native-file-binding-v1:")) != std::optional{expected})

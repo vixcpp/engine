@@ -176,12 +176,15 @@ namespace vix::engine::bootstrap
           if (!inputs.contains(probe.expected) || !local_locator(probe.expected, false, roots) ||
               !probe.source.empty() || !probe.dependencyTarget.empty()) return "invalid bootstrap recipe executable probe";
         }
-        else if (probe.kind == RecipeProbeKind::make_dependencies)
+        else if (probe.kind == RecipeProbeKind::make_dependencies || probe.kind == RecipeProbeKind::msvc_dependencies)
         {
           if (!inputs.contains(probe.source) || !source_locator(probe.source, false, roots) ||
               !output_path(probe.dependencyTarget) ||
               std::find(probe.step.outputs.begin(), probe.step.outputs.end(), probe.expected) == probe.step.outputs.end())
             return "invalid bootstrap recipe dependency probe";
+          if (probe.kind == RecipeProbeKind::msvc_dependencies && (recipe.format < 2 || !probe.step.msvcArgumentFile ||
+              probe.step.outputs.front() != probe.dependencyTarget || probe.expected == probe.dependencyTarget))
+            return "MSVC bootstrap dependency probes require explicit object and report outputs";
         }
         else if (probe.kind == RecipeProbeKind::native_inputs)
         {
@@ -280,7 +283,7 @@ namespace vix::engine::bootstrap
       {
         RecipeProbe probe;
         const auto kind = reader.number(std::numeric_limits<unsigned>::max());
-        if (kind > 3) return {{}, "unsupported bootstrap recipe probe kind"};
+        if (kind > 4) return {{}, "unsupported bootstrap recipe probe kind"};
         probe.kind = static_cast<RecipeProbeKind>(kind); probe.step = wire::read_step(reader, recipe.format >= 2);
         probe.standardInput = reader.text(); probe.expected = reader.text(); probe.source = reader.text(); probe.dependencyTarget = reader.text();
         if (probe.kind == RecipeProbeKind::native_inputs)

@@ -15,13 +15,13 @@ namespace vix::engine::bootstrap
   };
   // Preparation-time export of Engine's actual successful cold native graph.
   // New exports use format 2, retaining actual compilation evidence roles.
-  // The exporter currently admits GNU-compatible native invocations with
-  // Make dependency evidence. Other dialects receive an explicit diagnostic.
+  // GNU-compatible invocations retain Make evidence; MSVC invocations retain
+  // sourceDependencies evidence and COFF runtime-input observation requests.
   // Root bindings describe the producer's verified local tool/SDK layout;
   // tool-input locators are stored symbolically rather than with root values.
   // Literal user macros remain literal data, not implicitly rewritten paths.
-  // Compatibility is constrained by observed version, target and predefines,
-  // not by an assertion that arbitrary compiler versions are interchangeable.
+  // Compatibility uses the selected backend's observed compiler/SDK facts and
+  // declared probes, not an assertion of universal compiler interchangeability.
   [[nodiscard]] RecipeExportResult export_native_recipe(const NativeBuildResult &build,
       const std::vector<RecipeRoot> &roots, std::string_view variant,
       const LaunchOptions &options = {});

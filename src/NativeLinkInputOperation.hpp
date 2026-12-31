@@ -8,6 +8,10 @@
 namespace vix::engine::detail
 {
   [[nodiscard]] std::string native_link_input_task_issue(const BuildTask &task);
+  // Share admission of an already planned command with bootstrap recipe
+  // preparation; output and machine controls are not runtime tuning options.
+  [[nodiscard]] std::optional<std::vector<std::string>> native_link_input_task_options(
+      const BuildTask &task, std::string &issue);
   [[nodiscard]] std::string native_link_input_task_identity(const BuildTask &task);
   enum class NativeLinkOutputRole { image, debug_database, import_library, map };
   [[nodiscard]] std::optional<std::filesystem::path> native_link_input_task_output(const BuildTask &task,

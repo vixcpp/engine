@@ -7,6 +7,8 @@
 #include "BootstrapNativeInputs.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include "PhysicalPath.hpp"
+#include "NativeLinkInputOperation.hpp"
+#include "MsvcBootstrapDependencyProbe.hpp"
 #include <algorithm>
 #include <fstream>
 #include <map>
@@ -195,6 +197,15 @@ namespace vix::engine::bootstrap
       for (const auto &step : plan.steps)
         for (const auto &output : step.outputs) produced.insert("@build@/" + escape_literal(output));
       std::map<std::string, native::NativeToolchainIdentity> compilerContexts;
+      // Engine derives this finite substitution from its actual native graph.
+      // The Launcher executes explicit probes, without resolving an archive
+      // graph or planning compilation of its own.
+      std::map<std::string, std::vector<std::string>> msvcProbeOperands;
+      const Step *msvcCompiler = nullptr;
+      for (const auto &step : plan.steps)
+        if (step.compileEvidence && step.msvcArgumentFile &&
+            (!msvcCompiler || expand(step.arguments.front(), operation.source, operation.build) == build.plan.compiler))
+          msvcCompiler = &step;
       const auto native_probe = [&](const Step &metadata, bool compile) {
         RecipeProbe probe;
         probe.kind = RecipeProbeKind::native_inputs;
@@ -206,17 +217,18 @@ namespace vix::engine::bootstrap
         context.outputs = {"recipe-queries/" + std::to_string(number) + ".native"};
         probe.step = operation.step(context, compile);
         RecipeNativeInputs request;
-        request.compiler = probe.step.arguments.front(); request.linking = !compile;
-        request.language = expand(metadata.arguments.front(), operation.source, operation.build) == build.plan.cCompiler && build.plan.cCompiler != build.plan.compiler ?
+        const auto &driver = metadata.msvcArgumentFile && !compile && msvcCompiler ? *msvcCompiler : metadata;
+        request.compiler = operation.locator(driver.arguments.front(), false); request.linking = !compile;
+        request.language = expand(driver.arguments.front(), operation.source, operation.build) == build.plan.cCompiler && build.plan.cCompiler != build.plan.compiler ?
             RecipeSourceLanguage::c : RecipeSourceLanguage::cxx;
         std::string sysroot;
-        for (std::size_t index = 1; index < metadata.arguments.size(); ++index)
+        for (std::size_t index = 1; index < driver.arguments.size(); ++index)
         {
-          const auto &argument = metadata.arguments[index];
-          if (argument.starts_with("-std="))
+          const auto &argument = driver.arguments[index];
+          if (argument.starts_with("-std=") || argument.starts_with("/std:"))
             request.language = argument.find("++") != argument.npos ? RecipeSourceLanguage::cxx : RecipeSourceLanguage::c;
           if (argument.starts_with("--sysroot=")) sysroot = argument.substr(10);
-          if ((argument == "--sysroot" || argument == "-isysroot") && index + 1 < metadata.arguments.size()) sysroot = metadata.arguments[++index];
+          if ((argument == "--sysroot" || argument == "-isysroot") && index + 1 < driver.arguments.size()) sysroot = driver.arguments[++index];
         }
         request.sysroot = sysroot.empty() ? std::string{} : operation.locator(sysroot, true);
         std::optional<native::NativeToolchainEnvironment> environment;
@@ -226,7 +238,7 @@ namespace vix::engine::bootstrap
           for (const auto &[name, value] : metadata.environment)
             environment->variables.emplace_back(name, expand(value, operation.source, operation.build));
         }
-        std::string key = metadata.arguments.front() + ':' + std::to_string(static_cast<unsigned>(request.language)) + ':' + sysroot;
+        std::string key = driver.arguments.front() + ':' + std::to_string(static_cast<unsigned>(request.language)) + ':' + sysroot;
         key += environment ? environment->identity() : ":inherited";
         auto known = compilerContexts.find(key);
         if (known == compilerContexts.end())
@@ -237,7 +249,7 @@ namespace vix::engine::bootstrap
           metadataOptions.stopContext = &stop; metadataOptions.pollStop = &input_verification::StopState::poll;
           const auto observed = native::native_toolchain_identity(
               path_from_utf8(expand(metadata.directory, operation.source, operation.build)),
-              expand(metadata.arguments.front(), operation.source, operation.build), &metadataOptions,
+              expand(driver.arguments.front(), operation.source, operation.build), &metadataOptions,
               request.language == RecipeSourceLanguage::c ? native::NativeLanguage::c : native::NativeLanguage::cxx,
               environment ? &*environment : nullptr, operation.build / "bootstrap-recipe-metadata", nullptr,
               native::NativeToolchainProbeMode::standard_library,
@@ -249,6 +261,29 @@ namespace vix::engine::bootstrap
         request.compilerFamily = identity.compilerFamily; request.compilerTarget = identity.compilerTarget;
         request.dataLayout = sha256_hex(identity.dataLayout.identity());
         request.standardLibrary = identity.cxxStandardLibrary; request.standardLibraryAbi = identity.libstdcxxAbi;
+        if (metadata.msvcArgumentFile && !compile)
+        {
+          if (!msvcCompiler) reject("bootstrap MSVC linkage requires a source-built compiler context");
+          const auto task = std::find_if(build.plan.tasks.begin(), build.plan.tasks.end(), [&](const auto &value) { return value.id == metadata.id; });
+          if (task == build.plan.tasks.end()) reject("bootstrap MSVC linkage lacks its native input request");
+          std::string tuningIssue;
+          const auto tuning = detail::native_link_input_task_options(*task, tuningIssue);
+          if (!tuning) reject(tuningIssue);
+          request.linkerSelection = probe.step.arguments.front();
+          for (const auto &option : *tuning) request.toolOptions.push_back(operation.field(escape_literal(option)));
+          std::size_t operands = 0;
+          for (std::size_t index = 1; index < metadata.arguments.size(); ++index)
+          {
+            const auto &argument = metadata.arguments[index];
+            if (const auto found = msvcProbeOperands.find(argument); found != msvcProbeOperands.end())
+            { request.operands.insert(request.operands.end(), found->second.begin(), found->second.end()); ++operands; }
+            else if (std::any_of(plan.inputs.begin(), plan.inputs.end(), [&](const auto &input) { return input.path == argument; }))
+            { request.operands.push_back(operation.field(argument)); ++operands; }
+          }
+          if (operands != task->nativeLinkInputs->operands.size())
+            reject("bootstrap MSVC runtime proof cannot map every declared native link operand");
+          probe.nativeInputs = std::move(request); recipe.probes.push_back(std::move(probe)); return;
+        }
         for (std::size_t index = 1; index < metadata.arguments.size(); ++index)
         {
           const auto &argument = metadata.arguments[index];
@@ -272,9 +307,17 @@ namespace vix::engine::bootstrap
         if (publication == publications.end()) reject("bootstrap recipe task lacks its native publication role");
         const bool compile = publication->second->compileObject;
         recipe.steps.push_back(operation.step(step, compile));
+        if (step.msvcArgumentFile && step.archiveOutput)
+        {
+          auto &members = msvcProbeOperands["@build@/" + escape_literal(step.outputs.front())];
+          for (const auto &argument : step.arguments)
+            if (const auto found = msvcProbeOperands.find(argument); found != msvcProbeOperands.end())
+              members.insert(members.end(), found->second.begin(), found->second.end());
+          if (members.empty()) reject("bootstrap MSVC archive has no explicit source-built probe operands");
+        }
         if (!compile && !step.linkImage) continue;
-        if (step.msvcArgumentFile || publication->second->dependencyFormat != CompilerDependencyFormat::make)
-          reject("native bootstrap recipes currently require GNU-compatible compile dependency evidence");
+        if (!step.msvcArgumentFile && publication->second->dependencyFormat != CompilerDependencyFormat::make)
+          reject("native bootstrap recipes require an explicitly supported compiler dependency dialect");
         auto metadata = step;
         const auto locale = std::find_if(metadata.environment.begin(), metadata.environment.end(), [](const auto &entry) { return entry.first == "LC_ALL"; });
         if (locale == metadata.environment.end()) metadata.environment.emplace_back("LC_ALL", "C");
@@ -283,6 +326,17 @@ namespace vix::engine::bootstrap
         // compilation environment retained in recipe.steps.
         native_probe(metadata, compile);
         if (!compile) continue;
+        if (step.msvcArgumentFile)
+        {
+          const auto id = "recipe-msvc-compile-" + std::to_string(number++);
+          const auto object = "recipe-queries/" + std::to_string(number) + ".obj";
+          const auto report = "recipe-queries/" + std::to_string(number) + ".json";
+          std::string probeIssue;
+          auto probe = msvc::dependency_probe(operation.step(metadata, true), id, object, report, probeIssue);
+          if (!probe) reject(probeIssue);
+          msvcProbeOperands.emplace("@build@/" + escape_literal(step.outputs.front()), std::vector<std::string>{"@build@/" + object});
+          recipe.probes.push_back(std::move(*probe)); continue;
+        }
         compatibility(metadata, {step.arguments.front(), "--version"});
         compatibility(metadata, {step.arguments.front(), "-dumpmachine"});
         RecipeProbe probe;

@@ -7,7 +7,7 @@
 
 namespace vix::engine::bootstrap
 {
-  enum class RecipeProbeKind { content_identity, executable_location, make_dependencies, native_inputs };
+  enum class RecipeProbeKind { content_identity, executable_location, make_dependencies, native_inputs, msvc_dependencies };
 
   enum class RecipeSourceLanguage { c, cxx };
   struct RecipeNativeInputs
@@ -97,7 +97,7 @@ namespace vix::engine::bootstrap
 
   // Resolve a trusted finite recipe against explicitly authorized local roots.
   // No manifests, target resolution, scheduler, cache, provisioning or network.
-  // Queries run in order through the ordinary process provider. GNU dependency
+  // Queries run in order through the ordinary process provider. GNU/MSVC dependency
   // probes are repeated after observing their reported local closure, refusing
   // changing dependencies rather than certifying an incomplete local plan.
   // A compiler-reported absent search candidate can retain a bounded structural

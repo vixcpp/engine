@@ -32,6 +32,8 @@ sources = [
     "src/MsvcCompilerProbe.cpp",
     "src/MsvcCompilerFacts.cpp",
     "src/MsvcDependencyFile.cpp",
+    "src/MsvcNativeLinkInputs.cpp",
+    "src/NativeLinkOptions.cpp",
     "src/AppleTextStub.cpp",
     "src/AppleJsonTextStub.cpp",
     "src/CompileCommands.cpp",
@@ -121,7 +123,6 @@ sources = [
     "src/GeneratedFilesOperation.cpp",
     "src/GnuNativeCompileCommand.cpp",
     "src/IncludeNamespace.cpp",
-    "src/MsvcNativeLinkInputs.cpp",
     "src/NativeBootstrapEntry.cpp",
     "src/NativeBootstrapPlan.cpp",
     "src/NativeBootstrapRecipe.cpp",
@@ -135,7 +136,6 @@ sources = [
     "src/NativeImportedRuntime.cpp",
     "src/NativeLinkInputOperation.cpp",
     "src/NativeLinkInputPublication.cpp",
-    "src/NativeLinkOptions.cpp",
     "src/NativeManifest.cpp",
     "src/NativePreparation.cpp",
     "src/NativeRuntime.cpp",
@@ -400,6 +400,24 @@ compile = { private = { assertions = true } }
 name = "msvc-compiler-probe-tests"
 target = "msvc-compiler-probe-tests"
 timeout-ms = 60000
+
+[[targets]]
+name = "bootstrap-msvc-recipe-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/BootstrapMsvcRecipeTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "json"
+target = "json"
+visibility = "private"
+
+[[tests]]
+name = "bootstrap-msvc-recipe-tests"
+target = "bootstrap-msvc-recipe-tests"
+timeout-ms = 30000
 
 [[targets]]
 name = "coff-directive-evidence-tests"
