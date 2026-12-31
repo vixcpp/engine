@@ -2,11 +2,41 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/ElfDynamicInfo.hpp>
 #include <vix/engine/NativeToolchainEnvironment.hpp>
+#include <vix/engine/NativeBuildPlanner.hpp>
+#include "NativeEnvironmentValue.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
 namespace vix::engine::native
 {
+  std::optional<SdkRuntimeBundle> project_native_runtime_bundle(const NativeBuildPlan &plan,
+      const std::filesystem::path &artifact, std::string &issue)
+  {
+    issue.clear();
+    SdkRuntimeBundle result;
+    for (const auto &requirement : plan.runtimeRequirements)
+    {
+      if (requirement.artifact != artifact) continue;
+      const auto bytes = requirement.directory.filename().u8string();
+      const std::string fingerprint{bytes.begin(), bytes.end()};
+      if (fingerprint.empty() || (!result.sdkFingerprint.empty() && result.sdkFingerprint != fingerprint))
+      { issue = "native runtime projection has inconsistent publication directories"; return std::nullopt; }
+      result.sdkFingerprint = fingerprint;
+      result.directoryAliases.insert(requirement.directoryAliases.begin(), requirement.directoryAliases.end());
+      for (const auto &name : requirement.names)
+      {
+        const auto expected = requirement.expectedDigests.find(name);
+        if (expected == requirement.expectedDigests.end())
+        { issue = "native runtime projection lacks an expected content identity"; return std::nullopt; }
+        const auto file = requirement.directory / detail::native_environment_path(name);
+        const auto [previous, inserted] = result.libraries.emplace(name, file);
+        if (!inserted && (previous->second != file || result.expectedDigests.at(name) != expected->second))
+        { issue = "native runtime projection contains conflicting library identities"; return std::nullopt; }
+        result.expectedDigests.emplace(name, expected->second);
+      }
+    }
+    return result;
+  }
   namespace
   {
     std::string_view runtime_variable(NativeOperatingSystem platform)

@@ -5,6 +5,7 @@
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include <vix/engine/NativeRuntime.hpp>
 #include <vix/engine/Process.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 
@@ -292,6 +293,19 @@ uses=[{target="A",visibility="public"},{target="B",visibility="private"},{target
   require(!shared.plan.runtimeRequirements.empty() && count(shared, BuildTaskKind::Compile) == 1 &&
       count(shared, BuildTaskKind::Link) == 1 && count(shared, BuildTaskKind::Archive) == 0,
       "native shared SDK did not use ordinary runtime publication without rebuilding the import");
+  const auto appArtifact = std::find_if(shared.plan.artifacts.begin(), shared.plan.artifacts.end(),
+      [](const auto &artifact) { return artifact.target == "app"; });
+  require(appArtifact != shared.plan.artifacts.end(), "shared SDK consumer artifact is missing");
+  std::string runtimeIssue;
+  const auto bundle = n::project_native_runtime_bundle(shared.plan, appArtifact->path, runtimeIssue);
+  require(bundle && runtimeIssue.empty() && !bundle->libraries.empty() &&
+      bundle->libraries.size() == bundle->expectedDigests.size(), "native runtime publication description was lost");
+  auto incompletePlan = shared.plan;
+  for (auto &requirement : incompletePlan.runtimeRequirements)
+    if (requirement.artifact == appArtifact->path) requirement.expectedDigests.clear();
+  require(!n::project_native_runtime_bundle(incompletePlan, appArtifact->path, runtimeIssue) &&
+      runtimeIssue.find("expected content identity") != std::string::npos,
+      "runtime publication description certified incomplete content evidence");
   const auto sharedWarm = engine.build(sharedRequest); check(sharedWarm); run(sharedWarm, "42\n");
   require(sharedWarm.plan.tasks.empty(), "unchanged native shared SDK consumption repeated build work");
   std::map<std::string, std::string> digests;

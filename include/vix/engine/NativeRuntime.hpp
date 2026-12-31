@@ -1,6 +1,7 @@
 #ifndef VIX_ENGINE_NATIVE_RUNTIME_HPP
 #define VIX_ENGINE_NATIVE_RUNTIME_HPP
 #include <vix/engine/NativeSourceSelection.hpp>
+#include <vix/engine/ArtifactPublication.hpp>
 #include <filesystem>
 #include <optional>
 #include <span>
@@ -11,6 +12,12 @@
 namespace vix::engine::process { struct Command; }
 namespace vix::engine::native
 {
+  struct NativeBuildPlan;
+  // Describe one planned artifact's relocatable runtime closure. No filesystem
+  // access or publication occurs here; the normal publisher revalidates bytes.
+  // Successful absence of runtime requirements returns an empty bundle.
+  [[nodiscard]] std::optional<SdkRuntimeBundle> project_native_runtime_bundle(
+      const NativeBuildPlan &plan, const std::filesystem::path &artifact, std::string &issue);
   // Observed image metadata, normalized from the existing ELF/Mach-O/PE readers.
   // This is neither a loader, an ABI guarantee nor permission to open references.
   struct NativeRuntimeInfo

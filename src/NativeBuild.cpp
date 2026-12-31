@@ -865,20 +865,13 @@ namespace vix::engine
             if (artifact.path == emitted.path) executable = artifact.kind == native::TargetKind::executable;
         SdkRuntimeBundle runtime;
         if (executable)
-          for (const auto &requirement : result.plan.runtimeRequirements)
-            if (requirement.artifact == emitted.path)
-            {
-              runtime.sdkFingerprint = requirement.directory.filename().string();
-              runtime.directoryAliases.insert(requirement.directoryAliases.begin(), requirement.directoryAliases.end());
-              for (const auto &name : requirement.names)
-              {
-                const auto image = requirement.directory / name;
-                const auto hash = requirement.expectedDigests.find(name);
-                if (hash == requirement.expectedDigests.end())
-                { result.emittedArtifacts.clear(); result.published = false; fail(result, "runtime output relocation lacks its expected identity"); return result; }
-                runtime.libraries.emplace(name, image); runtime.expectedDigests.emplace(name, hash->second);
-              }
-            }
+        {
+          std::string issue;
+          auto projected = native::project_native_runtime_bundle(result.plan, emitted.path, issue);
+          if (!projected)
+          { result.emittedArtifacts.clear(); result.published = false; fail(result, issue); return result; }
+          runtime = std::move(*projected);
+        }
         auto publicationOwner = request.sourceProject ? root : manifest;
         if (request.sourceProject && request.sourceProject->targets.size() == 1 && request.sourceProject->targets.front().sources.size() == 1)
           publicationOwner = root / request.sourceProject->targets.front().sources.front();
