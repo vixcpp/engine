@@ -4,6 +4,7 @@
 #include <vix/engine/ExecutableLookup.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -236,6 +237,30 @@ int main(int argc, char **argv)
   require(!replacedAlias.succeeded && replacedAlias.issue.find("namespace changed") != replacedAlias.issue.npos &&
       !fs::exists(replacedAlias.operation / ".bootstrap-complete"), "same-byte tool alias replacement escaped local plan validation");
   fs::remove(alias); fs::remove(alternate);
+  const auto externalBindings = owner.path / "external alias bindings";
+  fs::create_directory(externalBindings);
+  const auto selection = externalBindings / "selected";
+  fs::create_symlink(toolRoot / toolName, selection);
+  fs::create_symlink(selection, alias);
+  const auto externalAliasPlan = resolve(aliasRecipe);
+  require(externalAliasPlan.plan.has_value(), externalAliasPlan.issue);
+  require(std::any_of(externalAliasPlan.plan->directories.begin(), externalAliasPlan.plan->directories.end(), [&](const auto &entry) {
+    return b::path_from_utf8(b::expand(entry.path, source, externalAliasPlan.operation)) == externalBindings;
+  }), "authorized tool alias traversal dropped its bounded external parent witness");
+  require(std::none_of(externalAliasPlan.plan->inputs.begin(), externalAliasPlan.plan->inputs.end(), [&](const auto &entry) {
+    return b::path_from_utf8(b::expand(entry.path, source, externalAliasPlan.operation)).parent_path() == externalBindings;
+  }), "external alias metadata authorized an undeclared file-content read");
+  auto externalSearch = recipe;
+  externalSearch.localDirectories = {"@root:tools@/../external alias bindings"};
+  rejected(resolve(externalSearch), "authorized roots");
+  fs::copy_file(toolRoot / toolName, alternate);
+  fs::remove(selection); fs::create_symlink(alternate, selection);
+  const auto changedExternalAlias = b::launch(*externalAliasPlan.plan, source, owner.path / "changed-external-alias");
+  require(!changedExternalAlias.succeeded && changedExternalAlias.issue.find("namespace changed") != changedExternalAlias.issue.npos,
+      "retargeting an external intermediate alias escaped local plan verification");
+  fs::remove(selection); fs::copy_file(toolRoot / toolName, selection);
+  rejected(resolve(aliasRecipe), "authorized roots");
+  fs::remove(alias); fs::remove(selection); fs::remove(alternate);
 #endif
   auto noHints = recipe; noHints.localDirectories.clear();
   const auto noHintPlan = resolve(noHints);

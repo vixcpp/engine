@@ -109,15 +109,18 @@ namespace vix::engine::bootstrap
           reject("bootstrap local closure exceeds its path byte limit");
         pathBytes += value.size();
       }
-      void binding_namespace(const fs::path &path)
+      void binding_namespace(const fs::path &path, bool authorizedAliasChain = false)
       {
         const auto canonical = fs::canonical(path);
         if (authorized(canonical)) { directory(path, false); return; }
-        if (!inside(source, canonical) && std::none_of(roots.begin(), roots.end(), [&](const auto &root) {
+        if (!authorizedAliasChain && !inside(source, canonical) && std::none_of(roots.begin(), roots.end(), [&](const auto &root) {
               return inside(root.second, canonical);
-            })) reject("bootstrap native namespace is outside its authorized roots");
+            })) reject("bootstrap native namespace is outside its authorized roots: " + path_to_utf8(path));
         // A finite alias/negative-lookup parent witness authorizes no content
-        // reads and no traversal of the parent's descendants.
+        // reads and no traversal of the parent's descendants. An intermediate
+        // alias may have a different parent (e.g. /etc/alternatives); this
+        // exception is reached only while following an authorized file's
+        // actual alias chain, never an arbitrary compiler-reported namespace.
         directory(path, false, 0, true);
       }
       void file_bindings(const fs::path &path)
@@ -132,7 +135,7 @@ namespace vix::engine::bootstrap
               std::error_code error;
               const auto status = fs::status(binding, error);
               if (error) return false;
-              binding_namespace(fs::is_directory(status) ? binding : binding.parent_path());
+              binding_namespace(fs::is_directory(status) ? binding : binding.parent_path(), true);
               return true;
             }, [&] { stop.check(); return ++visits <= 65536; }, issue))
           reject(issue.empty() ? "cannot retain bootstrap input path bindings" : issue);
@@ -141,9 +144,12 @@ namespace vix::engine::bootstrap
       {
         stop.check();
         const auto path = path_from_utf8(expand(locator, source, operation));
+        observations.check(path);
         authorize(path);
         const auto canonical = fs::canonical(path);
         file_bindings(path);
+        observations.check(path);
+        if (fs::canonical(path) != canonical) reject("bootstrap input binding changed during authorization");
         if (discovered && inside(canonical, source))
         {
           if (!sourceFiles.contains(canonical)) reject("compiler reported a source outside the verified recipe closure: " + path_to_utf8(path));
