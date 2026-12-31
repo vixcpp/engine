@@ -76,6 +76,9 @@ uses={private=["shim"]}
   request.target = "app";
   auto first = engine.build(request);
   succeeded(first); output(first, "41\n");
+  const auto manifestInput = std::find_if(first.plan.configurationInputs.begin(), first.plan.configurationInputs.end(),
+      [&](const auto &input) { return input.path == root / "vix.toml"; });
+  assert(manifestInput != first.plan.configurationInputs.end() && manifestInput->sourceRootAtLoad == fs::canonical(root));
   assert(first.execution.diagnosticsComplete);
   assert(std::count_if(first.execution.diagnostics.begin(), first.execution.diagnostics.end(),
       [](const auto &finding) { return finding.severity == vix::diagnostics::Severity::warning &&

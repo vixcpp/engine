@@ -790,7 +790,7 @@ namespace vix::engine
       auto configurationInputs = request.configurationInputs;
       if (workspace)
         configurationInputs.insert(configurationInputs.end(), workspace->configurationInputs.begin(), workspace->configurationInputs.end());
-      else if (!request.sourceProject) configurationInputs.push_back({manifest, documentIdentity});
+      else if (!request.sourceProject) configurationInputs.push_back({manifest, documentIdentity, false, root});
       const bool needsPreparation = native::has_native_generation(result.project) ||
           std::any_of(resolvedTargets->begin(), resolvedTargets->end(), [](const auto &entry) {
             return entry.generation || entry.target.hostTool || !entry.target.generatedSources.empty() ||
