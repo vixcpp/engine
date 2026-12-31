@@ -184,6 +184,13 @@ target_link_libraries(vix_engine_native_compile_fail_tests PRIVATE vix::engine v
 add_test(NAME vix_engine_native_compile_fail_tests COMMAND vix_engine_native_compile_fail_tests)
 set_tests_properties(vix_engine_native_compile_fail_tests PROPERTIES TIMEOUT 120)
 
+add_executable(vix_engine_native_verified_input_tests NativeVerifiedInputTests.cpp)
+target_compile_definitions(vix_engine_native_verified_input_tests PRIVATE
+  VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
+target_link_libraries(vix_engine_native_verified_input_tests PRIVATE vix::engine)
+add_test(NAME vix_engine_native_verified_input_tests COMMAND vix_engine_native_verified_input_tests)
+set_tests_properties(vix_engine_native_verified_input_tests PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_definitions(vix_engine_native_compiler_target_condition_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")
   target_compile_definitions(vix_engine_native_include_classification_tests PRIVATE VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}")

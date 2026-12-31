@@ -92,6 +92,8 @@ namespace vix::engine::native
     // Operation-scoped inherited tool configuration, with absence distinct
     // from an empty value. Values are digested, never retained as plan secrets.
     std::map<std::string, std::string> inheritedEnvironment{};
+    // Reuse the producer's existing complete-output-set ownership evidence.
+    std::vector<std::shared_ptr<const GeneratedFileSet>> generatedFileSets{};
   };
 
   struct NativeGeneratedTargetInputs
@@ -235,6 +237,7 @@ namespace vix::engine::native
     std::set<std::filesystem::path> generatedDirectories;
     NativeBuildRole role{NativeBuildRole::target};
     NativeBuildInputSnapshot inputSnapshot;
+    bool retainInputSnapshots{false};
     std::vector<NativeBuildInputSnapshot> inheritedInputSnapshots;
     std::vector<NativeEmittedArtifact> emittedArtifacts;
     struct Inspection

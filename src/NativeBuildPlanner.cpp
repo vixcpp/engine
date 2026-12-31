@@ -924,6 +924,9 @@ namespace vix::engine::native
       { diagnostic = "native inherited tool environment changed after observation: " + name; return false; }
     if (!namespace_observations_match(snapshot.toolFileObservations, observations, diagnostic, "tool input")) return false;
     if (!native_inputs_match(snapshot.configurationInputs, diagnostic, &observations)) return false;
+    for (const auto &files : snapshot.generatedFileSets)
+      if (!files || !vix::engine::detail::generated_file_set_matches(*files, observations))
+      { diagnostic = "native generated output set changed after observation"; return false; }
     for (const auto &[file, expected] : snapshot.files)
     {
       const auto actual = observations.compute_input_hash(file, {});
@@ -1049,8 +1052,11 @@ namespace vix::engine::native
     NativeBuildPlan plan;
     const NativeBuildControls defaultControls;
     const auto &controls = requestedControls ? *requestedControls : defaultControls;
+    plan.retainInputSnapshots = controls.retainInputSnapshots;
     if (const auto issue = native_build_controls_issue(controls); !issue.empty())
     { plan.issues.push_back(issue); return plan; }
+    if (compileTest && controls.retainInputSnapshots)
+    { plan.issues.push_back("registered compiler checks do not publish reusable build input snapshots"); return plan; }
     if (compileTest && !controls.empty())
     { plan.issues.push_back("registered compiler checks cannot override their emission or tool arguments"); return plan; }
     std::optional<NativeToolchainIdentity> sdkToolchain;
@@ -1145,7 +1151,8 @@ namespace vix::engine::native
     { plan.issues.push_back("native host tools must match the supported host platform"); return plan; }
     const bool foreignIntermediate = selectedPlatform.operatingSystem != NativeOperatingSystem::linux_;
     const bool objectDisassembly = native_disassembly_uses_objects(controls);
-    const bool retainInputSnapshot = role == NativeBuildRole::host || requests_native_artifact(controls, NativeArtifactKind::disassembly);
+    const bool retainInputSnapshot = role == NativeBuildRole::host || controls.retainInputSnapshots ||
+        requests_native_artifact(controls, NativeArtifactKind::disassembly);
     if (environment && !environment->issue().empty()) { plan.issues.push_back(environment->issue()); return plan; }
     plan.role = role;
     const std::string taskPrefix = role == NativeBuildRole::host ? "host:" : "";
@@ -2307,6 +2314,15 @@ namespace vix::engine::native
             }
         if (!compileDirty)
         {
+          if (controls.retainInputSnapshots)
+          {
+            const auto objectIdentity = file_content_identity(object, cached.objectContentHash);
+            const auto dependencyIdentity = file_content_identity(depfile, cached.entry.dependencyContentHash);
+            if (!objectIdentity || !dependencyIdentity)
+            { plan.issues.push_back("cannot retain verified cached compilation outputs"); return false; }
+            plan.inputSnapshot.artifactContents.emplace(object, *objectIdentity);
+            plan.inputSnapshot.artifactContents.emplace(depfile, *dependencyIdentity);
+          }
           for (auto &emitted : plan.emittedArtifacts)
             if (emitted.path == object || emitted.path == depfile)
             {

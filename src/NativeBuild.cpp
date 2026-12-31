@@ -89,14 +89,20 @@ namespace vix::engine
           std::vector<std::filesystem::path> dependencies;
           if (!compiler_dependency_file_matches(publication.finalDependencyFile, publication.dependencyFormat,
               publication.source, publication.finalPath, dependencies, diagnostic))
-          { diagnostic = "cannot retain published compiler dependency evidence for inspection"; return false; }
+          { diagnostic = "cannot retain published compiler dependency evidence"; return false; }
           const auto inputs = observations.compute_input_hash(publication.source, dependencies);
-          if (!inputs) { diagnostic = "cannot observe published compilation inputs for inspection"; return false; }
+          if (!inputs) { diagnostic = "cannot observe published compilation inputs"; return false; }
           const auto key = ObjectCache::compute_object_key(publication.source, *inputs, publication.commandHash, publication.buildFingerprint);
           const auto entry = cache.read_entry(key);
-          const auto object = ObjectCache::file_content_identity(publication.finalPath);
-          if (!entry || !object || *object != entry->objectContentHash || entry->inputHash != *inputs)
-          { diagnostic = "published compilation inputs changed before artifact inspection"; return false; }
+          const auto object = observations.file_content_identity(publication.finalPath);
+          const auto report = observations.file_content_identity(publication.finalDependencyFile);
+          if (!entry || !object || !report ||
+              *object != std::to_string(entry->objectSize) + ":" + entry->objectContentHash ||
+              !report->ends_with(":" + entry->dependencyContentHash) || entry->dependencyContentHash.empty() ||
+              entry->inputHash != *inputs)
+          { diagnostic = "published compilation inputs changed before dependent use"; return false; }
+          snapshot.artifactContents.insert_or_assign(publication.finalPath, *object);
+          snapshot.artifactContents.insert_or_assign(publication.finalDependencyFile, *report);
           const auto retain = [&](const std::filesystem::path &file) {
             const auto value = observations.compute_input_hash(file, {});
             if (!value) return false;
@@ -104,7 +110,7 @@ namespace vix::engine
             return inserted || found->second == *value;
           };
           if (!retain(publication.source) || std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &file) { return !retain(file); }))
-          { diagnostic = "cannot retain coherent published compilation inputs for inspection"; return false; }
+          { diagnostic = "cannot retain coherent published compilation inputs"; return false; }
         }
       return native::native_input_snapshot_matches(snapshot, diagnostic, observation);
     }
@@ -243,7 +249,7 @@ namespace vix::engine
     // this operation's temporary files. Existing final artifacts stay intact.
     const auto previousFailure = result.diagnostic;
     std::optional<native::NativeBuildInputSnapshot> publishedInputs;
-    if (!plan.inspections.empty()) publishedInputs.emplace();
+    if (plan.retainInputSnapshots || !plan.inspections.empty()) publishedInputs.emplace();
     result.published = native::publish_native_plan_outputs(plan, result.execution, result.diagnostic,
         publishedInputs ? &*publishedInputs : nullptr, &metadataObservation);
     if (!previousFailure.empty() && !result.execution.success()) result.diagnostic = previousFailure;
@@ -254,11 +260,13 @@ namespace vix::engine
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
     std::vector<native::NativeEmittedArtifact> inspected;
     std::map<std::filesystem::path, std::string> inspectedContents;
+    bool retainedCompileInputs = false;
     if (result.success() && !plan.inspections.empty())
     {
       auto &inputs = *publishedInputs;
       if (!retain_published_compile_inputs(plan, inputs, result.diagnostic, &metadataObservation))
       { result.published = false; validationFailure(result.diagnostic); return result; }
+      retainedCompileInputs = true;
       auto inspectionOptions = options;
       inspectionOptions.projectDir = plan.projectRoot; inspectionOptions.buildDir = plan.buildRoot;
       inspectionOptions.tasks.clear();
@@ -321,6 +329,27 @@ namespace vix::engine
       for (const auto &emitted : plan.emittedArtifacts) if (!retain(emitted)) break;
       if (result.success()) for (auto &emitted : inspected) if (!retain(std::move(emitted))) break;
     }
+    if (result.success() && plan.retainInputSnapshots)
+    {
+      if (!retainedCompileInputs &&
+          !retain_published_compile_inputs(plan, *publishedInputs, result.diagnostic, &metadataObservation))
+      { result.published = false; validationFailure(result.diagnostic); return result; }
+      result.verifiedInputSnapshots = plan.inheritedInputSnapshots;
+      native::NativeBuildInputSnapshot configuration;
+      configuration.configurationInputs = plan.configurationInputs;
+      configuration.configurationInputs.insert(configuration.configurationInputs.end(),
+          plan.toolchainInputs.begin(), plan.toolchainInputs.end());
+      configuration.toolFileObservations = plan.compilerObservations;
+      configuration.generatedFileSets = plan.generatedFileSets;
+      result.verifiedInputSnapshots.push_back(std::move(configuration));
+      result.verifiedInputSnapshots.push_back(std::move(*publishedInputs));
+      for (const auto &snapshot : result.verifiedInputSnapshots)
+        if (!native::native_input_snapshot_matches(snapshot, result.diagnostic, &metadataObservation))
+        {
+          result.verifiedInputSnapshots.clear(); result.published = false;
+          validationFailure(result.diagnostic); return result;
+        }
+    }
     return result;
   }
 
@@ -349,6 +378,8 @@ namespace vix::engine
       { fail(result, environment->issue(), ExecutionStatus::Unsupported, 2); return result; }
       if (const auto issue = native::native_build_controls_issue(request.controls); !issue.empty())
       { fail(result, issue, ExecutionStatus::Unsupported, 2); return result; }
+      if (compileTestName && request.controls.retainInputSnapshots)
+      { fail(result, "registered compiler checks do not publish reusable build input snapshots", ExecutionStatus::Unsupported, 2); return result; }
       if (compileTestName && !request.controls.empty())
       { fail(result, "registered compiler checks cannot override their emission or tool arguments", ExecutionStatus::Unsupported, 2); return result; }
       if (request.outputPath && (!request.outputPath->is_absolute() || !request.controls.emit))
@@ -708,6 +739,7 @@ namespace vix::engine
         result.execution.diagnostics.insert(result.execution.diagnostics.begin(), result.preparation.execution.diagnostics.begin(), result.preparation.execution.diagnostics.end());
         result.execution.taskResults.insert(result.execution.taskResults.begin(), result.preparation.execution.taskResults.begin(), result.preparation.execution.taskResults.end());
       }
+      if (!result.success()) result.verifiedInputSnapshots.clear();
       return result;
     }();
     // The transaction lock and process-wide signal ownership have both ended.

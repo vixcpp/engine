@@ -130,6 +130,16 @@ GNU-compatible Darwin, Windows/MSVC, Android NDK and WASI paths have distinct
 command, artifact and capability checks. Unsupported combinations fail explicitly;
 backend implementation does not imply qualification on the corresponding OS.
 
+Dependent build orchestration can set
+`request.controls.retainInputSnapshots = true` to obtain owned
+`result.verifiedInputSnapshots` after successful publication. These observations
+include compiler-discovered inputs, published outputs, configuration, tools and
+complete generated output sets. Revalidate each snapshot with
+`native::native_input_snapshot_matches(snapshot, diagnostic)` before using its
+artifacts in a dependent operation. They are operation-local evidence, not a
+persistent artifact certificate or a substitute for provider integrity checks.
+The default retains no additional snapshots and uses the same build identities.
+
 `NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
 selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can
 be supplied independently of the host compiler:

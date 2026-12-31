@@ -33,8 +33,11 @@ namespace vix::engine::native
     std::optional<std::vector<NativeArtifactKind>> emit;
     std::vector<std::string> compilerArguments;
     std::vector<std::string> linkerArguments;
+    // Return operation-owned input/publication snapshots for dependent builds.
+    // This is not a CLI option, persistent cache key or authentication claim.
+    bool retainInputSnapshots{false};
     [[nodiscard]] bool empty() const noexcept
-    { return !emit && compilerArguments.empty() && linkerArguments.empty(); }
+    { return !emit && compilerArguments.empty() && linkerArguments.empty() && !retainInputSnapshots; }
   };
 
   struct NativeEmittedArtifact

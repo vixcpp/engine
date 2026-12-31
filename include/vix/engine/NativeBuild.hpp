@@ -69,6 +69,10 @@ namespace vix::engine
     bool published{false};
     std::string diagnostic;
     std::vector<native::NativeEmittedArtifact> emittedArtifacts;
+    // Present only after successful requested publication. Revalidate each
+    // snapshot with native_input_snapshot_matches before dependent execution;
+    // these owned observations do not certify future filesystem contents.
+    std::vector<native::NativeBuildInputSnapshot> verifiedInputSnapshots;
     [[nodiscard]] bool success() const noexcept { return published && execution.success(); }
   };
   struct NativePreparationRequest
