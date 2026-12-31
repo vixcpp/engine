@@ -63,6 +63,11 @@ int main()
   require(has_issue(changed, "portable relative"), "case-colliding outputs were accepted");
   changed = project; changed.generators.front().outputs = {"../escape"};
   require(has_issue(changed, "portable relative"), "escaping output path was accepted");
+  for (const auto *name : {"CONIN$", "conout$", "COM\xc2\xb9.hpp", "Lpt\xc2\xb2.cpp"})
+  {
+    changed = project; changed.generators.front().outputs.front() = name;
+    require(has_issue(changed, "portable relative"), "reserved Windows output device was accepted");
+  }
   changed = project; changed.generators.front().arguments = {"{input:4}"};
   require(has_issue(changed, "placeholder"), "out-of-range generated input binding was accepted");
   changed = project; changed.generators.front().inputs.front().path = "../escape";
