@@ -156,6 +156,15 @@ those layouts without rewriting the images or copying nested dependency trees.
 Arbitrary imports keep the strict loader-relative policy; unowned search paths
 and incomplete runtime provider closures are rejected explicitly.
 
+`<vix/engine/NativeDependencyBuild.hpp>` provides
+`prepare_native_dependency_libraries(engine, request, stateOwners)` for providers
+that have resolved a dependency graph and chosen stable source/build locations.
+It builds selected libraries in dependency order with the same Engine, preserves
+their public usage requirements, and returns a graph containing verified
+publication handles. Each call revalidates cached inputs and publications;
+directory presence alone never admits a cached library. Consumer-only temporary
+tool arguments and cleanup do not propagate into the shared dependency builds.
+
 `NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
 selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can
 be supplied independently of the host compiler:

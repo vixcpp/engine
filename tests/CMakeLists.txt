@@ -118,6 +118,9 @@ add_test(NAME vix_engine_windows_usn_record_tests COMMAND vix_engine_windows_usn
 add_executable(vix_engine_windows_reparse_record_tests WindowsReparseRecordTests.cpp)
 target_compile_features(vix_engine_windows_reparse_record_tests PRIVATE cxx_std_20)
 add_test(NAME vix_engine_windows_reparse_record_tests COMMAND vix_engine_windows_reparse_record_tests)
+add_executable(vix_engine_native_cache_user_path_tests NativeCacheUserPathTests.cpp)
+target_link_libraries(vix_engine_native_cache_user_path_tests PRIVATE vix::engine vix::env)
+add_test(NAME vix_engine_native_cache_user_path_tests COMMAND vix_engine_native_cache_user_path_tests)
 add_executable(vix_engine_content_hash_stream_tests ContentHashStreamTests.cpp)
 target_link_libraries(vix_engine_content_hash_stream_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_content_hash_stream_tests COMMAND vix_engine_content_hash_stream_tests)
@@ -224,6 +227,13 @@ if(CMAKE_SYSTEM_NAME MATCHES "^(Linux|Windows|Darwin)$" AND
   target_link_libraries(vix_engine_native_prepared_usage_tests PRIVATE vix::engine)
   add_test(NAME vix_engine_native_prepared_usage_tests COMMAND vix_engine_native_prepared_usage_tests)
   set_tests_properties(vix_engine_native_prepared_usage_tests PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
+  add_executable(vix_engine_native_dependency_build_tests NativeDependencyBuildTests.cpp)
+  target_compile_definitions(vix_engine_native_dependency_build_tests PRIVATE
+    VIX_ENGINE_TEST_COMPILER="${CMAKE_CXX_COMPILER}"
+    VIX_ENGINE_TEST_C_COMPILER="${VIX_ENGINE_PREPARED_TEST_C_COMPILER}")
+  target_link_libraries(vix_engine_native_dependency_build_tests PRIVATE vix::engine)
+  add_test(NAME vix_engine_native_dependency_build_tests COMMAND vix_engine_native_dependency_build_tests)
+  set_tests_properties(vix_engine_native_dependency_build_tests PROPERTIES TIMEOUT 180 RUN_SERIAL TRUE)
 endif()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

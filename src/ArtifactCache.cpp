@@ -15,7 +15,7 @@
  */
 
 #include <vix/engine/ArtifactCache.hpp>
-#include <vix/env/Get.hpp>
+#include <vix/env/GetNative.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -365,23 +365,23 @@ namespace vix::engine
       return static_cast<std::uint32_t>(*v);
     }
 
-    static std::optional<std::string> user_home_dir()
+    static std::optional<fs::path> user_home_dir()
     {
 #ifdef _WIN32
-      const auto home = vix::env::get("USERPROFILE");
+      const auto home = vix::env::get_native("USERPROFILE");
       if (home && !home.value().empty())
-        return home.value();
+        return fs::path{home.value()};
 
-      const auto drive = vix::env::get("HOMEDRIVE");
-      const auto path = vix::env::get("HOMEPATH");
+      const auto drive = vix::env::get_native("HOMEDRIVE");
+      const auto path = vix::env::get_native("HOMEPATH");
       if (drive && !drive.value().empty() && path && !path.value().empty())
-        return drive.value() + path.value();
+        return fs::path{drive.value() + path.value()};
 
       return std::nullopt;
 #else
-      const auto home = vix::env::get("HOME");
+      const auto home = vix::env::get_native("HOME");
       if (home && !home.value().empty())
-        return home.value();
+        return fs::path{home.value()};
 
       return std::nullopt;
 #endif
