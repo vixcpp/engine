@@ -225,6 +225,11 @@ namespace vix::engine::native
     std::map<std::string, CxxStandard> minimumCxxStandards;
     std::map<std::string, CStandard> minimumCStandards; // Only targets compiling C.
     std::map<std::string, NativeCompileOptions> compileRequirements;
+    // Retained producer evidence only. The observed compiler ABI plus explicit
+    // command-line definitions must agree across a target's C++ compilations.
+    // Empty values mark unknown or mixed settings. This is not a proof of
+    // source-level macro behavior or universal C++ ABI compatibility.
+    std::map<std::string, std::string> libstdcxxAbiRequirements;
     // Requested producer evidence retains the actual path-valued definitions;
     // dependent builds must not resolve them against a different build root.
     std::map<std::string, std::vector<CompileDefinitions>> resolvedPathDefinitions;

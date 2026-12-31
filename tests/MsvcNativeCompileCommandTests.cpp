@@ -100,6 +100,7 @@ int main()
       .threads=true, .includes=includes, .definitions=definitions, .sdkOptions=sdkOptions,
       .projectRoot=root, .source=source, .object=object, .depfile=depfile, .sdkInclude=std::nullopt};
   auto command = d::make_native_compile_command(input, "msvc");
+  require(!command.msvcRuntime, "ordinary command construction retained unrequested CRT producer evidence");
   require(command.valid() && command.dependencyFormat == CompilerDependencyFormat::msvc_source_dependencies &&
       command.arguments.front() == "selected cl.exe" && command.arguments.back() == d::native_command_path(source), "MSVC command lost its tool, source or evidence format");
   require(contains(command.arguments, "/TP") && contains(command.arguments, "/std:c++20") &&
@@ -209,9 +210,21 @@ int main()
   require(left.get() && right.get(), "independent MSVC command construction shared mutable state");
   {
     const auto saved = options;
+    input.retainAbiEvidence = true;
+    require(d::make_native_compile_command(input, "msvc").msvcRuntime == n::NativeMsvcRuntime::dynamic,
+        "release profile CRT was not retained as producer evidence");
+    const auto savedPolicy = policy;
+    policy = *resolve_msvc_compilation_policy("debug", SanitizerMode::None);
+    require(d::make_native_compile_command(input, "msvc").msvcRuntime == n::NativeMsvcRuntime::dynamic_debug,
+        "debug profile CRT was not retained as producer evidence");
+    policy = savedPolicy;
     input.cStandard = n::CStandard::c17;
     std::vector<std::string> runtimeArguments;
     input.extraArguments = &runtimeArguments;
+    runtimeArguments = {"/MT"};
+    require(d::make_native_compile_command(input, "msvc").msvcRuntime == n::NativeMsvcRuntime::static_,
+        "raw scalar CRT override was replaced by its profile default in producer evidence");
+    runtimeArguments.clear();
     for (const auto &[runtime, flag] : {std::pair{n::NativeMsvcRuntime::dynamic, "/MD"},
         std::pair{n::NativeMsvcRuntime::dynamic_debug, "/MDd"},
         std::pair{n::NativeMsvcRuntime::static_, "/MT"},
@@ -221,7 +234,8 @@ int main()
       {
         input.language = language; options.msvcRuntime = runtime;
         const auto selected = d::make_native_compile_command(input, "msvc");
-        require(selected.valid() && contains(selected.arguments, flag), "typed C/C++ CRT requirement disappeared");
+        require(selected.valid() && contains(selected.arguments, flag) && selected.msvcRuntime == runtime,
+            "typed C/C++ CRT requirement disappeared from its command or retained producer evidence");
         require(std::count_if(selected.arguments.begin(), selected.arguments.end(), [](const auto &arg) {
             return arg == "/MD" || arg == "/MDd" || arg == "/MT" || arg == "/MTd";
           }) == 1, "explicit CRT left a contradictory profile default in the command");
@@ -250,7 +264,13 @@ int main()
     require(d::make_native_compile_command(input, "msvc").issue.find("_CL_") != std::string::npos,
         "appended environment silently overrode the declared CRT");
     options.msvcRuntime = n::NativeMsvcRuntime::dynamic;
-    require(d::make_native_compile_command(input, "msvc").valid(), "matching appended CRT requirement was rejected");
+    require(d::make_native_compile_command(input, "msvc").valid() &&
+        d::make_native_compile_command(input, "msvc").msvcRuntime == n::NativeMsvcRuntime::dynamic,
+        "matching appended CRT requirement was rejected or omitted from producer evidence");
+    options.msvcRuntime.reset();
+    environment.appendRequirements = d::resolve_msvc_environment_arguments("/MTd", root).requirements;
+    require(d::make_native_compile_command(input, "msvc").msvcRuntime == n::NativeMsvcRuntime::static_debug,
+        "appended environment CRT override was replaced by its profile default in producer evidence");
     options.msvcRuntime.reset(); options.rtti = true;
     environment.appendRequirements = d::resolve_msvc_environment_arguments("/GR-", root).requirements;
     require(d::make_native_compile_command(input, "msvc").issue.find("rtti") != std::string::npos,

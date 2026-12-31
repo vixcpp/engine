@@ -28,5 +28,17 @@ namespace vix::engine::native::detail
         static_cast<unsigned char>(value[end]) >= 128)) return std::nullopt;
     return value.substr(0, end);
   }
+  // Command-line replacement text only: never evaluate preprocessing expressions
+  // or inspect a source file. A function-like definition is not a scalar value.
+  inline std::optional<std::string_view> native_macro_value(std::string_view definition,
+      std::string_view identifier) noexcept
+  {
+    definition = trim_native_macro_space(definition);
+    if (native_macro_identifier(definition) != identifier) return std::nullopt;
+    const auto suffix = trim_native_macro_space(definition.substr(identifier.size()));
+    if (suffix.empty()) return "1";
+    if (suffix.front() == '=') return trim_native_macro_space(suffix.substr(1));
+    return "unsupported macro shape";
+  }
 }
 #endif

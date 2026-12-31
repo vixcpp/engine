@@ -39,6 +39,11 @@ namespace vix::engine::native::detail
     };
     if (!merge(sdk.requirements, "SDK compile options") || !merge(extra.requirements, "compiler arguments") ||
         (input.msvcEnvironment && !merge(input.msvcEnvironment->appendRequirements, "_CL_"))) return result;
+    // CL precedes the command's mandatory profile policy; _CL_ follows it.
+    // Reuse the resolved constraints rather than inferring the CRT from a
+    // profile name or from the eventual artifact's filename.
+    if (input.retainAbiEvidence)
+      result.msvcRuntime = requirements.msvcRuntime ? requirements.msvcRuntime : policy.requirements.msvcRuntime;
     const auto &output = input.destinations ? input.destinations->output : input.object;
     const auto &dependencyFile = input.destinations ? input.destinations->dependencyFile : input.depfile;
     result.dependencyFormat = CompilerDependencyFormat::msvc_source_dependencies;

@@ -97,6 +97,7 @@ int engine_test_main(int argc, char **argv)
       const auto build = root / profile;
       auto cIdentity = identity;
       n::NativeBuildControls controls; controls.linkerArguments = {"/SUBSYSTEM:CONSOLE"};
+      controls.retainInputSnapshots = true;
       const auto makePlan = [&] {
         return n::plan_native_project(project, owner, build, text(compiler), "controlled-clang-cl-observation", profile,
             SanitizerMode::None, "app", {}, {}, {}, nullptr, &cIdentity, nullptr, nullptr, &environment,
@@ -148,6 +149,12 @@ int engine_test_main(int argc, char **argv)
       }
       require(fs::exists(build / "app.exe.pdb") == (std::string_view{profile} == "debug"), "PDB publication does not match the requested profile");
       auto warm = makePlan(); require(warm.valid() && warm.tasks.empty(), warm.issues.empty() ? "unchanged MSVC graph performed new work" : warm.issues.front());
+      for (const auto *target : {"app", "library", "extra"})
+      {
+        const auto runtime = std::string_view{profile} == "debug" ? n::NativeMsvcRuntime::dynamic_debug : n::NativeMsvcRuntime::dynamic;
+        require(first.compileRequirements.at(target).msvcRuntime == runtime && warm.compileRequirements.at(target).msvcRuntime == runtime,
+            "cold/warm C/C++ plans omitted the backend-selected CRT producer evidence");
+      }
       for (const auto &artifact : warm.artifacts)
       {
         const auto cold = std::find_if(first.artifacts.begin(), first.artifacts.end(),

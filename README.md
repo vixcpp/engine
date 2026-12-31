@@ -140,6 +140,14 @@ artifacts in a dependent operation. They are operation-local evidence, not a
 persistent artifact certificate or a substitute for provider integrity checks.
 The default retains no additional snapshots and uses the same build identities.
 
+Retained producer plans also record the selected MSVC CRT in
+`plan.compileRequirements` and known command-line libstdc++ ABI settings in
+`plan.libstdcxxAbiRequirements`, including cache-only plans. Empty ABI entries
+mean unknown or inconsistent settings; they must not certify a library export.
+These facts account for controlled compiler options relative to the observed
+compiler default. They do not interpret source-level macro changes or prove
+universal C++ ABI compatibility.
+
 Format-2 `uses` also accepts an ordered array when link requirements interleave
 visibilities or repeat an archive:
 

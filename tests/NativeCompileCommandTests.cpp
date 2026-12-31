@@ -92,6 +92,35 @@ int main()
     const auto rooted = n::detail::make_gnu_native_compile_command(staged);
     require(rooted.valid() && rooted.arguments[1] == "--sysroot=" + text(staged.sysroot),
         "structured sysroot did not reach the physical compile command as one argument");
+    std::vector<std::string> abiArguments{"-D_GLIBCXX_USE_CXX11_ABI=0"};
+    staged.extraArguments = &abiArguments;
+    require(!n::detail::make_gnu_native_compile_command(staged).libstdcxxAbiOverride,
+        "ordinary command construction retained unrequested ABI evidence");
+    staged.retainAbiEvidence = true;
+    for (const auto &[argument, value] : {
+        std::pair{"-D_GLIBCXX_USE_CXX11_ABI=0", "0"},
+        std::pair{"-D_GLIBCXX_USE_CXX11_ABI=1", "1"},
+        std::pair{"-D_GLIBCXX_USE_CXX11_ABI", "1"},
+        std::pair{"-D_GLIBCXX_USE_CXX11_ABI=(1)", ""},
+        std::pair{"-D_GLIBCXX_USE_CXX11_ABI(x)=0", ""},
+        std::pair{"-U_GLIBCXX_USE_CXX11_ABI", ""}})
+    {
+      abiArguments = {argument};
+      const auto observed = n::detail::make_gnu_native_compile_command(staged);
+      require(observed.valid() && observed.libstdcxxAbiOverride == value,
+          "retained GNU ABI evidence invented or lost a scalar command-line setting");
+    }
+    abiArguments = {"-D", "_GLIBCXX_USE_CXX11_ABI=0", "-D_GLIBCXX_USE_CXX11_ABI=1"};
+    require(n::detail::make_gnu_native_compile_command(staged).libstdcxxAbiOverride == "1",
+        "retained GNU ABI evidence lost significant definition order");
+    abiArguments = {"-D_GLIBCXX_USE_CXX11_ABI_OTHER=0"};
+    require(!n::detail::make_gnu_native_compile_command(staged).libstdcxxAbiOverride,
+        "an unrelated macro changed retained ABI evidence");
+    staged.language = n::NativeLanguage::c;
+    abiArguments = {"-D_GLIBCXX_USE_CXX11_ABI=0"};
+    require(!n::detail::make_gnu_native_compile_command(staged).libstdcxxAbiOverride,
+        "C compilation invented a libstdc++ ABI setting");
+    staged.language = n::NativeLanguage::cxx;
     staged.destinations->output.clear();
     require(n::detail::make_gnu_native_compile_command(staged).issue.find("both physical") != std::string::npos,
         "incomplete GNU materialization destinations were accepted");

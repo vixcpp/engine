@@ -2209,16 +2209,12 @@ namespace vix::engine::native
         abiDefinitions.insert(abiDefinitions.end(), extra.definitions.begin(), extra.definitions.end());
         for (const auto &definition : abiDefinitions)
         {
-          const auto text = detail::trim_native_macro_space(definition);
-          if (detail::native_macro_identifier(text) == abiMacro)
+          if (const auto value = detail::native_macro_value(definition, abiMacro))
           {
-            const auto suffix = detail::trim_native_macro_space(text.substr(abiMacro.size()));
-            const auto value = suffix.empty() ? std::string_view{"1"} : suffix.front() == '=' ?
-                detail::trim_native_macro_space(suffix.substr(1)) : std::string_view{"unsupported macro shape"};
-            if (value != sdkUsage->libstdcxxAbi)
+            if (*value != sdkUsage->libstdcxxAbi)
             {
               plan.issues.emplace_back(
-                  "native target " + name + " selects libstdc++ ABI " + std::string{value} +
+                  "native target " + name + " selects libstdc++ ABI " + std::string{*value} +
                   " but the selected Vix SDK uses ABI " + sdkUsage->libstdcxxAbi);
               return false;
             }
@@ -2277,10 +2273,20 @@ namespace vix::engine::native
             .emission = stage, .extraArguments = &extra.arguments, .extraIncludeDirectories = &extra.includeDirectories,
             .sysroot = targetToolchain ? targetToolchain->sysroot : fs::path{},
             .msvcEnvironment = msvcEnvironment ? &*msvcEnvironment : nullptr,
-            .systemIncludePaths = &systemIncludes};
+            .systemIncludePaths = &systemIncludes, .retainAbiEvidence = controls.retainInputSnapshots};
         const auto family = targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"};
         auto command = detail::make_native_compile_command(commandInput, family);
         if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
+        if (controls.retainInputSnapshots)
+        {
+          if (command.msvcRuntime) plan.compileRequirements.at(name).msvcRuntime = command.msvcRuntime;
+          if (!isC && (compilerLibstdcxxAbi == "0" || compilerLibstdcxxAbi == "1"))
+          {
+            const auto abi = command.libstdcxxAbiOverride.value_or(compilerLibstdcxxAbi);
+            const auto [entry, inserted] = plan.libstdcxxAbiRequirements.emplace(name, abi);
+            if (!inserted && entry->second != abi) entry->second.clear();
+          }
+        }
         auto &argv = command.arguments;
         auto &includeDirectories = command.includeDirectories;
         // Environment search roots remain environment settings, not injected

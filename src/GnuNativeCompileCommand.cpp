@@ -1,5 +1,6 @@
 #include "GnuNativeCompileCommand.hpp"
 #include "NativeCompileRequirements.hpp"
+#include "NativeMacroDefinition.hpp"
 #include <set>
 
 namespace vix::engine::native::detail
@@ -62,6 +63,36 @@ namespace vix::engine::native::detail
     else argv.insert(argv.end(), {"-MD", "-MP", "-MF", native_command_path(dependencyFile), "-MQ", native_command_path(input.object),
         input.emission == NativeArtifactKind::preprocessed ? "-E" : input.emission == NativeArtifactKind::assembly ? "-S" : "-c",
         native_command_path(input.source), "-o", native_command_path(output)});
+    if (input.retainAbiEvidence && !isC)
+    {
+      constexpr std::string_view abiMacro = "_GLIBCXX_USE_CXX11_ABI";
+      const auto definition = [&](std::string_view text) {
+        if (const auto value = native_macro_value(text, abiMacro))
+          result.libstdcxxAbiOverride = *value == "0" || *value == "1" ? std::string{*value} : std::string{};
+      };
+      const auto arguments = [&](const std::vector<std::string> &group) {
+        for (std::size_t index = 0; index < group.size(); ++index)
+        {
+          std::string_view argument = group[index];
+          if (argument == "-D" || argument == "-U")
+          {
+            const bool undefine = argument == "-U";
+            if (++index >= group.size()) break;
+            argument = group[index];
+            if (undefine)
+            { if (native_macro_identifier(argument) == abiMacro) result.libstdcxxAbiOverride = ""; }
+            else definition(argument);
+          }
+          else if (argument.starts_with("-D")) definition(argument.substr(2));
+          else if (argument.starts_with("-U") && native_macro_identifier(argument.substr(2)) == abiMacro)
+            result.libstdcxxAbiOverride = "";
+        }
+      };
+      arguments(input.policy.compileOptions);
+      for (const auto &value : input.definitions) definition(value);
+      arguments(input.sdkOptions);
+      if (input.extraArguments) arguments(*input.extraArguments);
+    }
     return result;
   }
 }

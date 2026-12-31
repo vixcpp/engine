@@ -55,6 +55,8 @@ namespace vix::engine::native::detail
     // Names are the same owned source locators as includes; this classification
     // changes compiler diagnostics, never dependency or namespace observation.
     const std::set<std::string> *systemIncludePaths{nullptr};
+    // Optional producer evidence; ordinary builds need no additional scan.
+    bool retainAbiEvidence{false};
   };
 
   inline std::string_view native_compile_destinations_issue(const NativeCompileCommandInput &input)
@@ -73,6 +75,10 @@ namespace vix::engine::native::detail
     CompilerDependencyFormat dependencyFormat{CompilerDependencyFormat::make};
     std::vector<std::filesystem::path> auxiliaryOutputs;
     std::string issue;
+    std::optional<NativeMsvcRuntime> msvcRuntime{};
+    // Absent: use the observed compiler default. Empty: an override exists but
+    // its scalar ABI cannot be established from the controlled command line.
+    std::optional<std::string> libstdcxxAbiOverride{};
     [[nodiscard]] bool valid() const noexcept { return issue.empty() && !arguments.empty(); }
   };
 
