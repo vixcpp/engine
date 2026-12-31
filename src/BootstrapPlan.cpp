@@ -93,11 +93,11 @@ namespace vix::engine::bootstrap
 
   static std::string validate_impl(const Plan &plan)
   {
-    if (plan.format != 1 && plan.format != 2) return "unsupported bootstrap plan format";
+    if (plan.format != 1 && plan.format != 2 && plan.format != 3) return "unsupported bootstrap plan format";
     if (plan.format == 1 && (!plan.lookupAccess.empty() || !plan.lookupDirectories.empty()))
       return "bootstrap plan format 1 cannot discard lookup permission witnesses";
-    if (plan.format == 2 && (!digest(plan.lookupAccess) || plan.lookupDirectories.size() != plan.directories.size()))
-      return "bootstrap plan format 2 requires complete lookup permission witnesses";
+    if (plan.format >= 2 && (!digest(plan.lookupAccess) || plan.lookupDirectories.size() != plan.directories.size()))
+      return "bootstrap plan requires complete lookup permission witnesses";
     if (plan.host != host_identity() || plan.host.find("unknown") != plan.host.npos)
       return "bootstrap plan requires a different or unsupported host";
     if (!digest(plan.configuration)) return "bootstrap plan requires a configuration identity";
@@ -112,7 +112,7 @@ namespace vix::engine::bootstrap
     std::size_t fields = maximum_fields;
     const auto charge = [&](std::size_t count) { if (count > fields) return false; fields -= count; return true; };
     if (!charge(2 * plan.inputs.size() + 2 * plan.directories.size() + 2 * plan.environment.size() +
-        2 * plan.lookupDirectories.size() + plan.artifacts.size() + (plan.format == 2 ? 18 : 16)))
+        2 * plan.lookupDirectories.size() + plan.artifacts.size() + (plan.format >= 2 ? 18 : 16)))
       return "bootstrap plan exceeds its aggregate field limit";
     for (const auto &variable : plan.environment)
       if (variable.path.empty() || variable.path.size() > 1024 || variable.path.find('=') != variable.path.npos ||
@@ -141,6 +141,18 @@ namespace vix::engine::bootstrap
       if ((step.archiveOutput && (!step.machineOutput || step.linkImage)) ||
           (step.linkImage && !step.machineOutput) || (step.sharedImage && !step.linkImage))
         return "bootstrap output roles are contradictory";
+      if (step.compileEvidence)
+      {
+        const auto &evidence = *step.compileEvidence;
+        if (plan.format < 3 || !step.machineOutput || step.archiveOutput || step.linkImage ||
+            !inputs.contains(evidence.source) || !relative(evidence.report) ||
+            evidence.report == step.outputs.front() ||
+            std::find(step.outputs.begin(), step.outputs.end(), evidence.report) == step.outputs.end() ||
+            (evidence.format != CompilerDependencyFormat::make && evidence.format != CompilerDependencyFormat::msvc_source_dependencies) ||
+            !charge(4)) return "bootstrap compilation evidence is invalid or cannot be represented by its format";
+      }
+      else if (plan.format >= 3 && step.machineOutput && !step.archiveOutput && !step.linkImage)
+        return "bootstrap compilation requires an explicit dependency report";
       if (step.archiveOutput || step.linkImage) finalOutputs.insert(path_key(step.outputs.front()));
       if (step.directory != "@source@" && !(step.directory.starts_with("@source@/") && relative(std::string_view{step.directory}.substr(9), true)))
         return "bootstrap step working directory must belong to its source root";
@@ -199,13 +211,13 @@ namespace vix::engine::bootstrap
       for (const auto &directory : plan.directories) { writer.text(directory.path); writer.text(directory.sha256); }
       writer.number(plan.environment.size());
       for (const auto &variable : plan.environment) { writer.text(variable.path); writer.text(variable.sha256); }
-      if (plan.format == 2)
+      if (plan.format >= 2)
       {
         writer.text(plan.lookupAccess); writer.number(plan.lookupDirectories.size());
         for (const auto &directory : plan.lookupDirectories) { writer.text(directory.path); writer.text(directory.sha256); }
       }
       writer.number(plan.steps.size());
-      for (const auto &step : plan.steps) wire::write_step(writer, step);
+      for (const auto &step : plan.steps) wire::write_step(writer, step, plan.format >= 3);
       writer.list(plan.artifacts);
       return std::move(writer.bytes);
     }
@@ -220,7 +232,7 @@ namespace vix::engine::bootstrap
       wire::Reader reader{bytes.substr(magic.size()), "bootstrap plan"};
       Plan plan;
       plan.format = static_cast<unsigned>(reader.number(std::numeric_limits<unsigned>::max()));
-      if (plan.format != 1 && plan.format != 2) return {{}, "unsupported bootstrap plan format"};
+      if (plan.format != 1 && plan.format != 2 && plan.format != 3) return {{}, "unsupported bootstrap plan format"};
       plan.host = reader.text(); plan.configuration = reader.text();
       const auto inputs = reader.number(maximum_entries);
       for (std::size_t index = 0; index < inputs; ++index)
@@ -231,14 +243,14 @@ namespace vix::engine::bootstrap
       const auto environment = reader.number(64);
       for (std::size_t index = 0; index < environment; ++index)
         plan.environment.push_back({reader.text(), reader.text()});
-      if (plan.format == 2)
+      if (plan.format >= 2)
       {
         plan.lookupAccess = reader.text();
         const auto lookups = reader.number(maximum_entries);
         for (std::size_t index = 0; index < lookups; ++index) plan.lookupDirectories.push_back({reader.text(), reader.text()});
       }
       const auto steps = reader.number(maximum_steps);
-      for (std::size_t index = 0; index < steps; ++index) plan.steps.push_back(wire::read_step(reader));
+      for (std::size_t index = 0; index < steps; ++index) plan.steps.push_back(wire::read_step(reader, plan.format >= 3));
       plan.artifacts = reader.list(maximum_entries);
       if (!reader.bytes.empty()) return {{}, "trailing bootstrap plan data"};
       const auto issue = validate(plan);

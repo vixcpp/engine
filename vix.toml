@@ -13,6 +13,7 @@ output-name = "vix_native_runtime"
 sources = [
     "src/ContentHash.cpp",
     "src/DependencyFile.cpp",
+    "src/CompilerDependencyFile.cpp",
     "src/ExecutableLookup.cpp",
     "src/NativePlatform.cpp",
     "src/NativeArtifactInfo.cpp",
@@ -109,7 +110,6 @@ sources = [
     "src/BuildScheduler.cpp",
     "src/BuildTools.cpp",
     "src/CMakeConfiguration.cpp",
-    "src/CompilerDependencyFile.cpp",
     "src/ConfigurationSignature.cpp",
     "src/ConfigureDecision.cpp",
     "src/ConfiguredHeaderTemplate.cpp",

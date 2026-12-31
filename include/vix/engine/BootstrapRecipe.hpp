@@ -49,6 +49,7 @@ namespace vix::engine::bootstrap
   // Source content expectations and toolchain compatibility probes are explicit.
   // The format is an internal bootstrap contract, not a second project format
   // and not a promise of compatibility with arbitrary toolchains or manifests.
+  // Format 2 adds actual compilation evidence; legacy format 1 remains readable.
   struct Recipe
   {
     unsigned format{1};

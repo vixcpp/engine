@@ -232,6 +232,7 @@ namespace vix::engine::bootstrap
         for (auto &argument : result.arguments) argument = bind(argument);
         result.directory = bind(result.directory);
         for (auto &[name, value] : result.environment) { (void)name; value = bind(value); }
+        if (result.compileEvidence) result.compileEvidence->source = bind(result.compileEvidence->source);
         return result;
       }
       void dependencies(const RecipeProbe &probe, const process::Observation &ran, bool initial)
@@ -449,7 +450,7 @@ namespace vix::engine::bootstrap
       }
       if (state.operation.empty()) reject("cannot create private bootstrap recipe operation");
       fs::permissions(state.operation, fs::perms::owner_all, fs::perm_options::replace);
-      state.plan.host = recipe.host; state.plan.format = 2;
+      state.plan.host = recipe.host; state.plan.format = recipe.format >= 2 ? 3u : 2u;
       const auto access = state.access.namespace_access_identity();
       if (!access) reject("cannot observe bootstrap lookup access context");
       state.plan.lookupAccess = sha256_hex(*access);

@@ -5,11 +5,13 @@
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include "MsvcArgumentFile.hpp"
 #include "BootstrapInputVerification.hpp"
+#include "BootstrapWire.hpp"
 
 #include <chrono>
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <set>
 #include <stdexcept>
 
 namespace vix::engine::bootstrap
@@ -29,6 +31,10 @@ namespace vix::engine::bootstrap
     LaunchResult result;
     const auto fail = [&](std::string issue) { result.artifacts.clear(); result.issue = std::move(issue); return result; };
     if (const auto issue = validate(plan); !issue.empty()) return fail(issue);
+    if (plan.format < 3 && std::any_of(plan.steps.begin(), plan.steps.end(), [](const Step &step) {
+          return step.machineOutput && !step.archiveOutput && !step.linkImage;
+        }))
+      return fail("bootstrap compilation plan lacks actual dependency evidence; regenerate its recipe with the current Engine");
     InterruptionScope signals(options.forwardInterrupts);
     if (!signals.valid()) return fail("cannot own bootstrap interruption policy");
     StopState stop{signals, options.stopRequested};
@@ -50,6 +56,20 @@ namespace vix::engine::bootstrap
       fs::permissions(result.operation, fs::perms::owner_all, fs::perm_options::replace);
       InputObservations observations;
       verify(plan, source, result.operation, stop, observations);
+      // Membership uses native file identity only inside this operation,
+      // after the corresponding bytes have been verified. This admits case,
+      // symlink and hardlink aliases without turning metadata into a persistent
+      // content identity or repeatedly hashing every input for each object.
+      std::set<std::string> verifiedFiles;
+      for (const auto &input : plan.inputs)
+      {
+        stop.check();
+        const auto path = path_from_utf8(expand(input.path, source, result.operation));
+        observations.check(path);
+        const auto physical = fs::canonical(path);
+        observations.check(physical); observations.check(path);
+        verifiedFiles.insert(observations.records.at(physical));
+      }
       std::map<std::string, std::string> produced;
       for (const auto &step : plan.steps)
       {
@@ -83,6 +103,32 @@ namespace vix::engine::bootstrap
           if (fs::symlink_status(path).type() != fs::file_type::regular || !inside(fs::canonical(path), result.operation) || !hash)
             return fail("bootstrap step did not produce its complete declared outputs: " + step.id);
           produced.emplace(output, *hash);
+        }
+        if (step.compileEvidence)
+        {
+          const auto &evidence = *step.compileEvidence;
+          const auto report = result.operation / path_from_utf8(evidence.report);
+          std::string issue;
+          const auto text = wire::read_document(report, "bootstrap compiler dependency report", issue);
+          if (!text || sha256_hex(*text) != produced.at(evidence.report))
+            return fail(issue.empty() ? "bootstrap compiler dependency report changed during validation" : issue);
+          const auto object = result.operation / path_from_utf8(step.outputs.front());
+          const auto parsed = parse_compiler_dependency_file_text(*text, evidence.format, object, issue, report);
+          std::vector<fs::path> dependencies;
+          const auto input = path_from_utf8(expand(evidence.source, source, result.operation));
+          if (!parsed || !parsed_compiler_dependency_file_matches(*parsed, evidence.format, input, object, dependencies, issue))
+            return fail("bootstrap compiler dependency report does not match its compilation: " + issue);
+          if (dependencies.size() > maximum_entries) return fail("bootstrap compilation exceeds its dependency count limit");
+          for (const auto &dependency : dependencies)
+          {
+            stop.check();
+            if (dependency.native().size() > maximum_text_bytes)
+              return fail("bootstrap compilation dependency exceeds its path limit");
+            const auto physical = fs::canonical(dependency);
+            observations.check(physical);
+            if (!verifiedFiles.contains(observations.records.at(physical)))
+              return fail("bootstrap compiler dependency is not a verified input or has changed: " + path_to_utf8(dependency));
+          }
         }
         if (step.machineOutput)
         {

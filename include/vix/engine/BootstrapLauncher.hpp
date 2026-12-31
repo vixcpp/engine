@@ -29,6 +29,9 @@ namespace vix::engine::bootstrap
   // as with ordinary compilation; this is not an execution sandbox.
   // Native input witnesses span execution, supplementing byte verification so
   // metadata-visible source/tool changes cannot be hidden by restored bytes.
+  // Actual compiler dependency reports must match the resolved verified input
+  // closure. Legacy native compilation plans must be regenerated; their wire
+  // representation remains readable, but cannot certify this stronger result.
   [[nodiscard]] LaunchResult launch(const Plan &plan,
       const std::filesystem::path &sourceRoot, const std::filesystem::path &stateRoot,
       const LaunchOptions &options = {});

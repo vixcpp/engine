@@ -77,6 +77,9 @@ int main(int argc, char **argv)
   const auto exported = b::export_native_recipe(cold, roots, "local-mixed-c17-cxx20-release");
   require(exported.recipe.has_value(), exported.issue);
   const auto &recipe = *exported.recipe;
+  require(recipe.format == 2 && std::all_of(recipe.steps.begin(), recipe.steps.end(), [](const auto &step) {
+    return !step.machineOutput || step.linkImage || step.archiveOutput || step.compileEvidence.has_value();
+  }), "native recipe omitted actual compilation evidence");
   require(recipe.steps.size() == cold.plan.tasks.size(), "recipe did not retain the actual native graph");
   require(std::all_of(recipe.probes.begin(), recipe.probes.end(), [](const auto &probe) {
     return std::find(probe.step.environment.begin(), probe.step.environment.end(), std::pair<std::string, std::string>{"LC_ALL", "C"}) != probe.step.environment.end();
@@ -200,7 +203,7 @@ int main(int argc, char **argv)
   require(std::any_of(local.plan->inputs.begin(), local.plan->inputs.end(), [](const auto &input) {
     return input.path.ends_with("/libc.so.6");
   }), "local native observers did not retain the actual selected Linux C runtime");
-  require(local.plan->format == 2 && !local.plan->lookupDirectories.empty(), "local runtime lookup permissions were not retained");
+  require(local.plan->format == 3 && !local.plan->lookupDirectories.empty(), "local runtime lookup permissions were not retained");
   auto incompatible = localRecipe;
   const auto nativeProbe = std::find_if(incompatible.probes.begin(), incompatible.probes.end(), [](const auto &probe) {
     return probe.kind == b::RecipeProbeKind::native_inputs;

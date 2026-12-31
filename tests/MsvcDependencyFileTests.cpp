@@ -129,6 +129,21 @@ int main(int argc, char **argv)
       "the common dependency contract did not consume explicitly selected MSVC evidence");
   require(read_compiler_dependency_file(depfile, CompilerDependencyFormat::msvc_source_dependencies, object, diagnostic).has_value(),
       "the common dependency reader lost explicit MSVC object bindings");
+  const auto owned = parse_compiler_dependency_file_text(valid, CompilerDependencyFormat::msvc_source_dependencies,
+      object, diagnostic, depfile);
+  std::vector<fs::path> ownedDependencies;
+  require(owned && parsed_compiler_dependency_file_matches(*owned, CompilerDependencyFormat::msvc_source_dependencies,
+      source, object, ownedDependencies, diagnostic) && ownedDependencies == std::vector<fs::path>{header},
+      "caller-bounded MSVC evidence did not preserve its source and output binding");
+  ownedDependencies = sentinel;
+  require(!parsed_compiler_dependency_file_matches(*owned, CompilerDependencyFormat::msvc_source_dependencies,
+      source, root.path / "different.obj", ownedDependencies, diagnostic) && ownedDependencies == sentinel && diagnostic.find("binding") != std::string::npos,
+      "caller-bounded MSVC evidence accepted another output-object binding");
+  const auto wrongSource = parse_compiler_dependency_file_text(report(bytes(other), {bytes(source), bytes(header)}).dump(),
+      CompilerDependencyFormat::msvc_source_dependencies, object, diagnostic, depfile);
+  require(wrongSource && !parsed_compiler_dependency_file_matches(*wrongSource, CompilerDependencyFormat::msvc_source_dependencies,
+      source, object, ownedDependencies, diagnostic) && ownedDependencies == sentinel && diagnostic.find("Source") != std::string::npos,
+      "generic caller-bounded matching let an include impersonate MSVC Data.Source");
   const auto retained = dependencies;
   require(!compiler_dependency_file_matches(depfile, static_cast<CompilerDependencyFormat>(999), source, object, dependencies, diagnostic) &&
       dependencies == retained && diagnostic.find("unsupported") != std::string::npos,

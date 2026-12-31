@@ -133,6 +133,7 @@ namespace vix::engine::bootstrap
         return a.declared.native().size() != b.declared.native().size() ? a.declared.native().size() > b.declared.native().size() : a.name < b.name;
       });
       Recipe recipe;
+      recipe.format = 2;
       recipe.host = plan.host; recipe.variant = variant; recipe.manifestFormat = build.project.format;
       for (const auto &root : operation.roots) recipe.roots.push_back(root.name);
       for (const auto &input : plan.inputs)
@@ -182,6 +183,7 @@ namespace vix::engine::bootstrap
           reject("cannot observe complete bootstrap compiler compatibility evidence: " + ran.errorMessage + "\n" + ran.stderrEvidence);
         RecipeProbe probe;
         auto query = prototype; query.arguments = arguments;
+        query.compileEvidence.reset();
         probe.step = operation.step(query, true); probe.step.id = "recipe-query-" + std::to_string(number++);
         probe.step.dependencies.clear(); probe.step.machineOutput = false; probe.step.archiveOutput = false;
         probe.step.linkImage = false; probe.step.sharedImage = false;
@@ -197,6 +199,7 @@ namespace vix::engine::bootstrap
         RecipeProbe probe;
         probe.kind = RecipeProbeKind::native_inputs;
         auto context = metadata;
+        context.compileEvidence.reset();
         context.dependencies.clear(); context.machineOutput = false; context.archiveOutput = false;
         context.linkImage = false; context.sharedImage = false;
         context.id = "recipe-native-" + std::to_string(number++);
@@ -271,7 +274,7 @@ namespace vix::engine::bootstrap
         recipe.steps.push_back(operation.step(step, compile));
         if (!compile && !step.linkImage) continue;
         if (step.msvcArgumentFile || publication->second->dependencyFormat != CompilerDependencyFormat::make)
-          reject("bootstrap recipe format 1 currently requires GNU-compatible compile dependency evidence");
+          reject("native bootstrap recipes currently require GNU-compatible compile dependency evidence");
         auto metadata = step;
         const auto locale = std::find_if(metadata.environment.begin(), metadata.environment.end(), [](const auto &entry) { return entry.first == "LC_ALL"; });
         if (locale == metadata.environment.end()) metadata.environment.emplace_back("LC_ALL", "C");
@@ -285,6 +288,7 @@ namespace vix::engine::bootstrap
         RecipeProbe probe;
         probe.kind = RecipeProbeKind::make_dependencies;
         probe.step = operation.step(metadata, true); probe.step.id = "recipe-preprocess-" + std::to_string(number++);
+        probe.step.compileEvidence.reset();
         probe.step.dependencies.clear(); probe.step.machineOutput = false;
         probe.step.archiveOutput = false; probe.step.linkImage = false; probe.step.sharedImage = false;
         const auto output = "recipe-queries/" + std::to_string(number) + ".ii";

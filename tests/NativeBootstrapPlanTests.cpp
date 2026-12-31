@@ -41,6 +41,20 @@ int main()
   require(locator && b::path_to_utf8(*locator) == "nested/../main.cpp", "source locator lost parent/symlink semantics during relocation");
   const auto exported = b::export_native_plan(cold);
   require(exported.plan.has_value(), exported.issue);
+  require(exported.plan->format == 3 && !exported.plan->lookupAccess.empty() &&
+      exported.plan->lookupDirectories.size() == exported.plan->directories.size(),
+      "native bootstrap plan lacks actual compiler and lookup evidence");
+  const auto compilation = std::find_if(cold.plan.publications.begin(), cold.plan.publications.end(),
+      [](const auto &publication) { return publication.compileObject; });
+  require(compilation != cold.plan.publications.end() && exported.plan->steps.front().compileEvidence &&
+      exported.plan->steps.front().compileEvidence->format == compilation->dependencyFormat,
+      "native compile publication lost its actual dependency report role");
+  auto legacy = *exported.plan; legacy.format = 2;
+  for (auto &step : legacy.steps) step.compileEvidence.reset();
+  const auto old = b::launch(legacy, source.path, state.path / "legacy-incomplete-evidence");
+  require(!old.succeeded && old.issue.find("lacks actual dependency evidence") != std::string::npos &&
+      !std::filesystem::exists(state.path / "legacy-incomplete-evidence"),
+      "legacy native compilation was certified without actual dependency evidence");
   const auto records_file = [&](const b::Plan &plan, const std::filesystem::path &path) {
     return std::any_of(plan.inputs.begin(), plan.inputs.end(), [&](const auto &input) {
       return b::path_from_utf8(b::expand(input.path, source.path, state.path)) == path;

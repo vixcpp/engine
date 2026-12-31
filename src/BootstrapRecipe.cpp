@@ -112,7 +112,7 @@ namespace vix::engine::bootstrap
   {
     try
     {
-      if (recipe.format != 1) return "unsupported bootstrap recipe format";
+      if (recipe.format != 1 && recipe.format != 2) return "unsupported bootstrap recipe format";
       if (recipe.manifestFormat != 1 && recipe.manifestFormat != 2) return "unsupported bootstrap recipe source manifest format";
       Budget budget;
       if (recipe.host.empty() || recipe.variant.empty() || !budget.text(recipe.host) || !budget.text(recipe.variant))
@@ -141,13 +141,28 @@ namespace vix::engine::bootstrap
         if (variable.empty() || variable.size() > 1024 || variable.find('=') != variable.npos || !budget.text(variable) ||
             !variables.insert(variable).second) return "bootstrap recipe has an invalid or duplicate inherited environment name";
       for (const auto &step : recipe.steps)
+      {
         if (!step_fields(step, budget, roots) || !inputs.contains(step.arguments.front()) || !ids.insert(step.id).second)
           return "bootstrap recipe has invalid build-step fields or an undeclared executable";
+        if (step.compileEvidence)
+        {
+          const auto &evidence = *step.compileEvidence;
+          if (recipe.format < 2 || !step.machineOutput || step.archiveOutput || step.linkImage ||
+              !inputs.contains(evidence.source) || !source_locator(evidence.source, false, roots) ||
+              !budget.text(evidence.source) || !budget.text(evidence.report) || !output_path(evidence.report) ||
+              evidence.report == step.outputs.front() ||
+              std::find(step.outputs.begin(), step.outputs.end(), evidence.report) == step.outputs.end() ||
+              (evidence.format != CompilerDependencyFormat::make && evidence.format != CompilerDependencyFormat::msvc_source_dependencies))
+            return "bootstrap recipe has invalid compilation evidence";
+        }
+        else if (recipe.format >= 2 && step.machineOutput && !step.linkImage && !step.archiveOutput)
+          return "bootstrap recipe compilation requires explicit dependency evidence";
+      }
       for (const auto &probe : recipe.probes)
       {
         if (!step_fields(probe.step, budget, roots) || !inputs.contains(probe.step.arguments.front()) ||
             !ids.insert(probe.step.id).second || !probe.step.dependencies.empty() || probe.step.machineOutput ||
-            probe.step.archiveOutput || probe.step.linkImage || probe.step.sharedImage || !budget.text(probe.standardInput, true) ||
+            probe.step.archiveOutput || probe.step.linkImage || probe.step.sharedImage || probe.step.compileEvidence || !budget.text(probe.standardInput, true) ||
             !budget.text(probe.expected) || !budget.text(probe.source) || !budget.text(probe.dependencyTarget))
           return "bootstrap recipe has invalid toolchain probe fields";
         if (probe.kind != RecipeProbeKind::native_inputs && probe.nativeInputs)
@@ -221,7 +236,7 @@ namespace vix::engine::bootstrap
       writer.number(recipe.probes.size());
       for (const auto &probe : recipe.probes)
       {
-        writer.number(static_cast<std::size_t>(probe.kind)); wire::write_step(writer, probe.step);
+        writer.number(static_cast<std::size_t>(probe.kind)); wire::write_step(writer, probe.step, recipe.format >= 2);
         writer.text(probe.standardInput); writer.text(probe.expected); writer.text(probe.source); writer.text(probe.dependencyTarget);
         if (probe.kind == RecipeProbeKind::native_inputs)
         {
@@ -234,7 +249,7 @@ namespace vix::engine::bootstrap
         }
       }
       writer.number(recipe.steps.size());
-      for (const auto &step : recipe.steps) wire::write_step(writer, step);
+      for (const auto &step : recipe.steps) wire::write_step(writer, step, recipe.format >= 2);
       writer.list(recipe.artifacts);
       return std::move(writer.bytes);
     }
@@ -249,7 +264,7 @@ namespace vix::engine::bootstrap
       wire::Reader reader{bytes.substr(magic.size()), "bootstrap recipe"};
       Recipe recipe;
       recipe.format = static_cast<unsigned>(reader.number(std::numeric_limits<unsigned>::max()));
-      if (recipe.format != 1) return {{}, "unsupported bootstrap recipe format"};
+      if (recipe.format != 1 && recipe.format != 2) return {{}, "unsupported bootstrap recipe format"};
       recipe.manifestFormat = static_cast<std::int64_t>(reader.number(std::numeric_limits<unsigned>::max()));
       if (recipe.manifestFormat != 1 && recipe.manifestFormat != 2) return {{}, "unsupported bootstrap recipe source manifest format"};
       recipe.host = reader.text(); recipe.variant = reader.text(); recipe.roots = reader.list(32);
@@ -266,7 +281,7 @@ namespace vix::engine::bootstrap
         RecipeProbe probe;
         const auto kind = reader.number(std::numeric_limits<unsigned>::max());
         if (kind > 3) return {{}, "unsupported bootstrap recipe probe kind"};
-        probe.kind = static_cast<RecipeProbeKind>(kind); probe.step = wire::read_step(reader);
+        probe.kind = static_cast<RecipeProbeKind>(kind); probe.step = wire::read_step(reader, recipe.format >= 2);
         probe.standardInput = reader.text(); probe.expected = reader.text(); probe.source = reader.text(); probe.dependencyTarget = reader.text();
         if (probe.kind == RecipeProbeKind::native_inputs)
         {
@@ -281,7 +296,7 @@ namespace vix::engine::bootstrap
         recipe.probes.push_back(std::move(probe));
       }
       const auto steps = reader.number(maximum_steps);
-      for (std::size_t index = 0; index < steps; ++index) recipe.steps.push_back(wire::read_step(reader));
+      for (std::size_t index = 0; index < steps; ++index) recipe.steps.push_back(wire::read_step(reader, recipe.format >= 2));
       recipe.artifacts = reader.list(maximum_entries);
       if (!reader.bytes.empty()) return {{}, "trailing bootstrap recipe data"};
       const auto issue = validate_recipe_document(recipe);

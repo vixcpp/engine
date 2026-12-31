@@ -132,6 +132,14 @@ namespace vix::engine
   // are bound to the expected object by the successful compilation transaction.
   std::optional<DependencyFile> read_compiler_dependency_file(const fs::path &path,
       CompilerDependencyFormat format, const fs::path &object, std::string &diagnostic);
+  // Caller-bounded bytes, with the same backend parsing/matching contracts as
+  // disk readers. No additional read of a report already owned by the caller.
+  std::optional<DependencyFile> parse_compiler_dependency_file_text(const std::string &text,
+      CompilerDependencyFormat format, const fs::path &object, std::string &diagnostic,
+      const fs::path &dependencyFilePath);
+  bool parsed_compiler_dependency_file_matches(const DependencyFile &report, CompilerDependencyFormat format,
+      const fs::path &source, const fs::path &object,
+      std::vector<fs::path> &dependencies, std::string &diagnostic);
   bool compiler_dependency_file_matches(const fs::path &path, CompilerDependencyFormat format,
       const fs::path &source, const fs::path &object,
       std::vector<fs::path> &dependencies, std::string &diagnostic);
@@ -156,6 +164,8 @@ namespace vix::engine
       const fs::path &path, const fs::path &object, std::string &diagnostic);
   bool msvc_dependency_file_matches(const fs::path &path, const fs::path &source,
       const fs::path &object, std::vector<fs::path> &dependencies, std::string &diagnostic);
+  bool parsed_msvc_dependency_file_matches(const DependencyFile &report, const fs::path &source,
+      std::vector<fs::path> &dependencies, std::string &diagnostic);
 
   /**
    * @brief Convert a source path to its dependency file path.

@@ -9,7 +9,8 @@ namespace vix::engine::bootstrap
   // Export only a complete successful cold native build. Commands originate
   // exclusively in Engine's normal manifest/planning pipeline; the source list
   // and order are never maintained independently by the bootstrap frontend.
-  // Format 1 covers compile/archive/link graphs. Generated inputs, aliases,
+  // New exports use format 3 with actual compiler dependency evidence.
+  // This covers compile/archive/link graphs. Generated inputs, aliases,
   // inspections and runtime bundles require a prepared source closure first.
   // Observed tool files retain byte identities, while their lookup directories
   // retain structural witnesses, including missing candidates and symlinks.

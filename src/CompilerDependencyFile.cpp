@@ -18,6 +18,35 @@
 
 namespace vix::engine
 {
+  std::optional<DependencyFile> parse_compiler_dependency_file_text(const std::string &text,
+      CompilerDependencyFormat format, const fs::path &object, std::string &diagnostic, const fs::path &path)
+  {
+    diagnostic.clear();
+    if (format == CompilerDependencyFormat::msvc_source_dependencies)
+      return parse_msvc_dependency_file_text(text, object, diagnostic, path);
+    if (format != CompilerDependencyFormat::make)
+    { diagnostic = "unsupported compiler dependency evidence format"; return std::nullopt; }
+    auto parsed = parse_dependency_file_text(text, path);
+    if (!parsed) diagnostic = "invalid GNU-compatible compiler dependency evidence";
+    return parsed;
+  }
+
+  bool parsed_compiler_dependency_file_matches(const DependencyFile &report, CompilerDependencyFormat format,
+      const fs::path &source, const fs::path &object, std::vector<fs::path> &dependencies, std::string &diagnostic)
+  {
+    diagnostic.clear();
+    if (format == CompilerDependencyFormat::msvc_source_dependencies)
+    {
+      if (report.target != object)
+      { diagnostic = "MSVC dependency evidence has a different output-object binding"; return false; }
+      return parsed_msvc_dependency_file_matches(report, source, dependencies, diagnostic);
+    }
+    if (format != CompilerDependencyFormat::make)
+    { diagnostic = "unsupported compiler dependency evidence format"; return false; }
+    if (parsed_dependency_file_matches(report, source, object, dependencies)) return true;
+    diagnostic = "invalid GNU-compatible compiler dependency evidence"; return false;
+  }
+
   std::optional<DependencyFile> read_compiler_dependency_file(const fs::path &path,
       CompilerDependencyFormat format, const fs::path &object, std::string &diagnostic)
   {

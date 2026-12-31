@@ -96,7 +96,7 @@ namespace vix::engine::bootstrap::wire
     }
   };
 
-  inline void write_step(Writer &writer, const Step &step)
+  inline void write_step(Writer &writer, const Step &step, bool compileEvidence = false)
   {
     writer.text(step.id); writer.list(step.arguments); writer.text(step.directory);
     writer.list(step.outputs); writer.list(step.dependencies);
@@ -105,9 +105,19 @@ namespace vix::engine::bootstrap::wire
     writer.number(step.inheritEnvironment ? 1 : 0); writer.number(step.msvcArgumentFile ? 1 : 0);
     writer.number(step.machineOutput ? 1 : 0); writer.number(step.archiveOutput ? 1 : 0);
     writer.number(step.linkImage ? 1 : 0); writer.number(step.sharedImage ? 1 : 0);
+    if (compileEvidence)
+    {
+      writer.number(step.compileEvidence ? 1 : 0);
+      if (step.compileEvidence)
+      {
+        writer.number(static_cast<std::size_t>(step.compileEvidence->format));
+        writer.text(step.compileEvidence->source); writer.text(step.compileEvidence->report);
+      }
+    }
+    else if (step.compileEvidence) throw std::runtime_error("legacy bootstrap step cannot discard compilation evidence");
   }
 
-  inline Step read_step(Reader &reader)
+  inline Step read_step(Reader &reader, bool compileEvidence = false)
   {
     Step step;
     step.id = reader.text(); step.arguments = reader.list(4096); step.directory = reader.text();
@@ -122,6 +132,8 @@ namespace vix::engine::bootstrap::wire
     step.inheritEnvironment = reader.number(1) != 0; step.msvcArgumentFile = reader.number(1) != 0;
     step.machineOutput = reader.number(1) != 0; step.archiveOutput = reader.number(1) != 0;
     step.linkImage = reader.number(1) != 0; step.sharedImage = reader.number(1) != 0;
+    if (compileEvidence && reader.number(1))
+      step.compileEvidence = CompileEvidence{static_cast<CompilerDependencyFormat>(reader.number(1)), reader.text(), reader.text()};
     return step;
   }
 }

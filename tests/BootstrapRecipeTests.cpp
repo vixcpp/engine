@@ -63,7 +63,7 @@ int main()
   require(!b::decode_recipe(std::string(b::maximum_plan_bytes + 1, 'x')).recipe, "oversized recipe was accepted");
   auto unknown = *encoded;
   const auto format = std::string_view{"VIX-BOOTSTRAP-RECIPE\n"}.size();
-  unknown[format] = '2';
+  unknown[format] = '9';
   require(b::decode_recipe(unknown).issue.find("unsupported bootstrap recipe format") != std::string::npos,
       "unknown recipe format lacked a useful diagnostic");
   unknown = *encoded; unknown[format + 2] = '3';
@@ -103,6 +103,28 @@ int main()
   probe.standardInput = "#include <cstddef>\n\t// literal source input\n";
   require(b::encode_recipe(dependencies, issue).has_value(), issue);
   probe.expected = "not-declared.d"; rejected(dependencies, "undeclared dependency report was accepted");
+
+  auto actual = recipe;
+  actual.format = 2;
+  b::Step compile;
+  compile.id = "compile"; compile.arguments = {recipe.localInputs.front(), "-c", recipe.sourceInputs.front().path};
+  compile.directory = "@source@"; compile.machineOutput = true; compile.outputs = {"objects/main.o", "objects/main.d"};
+  compile.compileEvidence = b::CompileEvidence{vix::engine::CompilerDependencyFormat::make, recipe.sourceInputs.front().path, "objects/main.d"};
+  actual.steps.front().dependencies = {compile.id};
+  actual.steps.insert(actual.steps.begin(), compile);
+  const auto actualBytes = b::encode_recipe(actual, issue);
+  require(actualBytes.has_value(), issue);
+  const auto actualDecoded = b::decode_recipe(*actualBytes);
+  require(actualDecoded.recipe && b::encode_recipe(*actualDecoded.recipe, issue) == actualBytes,
+      "actual compiler dependency roles did not round trip");
+  require(actualDecoded.recipe->steps.front().compileEvidence &&
+      actualDecoded.recipe->steps.front().compileEvidence->source == recipe.sourceInputs.front().path,
+      "recipe lost its actual compiler source binding");
+  bad = actual; bad.steps.front().compileEvidence.reset(); rejected(bad, "compilation without an actual dependency role was accepted");
+  bad = actual; bad.format = 1; rejected(bad, "legacy recipe discarded new compilation evidence");
+  bad = actual; bad.steps.front().compileEvidence->report = "unlisted.d"; rejected(bad, "unlisted actual report was accepted");
+  bad = actual; bad.steps.front().compileEvidence->source = "@source@/unlisted.cpp"; rejected(bad, "unverified compile source was accepted");
+  bad = actual; bad.probes.front().step.compileEvidence = compile.compileEvidence; rejected(bad, "metadata query could certify actual compilation evidence");
 
   auto native = recipe;
   native.probes.front().kind = b::RecipeProbeKind::native_inputs;

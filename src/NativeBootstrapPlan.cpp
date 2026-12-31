@@ -2,8 +2,10 @@
 #include <vix/engine/BuildScheduler.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/DependencyFile.hpp>
+#include <vix/engine/ObjectCache.hpp>
 #include "PhysicalPath.hpp"
 #include "NativeEnvironmentValue.hpp"
+#include "BootstrapDirectoryNamespace.hpp"
 
 #include <algorithm>
 #include <map>
@@ -43,21 +45,21 @@ namespace vix::engine::bootstrap
     if (!build.preparation.plan.tasks.empty() || !build.plan.generatedFileSets.empty() ||
         !build.plan.configuredHeaders.empty() || !build.plan.configuredSources.empty() || !build.plan.inspections.empty() ||
         !build.plan.runtimeRequirements.empty() || !build.plan.compilerChecks.empty())
-      return {{}, "bootstrap format 1 requires a prepared compile/archive/link source closure"};
+      return {{}, "bootstrap export requires a prepared compile/archive/link source closure"};
     if (!build.plan.inheritedInputSnapshots.empty())
-      return {{}, "bootstrap format 1 cannot discard inherited native input snapshots"};
+      return {{}, "bootstrap export cannot discard inherited native input snapshots"};
     try
     {
       const auto &native = build.plan;
       if (std::any_of(native.configurationInputs.begin(), native.configurationInputs.end(), [](const auto &input) { return input.expectAbsent; }) ||
           std::any_of(native.toolchainInputs.begin(), native.toolchainInputs.end(), [](const auto &input) { return input.expectAbsent; }))
-        return {{}, "bootstrap format 1 requires a prepared closure without absent configuration prerequisites"};
+        return {{}, "bootstrap export requires a prepared closure without absent configuration prerequisites"};
       std::string issue;
       if (!native::native_plan_configuration_matches(native, issue)) return {{}, issue};
       const auto source = fs::canonical(native.projectRoot);
       const auto declaredSource = fs::absolute(native.projectRoot);
       const auto output = fs::canonical(native.buildRoot);
-      Plan plan; plan.host = host_identity(); plan.configuration = native.configurationIdentity;
+      Plan plan; plan.format = 3; plan.host = host_identity(); plan.configuration = native.configurationIdentity;
       for (const auto &[name, identity] : native.inputSnapshot.inheritedEnvironment)
       {
         const auto value = native::detail::inherited_environment_value(name);
@@ -143,7 +145,7 @@ namespace vix::engine::bootstrap
       for (const auto &publication : native.publications)
       {
         if (!publication.temporaryAuxiliaryOutputs.empty())
-          return {{}, "bootstrap format 1 does not admit auxiliary inspection outputs"};
+          return {{}, "bootstrap export does not admit auxiliary inspection outputs"};
         if (!publications.emplace(publication.taskId, &publication).second)
           return {{}, "bootstrap task has multiple publication records"};
         substitute(publication.temporaryPath, "@build@/" + escape_literal(output_name(publication.finalPath)));
@@ -152,7 +154,7 @@ namespace vix::engine::bootstrap
         for (const auto &additional : publication.additionalOutputs)
         {
           if (additional.symbolicTarget || additional.kind == native::NativeAssociatedArtifactKind::optional_import_library)
-            return {{}, "bootstrap format 1 requires unconditional regular associated outputs"};
+            return {{}, "bootstrap export requires unconditional regular associated outputs"};
           substitute(additional.temporaryPath, "@build@/" + escape_literal(output_name(additional.finalPath)));
         }
         if (publication.compileObject)
@@ -203,7 +205,7 @@ namespace vix::engine::bootstrap
         const auto publication = publications.find(task.id);
         if (task.generation || task.expectedExitCode != 0 || task.expectNonzeroExit || task.alternateExitCode || task.command.empty() ||
             publication == publications.end() || (task.kind != BuildTaskKind::Compile && task.kind != BuildTaskKind::Archive && task.kind != BuildTaskKind::Link))
-        { issue = "bootstrap format 1 requires ordinary native compile/archive/link tasks"; return result; }
+        { issue = "bootstrap export requires ordinary native compile/archive/link tasks"; return result; }
         if (publication->second->machineOutput &&
             (publication->second->machinePlatform.operatingSystem != native::native_host_source_platform().operatingSystem ||
              publication->second->machinePlatform.architecture != native::native_host_source_platform().architecture))
@@ -233,6 +235,13 @@ namespace vix::engine::bootstrap
         }
         step.outputs.push_back(output_name(publication->second->finalPath));
         if (!publication->second->finalDependencyFile.empty()) step.outputs.push_back(output_name(publication->second->finalDependencyFile));
+        if (publication->second->compileObject)
+        {
+          if (publication->second->finalDependencyFile.empty())
+          { issue = "bootstrap compilation requires its actual dependency report"; return result; }
+          step.compileEvidence = CompileEvidence{publication->second->dependencyFormat,
+              input_name(publication->second->source), output_name(publication->second->finalDependencyFile)};
+        }
         for (const auto &additional : publication->second->additionalOutputs) step.outputs.push_back(output_name(additional.finalPath));
         files.insert(path_from_utf8(task.command.front()));
         plan.steps.push_back(std::move(step));
@@ -261,18 +270,29 @@ namespace vix::engine::bootstrap
       if (directories.size() > maximum_entries) return {{}, "bootstrap directory count exceeds its limit"};
       DirectoryBudget directoryBudget;
       std::map<std::string, std::string> directoryRecords;
+      std::map<std::string, std::string> lookupRecords;
+      InputFingerprintSession access;
+      const auto accessContext = access.namespace_access_identity();
+      if (!accessContext) return {{}, "cannot identify bootstrap lookup access context"};
+      plan.lookupAccess = sha256_hex(*accessContext);
       for (const auto &directory : directories)
       {
-        const auto identity = directory_identity(directory, &directoryBudget);
+        std::string lookup;
+        const auto identity = namespace_observation::observe(directory, directoryBudget, nullptr,
+            [&](const fs::path &entry) { return access.namespace_entry_identity(entry); }, &lookup);
         if (!identity) return {{}, "cannot identify a bootstrap source namespace"};
-        const auto [previous, inserted] = directoryRecords.emplace(input_name(directory), *identity);
+        const auto name = input_name(directory);
+        const auto [previous, inserted] = directoryRecords.emplace(name, *identity);
         if (!inserted && previous->second != *identity) return {{}, "bootstrap source aliases have contradictory namespace identities"};
+        const auto [oldLookup, newLookup] = lookupRecords.emplace(name, lookup);
+        if (!newLookup && oldLookup->second != lookup) return {{}, "bootstrap source lookup permissions changed"};
       }
       for (const auto &[path, identity] : directoryRecords) plan.directories.push_back({path, identity});
+      for (const auto &[path, identity] : lookupRecords) plan.lookupDirectories.push_back({path, identity});
       for (const auto &artifact : native.artifacts)
       {
         if (artifact.imported) continue;
-        if (!artifact.aliases.empty()) return {{}, "bootstrap format 1 requires artifacts without publication aliases"};
+        if (!artifact.aliases.empty()) return {{}, "bootstrap export requires artifacts without publication aliases"};
         plan.artifacts.push_back(output_name(artifact.path));
       }
       if (!native::native_plan_configuration_matches(native, issue)) return {{}, issue};

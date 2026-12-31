@@ -14,7 +14,8 @@ namespace vix::engine::bootstrap
     std::filesystem::path output{};
   };
   // Preparation-time export of Engine's actual successful cold native graph.
-  // Format 1 currently admits GNU-compatible native compiler invocations with
+  // New exports use format 2, retaining actual compilation evidence roles.
+  // The exporter currently admits GNU-compatible native invocations with
   // Make dependency evidence. Other dialects receive an explicit diagnostic.
   // Root bindings describe the producer's verified local tool/SDK layout;
   // tool-input locators are stored symbolically rather than with root values.

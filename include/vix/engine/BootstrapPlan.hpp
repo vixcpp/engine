@@ -8,6 +8,7 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <vix/engine/DependencyFile.hpp>
 
 namespace vix::engine::bootstrap
 {
@@ -20,6 +21,13 @@ namespace vix::engine::bootstrap
     // bind the selected local toolchain; they are not downloaded or provisioned.
     std::string path;
     std::string sha256;
+  };
+
+  struct CompileEvidence
+  {
+    CompilerDependencyFormat format{CompilerDependencyFormat::make};
+    std::string source; // A verified input locator.
+    std::string report; // A declared operation-relative output.
   };
 
   struct Step
@@ -36,6 +44,9 @@ namespace vix::engine::bootstrap
     bool archiveOutput{false};
     bool linkImage{false};
     bool sharedImage{false};
+    // Plan 3 / Recipe 2: verify the dependencies actually reported by this
+    // compilation, not just those predicted by preparation-time queries.
+    std::optional<CompileEvidence> compileEvidence{};
   };
 
   struct Plan
@@ -50,6 +61,7 @@ namespace vix::engine::bootstrap
     std::vector<std::string> artifacts; // Relative to the fresh operation directory.
     // Format 2 adds machine-local lookup permissions and access context. Source
     // recipe identities remain portable; these witnesses belong to local plans.
+    // Format 3 also records actual compiler dependency-report roles on steps.
     std::string lookupAccess{};
     std::vector<Input> lookupDirectories{};
   };

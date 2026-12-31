@@ -75,7 +75,7 @@ namespace vix::engine::bootstrap::input_verification
     }
     DirectoryBudget budget;
     InputFingerprintSession access;
-    if (plan.format == 2)
+    if (plan.format >= 2)
     {
       const auto identity = access.namespace_access_identity();
       if (!identity || sha256_hex(*identity) != plan.lookupAccess)
@@ -91,12 +91,12 @@ namespace vix::engine::bootstrap::input_verification
         throw std::runtime_error("bootstrap namespace escapes its declared source root");
       observations.check(path);
       std::string lookup;
-      const auto hash = plan.format == 2 ? namespace_observation::observe(path, budget, nullptr,
+      const auto hash = plan.format >= 2 ? namespace_observation::observe(path, budget, nullptr,
           [&](const fs::path &entry) { return access.namespace_entry_identity(entry); }, &lookup,
           [&](const fs::path &entry) { stop.check(); observations.check(entry); }) : directory_identity(path, &budget);
       observations.check(path);
       if (!hash || *hash != directory.sha256) throw std::runtime_error("bootstrap include namespace changed: " + directory.path);
-      if (plan.format == 2 && lookup != lookups.at(directory.path))
+      if (plan.format >= 2 && lookup != lookups.at(directory.path))
         throw std::runtime_error("bootstrap lookup permissions changed: " + directory.path);
     }
     for (const auto &variable : plan.environment)

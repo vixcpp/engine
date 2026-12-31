@@ -142,15 +142,22 @@ namespace vix::engine
   {
     const auto parsed = read_msvc_dependency_file(path, object, diagnostic);
     if (!parsed) return false;
+    return parsed_msvc_dependency_file_matches(*parsed, source, dependencies, diagnostic);
+  }
+
+  bool parsed_msvc_dependency_file_matches(const DependencyFile &report, const fs::path &source,
+      std::vector<fs::path> &dependencies, std::string &diagnostic)
+  {
+    diagnostic.clear();
     std::error_code error;
-    if (source.empty() || source.native().find(fs::path::value_type{}) != fs::path::string_type::npos ||
-        !native_regular(source) || !native_regular(parsed->dependencies.front()) ||
-        !fs::equivalent(parsed->dependencies.front(), source, error) || error)
+    if (!report.valid() || report.dependencies.empty() || source.empty() || source.native().find(fs::path::value_type{}) != fs::path::string_type::npos ||
+        !native_regular(source) || !native_regular(report.dependencies.front()) ||
+        !fs::equivalent(report.dependencies.front(), source, error) || error)
     { diagnostic = "MSVC dependency report Source does not match the expected source file"; return false; }
     std::vector<fs::path> verified;
     // Keep the original logical source spelling when it differs, since paths
     // remain significant even if two names resolve to the same file identity.
-    for (const auto &dependency : parsed->dependencies)
+    for (const auto &dependency : report.dependencies)
     {
       if (!native_regular(dependency)) { diagnostic = "MSVC dependency input is missing or is not a regular file"; return false; }
       if (dependency != source) verified.push_back(dependency);
