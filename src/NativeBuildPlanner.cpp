@@ -24,6 +24,7 @@
 #include "NativeImportedRuntime.hpp"
 #include "NativePreparedLibraryProjection.hpp"
 #include "NativeSdkProjectProjection.hpp"
+#include "PhysicalPath.hpp"
 #include <vix/engine/NativeGeneration.hpp>
 #include "GeneratedFilesOperation.hpp"
 #include "NativeCompilerArguments.hpp"
@@ -1549,6 +1550,36 @@ namespace vix::engine::native
       document.sourceRootAtLoad = sdk.source_root();
       document.maximumBytes = 16u * 1024u * 1024u;
       plan.configurationInputs.push_back(std::move(document));
+      if (produceFinal && !sdk.artifact_digests().empty())
+      {
+        std::set<fs::path> retained;
+        const auto retain = [&](const fs::path &file) {
+          if (!retained.insert(file).second) return true;
+          const auto relative = file.lexically_relative(sdk.declared_root()).generic_u8string();
+          const auto expected = sdk.artifact_digests().find(std::string{relative.begin(), relative.end()});
+          if (expected == sdk.artifact_digests().end())
+          { plan.issues.push_back("selected native SDK artifact lacks its provider SHA-256: " + detail::native_command_path(file)); return false; }
+          std::error_code error;
+          const auto physical = fs::canonical(file, error);
+          if (error || !vix::engine::detail::physical_relative_locator(physical, sdk.source_root()))
+          { plan.issues.push_back("selected native SDK artifact is missing or escaped its source root"); return false; }
+          NativeConfigurationInput input;
+          input.path = file; input.sha256 = expected->second;
+          input.resolvedPathAtLoad = physical;
+          input.maximumBytes = 256u * 1024u * 1024u;
+          plan.configurationInputs.push_back(std::move(input));
+          return true;
+        };
+        for (const auto &name : sdkBinaryTargets)
+        {
+          const auto &target = *targets.at(name);
+          if (!target.artifact)
+          { plan.issues.push_back("selected native SDK library has no resolved artifact"); return plan; }
+          if (!retain(detail::native_environment_path(*target.artifact))) return plan;
+          if (target.runtime && target.runtime->file &&
+              !retain(detail::native_environment_path(*target.runtime->file))) return plan;
+        }
+      }
     }
     std::optional<fs::path> selectedArchiver;
     const auto archiverPath = [&]() -> const std::optional<fs::path> & {

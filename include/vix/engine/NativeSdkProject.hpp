@@ -28,6 +28,15 @@ namespace vix::engine::native
       const std::filesystem::path &prefix, std::map<std::string, std::string> exports,
       const process::ObservationOptions *observation = nullptr);
 
+  // Provider-declared content identities, obtained from its authenticated
+  // metadata. Keys are portable SDK-relative file names. Engine binds selected
+  // imports/runtime images to these SHA-256 values through the ordinary input
+  // validation/publication pipeline. This overload does not authenticate them.
+  [[nodiscard]] NativeSdkProjectLoadResult load_native_sdk_project(
+      const std::filesystem::path &prefix, std::map<std::string, std::string> exports,
+      const std::map<std::string, std::string> &expectedArtifacts,
+      const process::ObservationOptions *observation);
+
   // Owned, immutable declarations from one bounded document observation.
   // Holding this handle does not freeze SDK files. Engine binds the document
   // and source locator and validates actual imported artifacts during a build.
@@ -38,6 +47,7 @@ namespace vix::engine::native
     NativeSdkProject &operator=(const NativeSdkProject &) = delete;
     [[nodiscard]] const NativeProject &project() const noexcept { return project_; }
     [[nodiscard]] const std::map<std::string, std::string> &exports() const noexcept { return exports_; }
+    [[nodiscard]] const std::map<std::string, std::string> &artifact_digests() const noexcept { return artifactDigests_; }
     [[nodiscard]] const std::filesystem::path &declared_root() const noexcept { return declaredRoot_; }
     [[nodiscard]] const std::filesystem::path &source_root() const noexcept { return sourceRoot_; }
     [[nodiscard]] const std::string &manifest_identity() const noexcept { return manifestIdentity_; }
@@ -46,10 +56,12 @@ namespace vix::engine::native
   private:
     friend NativeSdkProjectLoadResult load_native_sdk_project(
         const std::filesystem::path &, std::map<std::string, std::string>,
+        const std::map<std::string, std::string> &,
         const process::ObservationOptions *);
     NativeSdkProject() = default;
     NativeProject project_;
     std::map<std::string, std::string> exports_;
+    std::map<std::string, std::string> artifactDigests_;
     std::filesystem::path declaredRoot_, sourceRoot_;
     std::string manifestIdentity_, identity_;
   };

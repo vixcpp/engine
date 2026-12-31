@@ -5,6 +5,7 @@
 #include "NativeSdkProjectProjection.hpp"
 #include "NativeEnvironmentValue.hpp"
 #include "NativeCompileCommand.hpp"
+#include "PortableOutputPath.hpp"
 
 #include <algorithm>
 #include <set>
@@ -19,6 +20,11 @@ namespace vix::engine::native
 
   NativeSdkProjectLoadResult load_native_sdk_project(const std::filesystem::path &prefix,
       std::map<std::string, std::string> exports, const process::ObservationOptions *observation)
+  { return load_native_sdk_project(prefix, std::move(exports), {}, observation); }
+
+  NativeSdkProjectLoadResult load_native_sdk_project(const std::filesystem::path &prefix,
+      std::map<std::string, std::string> exports, const std::map<std::string, std::string> &expectedArtifacts,
+      const process::ObservationOptions *observation)
   {
     NativeSdkProjectLoadResult result;
     const auto reject = [&](std::string reason) {
@@ -28,6 +34,18 @@ namespace vix::engine::native
     { reject("an explicit SDK prefix is required"); return result; }
     if (exports.empty() || exports.size() > 256)
     { reject("exports require 1 to 256 explicit component mappings"); return result; }
+    if (expectedArtifacts.size() > 65536)
+    { reject("artifact identities exceed the 65536-file budget"); return result; }
+    std::size_t artifactNames = 0;
+    for (const auto &[file, digest] : expectedArtifacts)
+    {
+      if (file.size() > 4096 || file.size() > 16u * 1024u * 1024u - artifactNames ||
+          detail::portable_output_path_issue(file) || digest.size() != 64 ||
+          !std::all_of(digest.begin(), digest.end(), [](unsigned char byte) {
+            return (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f'); }))
+      { reject("artifact identities require bounded portable file names and lowercase SHA-256 values"); return result; }
+      artifactNames += file.size();
+    }
     for (const auto &[component, target] : exports)
       if (component.empty() || component.size() > 64 || target.empty() || target.size() > 4096 ||
           !std::all_of(component.begin(), component.end(), [](unsigned char ch) {
@@ -80,8 +98,11 @@ namespace vix::engine::native
     for (const auto &[component, target] : exports)
       identity += "\n" + std::to_string(component.size()) + ":" + component +
           std::to_string(target.size()) + ":" + target;
+    for (const auto &[file, digest] : expectedArtifacts)
+      identity += "\nartifact:" + std::to_string(file.size()) + ':' + file + ':' + digest;
     value->identity_ = sha256_hex(identity);
     value->exports_ = std::move(exports);
+    value->artifactDigests_ = expectedArtifacts;
     result.value = std::move(value);
     return result;
   }
@@ -103,6 +124,15 @@ namespace vix::engine::native::detail
     const auto prefix = std::filesystem::absolute(usage.prefix, error).lexically_normal();
     if (error || prefix != sdk.declared_root())
     { reject("usage prefix differs from the observed SDK source locator"); return result; }
+    if (std::filesystem::canonical(prefix, error) != sdk.source_root() || error)
+    { reject("SDK source locator changed after loading"); return result; }
+    const auto paths = validate_native_build_paths(sdk.project(), prefix, &platform,
+        ConditionalInputAvailability::deferred_to_native_plan);
+    if (!paths.valid())
+    {
+      for (const auto &issue : paths.issues) reject(issue.subject + ": " + issue.message);
+      return result;
+    }
     const auto selected = native_sdk_components(project.targets, requested, roots, produceFinal);
     if (!selected.valid()) { result.issues = selected.issues; return result; }
     std::set<std::string> required(selected.components.begin(), selected.components.end());

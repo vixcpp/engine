@@ -64,6 +64,10 @@ namespace vix::engine::native::detail
               !std::all_of(sdk.nativeProject->exports().begin(), sdk.nativeProject->exports().end(), [&](const auto &required) {
                 const auto available = usage->nativeProject->exports().find(required.first);
                 return available != usage->nativeProject->exports().end() && available->second == required.second;
+              }) ||
+              !std::all_of(sdk.nativeProject->artifact_digests().begin(), sdk.nativeProject->artifact_digests().end(), [&](const auto &required) {
+                const auto available = usage->nativeProject->artifact_digests().find(required.first);
+                return available != usage->nativeProject->artifact_digests().end() && available->second == required.second;
               }))))
         return fail("publication native SDK project differs");
       // A consumer may require additional components. Every producer-used

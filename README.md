@@ -642,6 +642,15 @@ the expected distributed content. Loading a project performs no compilation,
 process execution or network access. This API does not define an installed
 distribution's JSON format or publish a new SDK automatically.
 
+The provider overload additionally accepts SDK-relative artifact SHA-256
+assertions and an explicit observation argument. Selected final-link imports
+and runtime images join the existing guarded configuration inputs; incomplete
+evidence fails before executing build tasks. Compiler-only emission does not
+require bytes from an unused link artifact. The assertions belong to the
+provider's trust policy; Engine validates their use without authenticating the
+provider. SDK path containment is checked again for each operation, and
+prepared-library consumers must retain the producer's required content facts.
+
 Resolved SDK shared components supply `NativeSdkComponent::runtime` with the
 actual image's absolute path, loader name and expected SHA-256. Managed
 providers use `NativeSdkUsage::managedRuntimes`; their link operands and expected

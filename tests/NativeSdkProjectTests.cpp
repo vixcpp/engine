@@ -4,6 +4,7 @@
 #include <vix/engine/NativeSdkProject.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeWorkspace.hpp>
+#include <vix/engine/ContentHash.hpp>
 #include <vix/engine/Process.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 
@@ -52,6 +53,14 @@ namespace
   void contracts(const fs::path &sdk)
   {
     require(!n::load_native_sdk_project({}, {{"Fixture", "api"}}).valid(), "empty SDK prefix selected the working directory");
+    for (const auto &digests : {std::map<std::string, std::string>{{"../escape", std::string(64, 'a')}},
+        std::map<std::string, std::string>{{"lib/CON.lib", std::string(64, 'a')}},
+        std::map<std::string, std::string>{{"lib/valid.a", "invalid"}}})
+    {
+      const auto invalid = n::load_native_sdk_project(sdk, {{"Fixture", "api"}}, digests, nullptr);
+      require(!invalid.valid() && invalid.issues.front().find("SHA-256") != std::string::npos,
+          "SDK artifact evidence admitted an invalid path or digest");
+    }
     const auto expect = [&](std::string_view document, std::string_view message) {
       write(sdk / "vix.toml", document);
       const auto loaded = n::load_native_sdk_project(sdk, {{"Fixture", "api"}});
@@ -285,6 +294,61 @@ uses=[{target="A",visibility="public"},{target="B",visibility="private"},{target
       "native shared SDK did not use ordinary runtime publication without rebuilding the import");
   const auto sharedWarm = engine.build(sharedRequest); check(sharedWarm); run(sharedWarm, "42\n");
   require(sharedWarm.plan.tasks.empty(), "unchanged native shared SDK consumption repeated build work");
+  std::map<std::string, std::string> digests;
+  for (const auto &entry : fs::directory_iterator(sdk / "lib"))
+  {
+    const auto digest = sha256_file_bounded(entry.path(), 256u * 1024u * 1024u);
+    require(digest.has_value(), "cannot acquire real SDK artifact identities");
+    digests.emplace("lib/" + path_text(entry.path().filename()), *digest);
+  }
+  const auto pinned = n::load_native_sdk_project(sdk, {{"Fixture", "api"}, {"Dynamic", "dynamic"}}, digests, nullptr);
+  require(pinned.valid(), "SDK content evidence did not load");
+  auto pinnedRequest = sharedRequest; pinnedRequest.usage->nativeProject = pinned.value;
+  pinnedRequest.usage->fingerprint = pinned.value->identity();
+  const auto verified = engine.build(pinnedRequest); check(verified); run(verified, "42\n");
+  const auto image = sdk / "lib" / dynamicData.artifact.path.filename();
+  std::ifstream imageInput(image, std::ios::binary);
+  const std::string imageBytes{std::istreambuf_iterator<char>{imageInput}, {}}; imageInput.close();
+  const auto imageTime = fs::last_write_time(image);
+  write(producer / "dynamic.cpp", "#if defined(_WIN32)\n#define API __declspec(dllexport)\n#else\n#define API\n#endif\nextern \"C\" API int dynamic_value(){return 43;}\n");
+  const auto differentImage = engine.build_native_library(dynamicRequest); check(differentImage);
+  require(differentImage.library != nullptr, "changed runtime publication is missing");
+  fs::copy_file(differentImage.library->data().artifact.path, image, fs::copy_options::overwrite_existing);
+  fs::last_write_time(image, imageTime);
+  const auto rejectedImage = engine.build(pinnedRequest);
+  constexpr std::string_view contentIssue = "cannot retain the verified shared import contents and locator";
+  if (rejectedImage.success() || !rejectedImage.execution.taskResults.empty() ||
+      rejectedImage.diagnostic.find(contentIssue) == std::string::npos)
+    std::cerr << "Pinned runtime rejection: success=" << rejectedImage.success() << " tasks=" <<
+        rejectedImage.execution.taskResults.size() << " diagnostic=" << rejectedImage.diagnostic << '\n';
+  require(!rejectedImage.success() && rejectedImage.execution.taskResults.empty() &&
+      rejectedImage.diagnostic.find(contentIssue) != std::string::npos,
+      "SDK runtime mutation did not fail at the expected content and locator guard");
+  run(verified, "42\n");
+  write(image, imageBytes); fs::last_write_time(image, imageTime);
+  const auto verifiedWarm = engine.build(pinnedRequest); check(verifiedWarm); run(verifiedWarm, "42\n");
+  require(verifiedWarm.plan.tasks.empty(), "restoring valid provider-pinned SDK bytes caused unnecessary work");
+  const auto incomplete = n::load_native_sdk_project(sdk, {{"Dynamic", "dynamic"}},
+      std::map<std::string, std::string>{{"lib/" + files.at("A"), digests.at("lib/" + files.at("A"))}}, nullptr);
+  require(incomplete.valid(), "structurally valid incomplete SDK evidence did not load");
+  pinnedRequest.usage->nativeProject = incomplete.value;
+  const auto absentDigest = engine.build(pinnedRequest);
+  require(!absentDigest.success() && absentDigest.diagnostic.find("provider SHA-256") != std::string::npos,
+      "selected SDK artifact without its provider identity was silently admitted");
+  auto pinnedObject = pinnedRequest; pinnedObject.controls.emit = std::vector{n::NativeArtifactKind::object};
+  const auto noLink = engine.build(pinnedObject); check(noLink);
+  require(count(noLink, BuildTaskKind::Link) == 0 && noLink.plan.emittedArtifacts.size() == 1,
+      "object emission required provider evidence for an unused link artifact");
+#if !defined(_WIN32)
+  const auto outside = fixture.path / "outside-sdk-headers";
+  fs::create_directory(outside); fs::rename(sdk / "include", sdk / "saved-include");
+  fs::create_directory_symlink(outside, sdk / "include");
+  const auto escaped = engine.build(sharedRequest);
+  require(!escaped.success() && escaped.execution.taskResults.empty() &&
+      escaped.diagnostic.find("outside project root") != std::string::npos,
+      "SDK path containment was trusted after its include locator changed");
+  fs::remove(sdk / "include"); fs::rename(sdk / "saved-include", sdk / "include");
+#endif
   std::cout << "Native SDK imported project: PASS\n";
   return 0;
 }
