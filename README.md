@@ -148,6 +148,14 @@ These facts account for controlled compiler options relative to the observed
 compiler default. They do not interpret source-level macro changes or prove
 universal C++ ABI compatibility.
 
+`native_compile_usage_arguments` in `NativeCompileUsage.hpp` converts explicit
+scalar compile requirements through the same implementation used by native
+commands. It returns owned position-dependent and subsequent arguments for a
+known compiler dialect and language, without selecting a profile or toolchain,
+reading files or executing processes. It also validates unsupported requirements;
+C++-only options are omitted for C sources. Callers still own visibility,
+capability admission and the rest of the build context.
+
 Format-2 `uses` also accepts an ordered array when link requirements interleave
 visibilities or repeat an archive:
 

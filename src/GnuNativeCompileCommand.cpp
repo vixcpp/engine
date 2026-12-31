@@ -1,6 +1,6 @@
 #include "GnuNativeCompileCommand.hpp"
-#include "NativeCompileRequirements.hpp"
 #include "NativeMacroDefinition.hpp"
+#include <vix/engine/NativeCompileUsage.hpp>
 #include <set>
 
 namespace vix::engine::native::detail
@@ -8,11 +8,8 @@ namespace vix::engine::native::detail
   GnuNativeCompileCommand make_gnu_native_compile_command(const GnuNativeCompileInput &input)
   {
     GnuNativeCompileCommand result;
-    if (!valid_native_warning_options(input.options.gnuWarningOptions, false) ||
-        !valid_native_warning_options(input.options.msvcWarningOptions, true))
-    { result.issue = "invalid or excessive native warning-options"; return result; }
-    if (input.options.msvcRuntime)
-    { result.issue = "msvc-runtime requires the MSVC compiler dialect"; return result; }
+    const auto usage = native_compile_usage_arguments(input.options, input.language, "gcc");
+    if (!usage.valid()) { result.issue = usage.issue; return result; }
     if (const auto issue = native_compile_destinations_issue(input); !issue.empty())
     { result.issue = issue; return result; }
     const auto &output = input.destinations ? input.destinations->output : input.object;
@@ -28,7 +25,7 @@ namespace vix::engine::native::detail
     else argv.push_back(input.cxxStandard == CxxStandard::cxx23 ? "-std=c++23" : "-std=c++20");
     if (input.forceLanguage) argv.insert(argv.end(), {"-x", isC ? "c" : "c++"});
     argv.insert(argv.end(), input.policy.compileOptions.begin(), input.policy.compileOptions.end());
-    if (input.options.pic.value_or(false)) argv.push_back("-fPIC");
+    argv.insert(argv.end(), usage.earlyArguments.begin(), usage.earlyArguments.end());
     if (input.interproceduralOptimization)
       argv.push_back(*input.interproceduralOptimization ? "-flto" : "-fno-lto");
     std::set<std::string> seen;
@@ -46,17 +43,7 @@ namespace vix::engine::native::detail
     for (const auto &option : input.sdkOptions)
       if (!isC || (option != "-fexceptions" && option != "-fno-exceptions" && option != "-frtti" && option != "-fno-rtti"))
         argv.push_back(option);
-    if (!isC)
-    {
-      if (input.options.exceptions) argv.push_back(*input.options.exceptions ? "-fexceptions" : "-fno-exceptions");
-      if (input.options.rtti) argv.push_back(*input.options.rtti ? "-frtti" : "-fno-rtti");
-    }
-    if (input.options.warnings == NativeWarningMode::strict)
-      for (const auto option : gnu_strict_warning_options)
-        if (!isC || option != "-Wnon-virtual-dtor") argv.emplace_back(option);
-    if (input.options.warningsAsErrors) argv.push_back(*input.options.warningsAsErrors ? "-Werror" : "-Wno-error");
-    argv.insert(argv.end(), input.options.gnuWarningOptions.begin(), input.options.gnuWarningOptions.end());
-    if (input.options.assertions) argv.push_back(*input.options.assertions ? "-UNDEBUG" : "-DNDEBUG");
+    argv.insert(argv.end(), usage.arguments.begin(), usage.arguments.end());
     if (input.extraArguments) argv.insert(argv.end(), input.extraArguments->begin(), input.extraArguments->end());
     if (input.extraIncludeDirectories) directories.insert(directories.end(), input.extraIncludeDirectories->begin(), input.extraIncludeDirectories->end());
     if (input.syntaxOnly) argv.insert(argv.end(), {"-fsyntax-only", native_command_path(input.source)});

@@ -45,12 +45,12 @@ target_link_libraries(vix_engine_model_tests PRIVATE vix::engine)
 add_test(NAME vix_engine_model_tests COMMAND vix_engine_model_tests)
 
 add_executable(vix_engine_native_compile_command_tests
-  NativeCompileCommandTests.cpp ../src/GnuNativeCompileCommand.cpp)
+  NativeCompileCommandTests.cpp ../src/GnuNativeCompileCommand.cpp ../src/NativeCompileUsage.cpp)
 target_include_directories(vix_engine_native_compile_command_tests PRIVATE ../include)
 add_test(NAME vix_engine_native_compile_command_tests COMMAND vix_engine_native_compile_command_tests)
 
 add_executable(vix_engine_msvc_compile_command_tests MsvcNativeCompileCommandTests.cpp
-  ../src/NativeCompileCommand.cpp ../src/GnuNativeCompileCommand.cpp)
+  ../src/NativeCompileCommand.cpp ../src/GnuNativeCompileCommand.cpp ../src/NativeCompileUsage.cpp)
 target_include_directories(vix_engine_msvc_compile_command_tests PRIVATE ../include)
 find_package(Threads REQUIRED)
 target_link_libraries(vix_engine_msvc_compile_command_tests PRIVATE Threads::Threads)

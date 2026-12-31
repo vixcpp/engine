@@ -141,6 +141,7 @@ sources = [
     "src/NativeBuildLock.cpp",
     "src/NativeBuildPlanner.cpp",
     "src/NativeCompileCommand.cpp",
+    "src/NativeCompileUsage.cpp",
     "src/NativeFeatures.cpp",
     "src/NativeGeneration.cpp",
     "src/NativeImportedRuntime.cpp",
@@ -2542,7 +2543,7 @@ target = "native-link-options-tests"
 name = "native-compile-command-tests"
 kind = "executable"
 default-build = false
-sources = ["tests/NativeCompileCommandTests.cpp", "src/GnuNativeCompileCommand.cpp"]
+sources = ["tests/NativeCompileCommandTests.cpp", "src/GnuNativeCompileCommand.cpp", "src/NativeCompileUsage.cpp"]
 includes = { private = ["include"] }
 compile = { private = { assertions = true } }
 
@@ -2554,7 +2555,7 @@ target = "native-compile-command-tests"
 name = "msvc-compile-command-tests"
 kind = "executable"
 default-build = false
-sources = ["tests/MsvcNativeCompileCommandTests.cpp", "src/NativeCompileCommand.cpp", "src/GnuNativeCompileCommand.cpp"]
+sources = ["tests/MsvcNativeCompileCommandTests.cpp", "src/NativeCompileCommand.cpp", "src/GnuNativeCompileCommand.cpp", "src/NativeCompileUsage.cpp"]
 includes = { private = ["include"] }
 compile = { private = { assertions = true } }
 system = { private = ["threads"] }

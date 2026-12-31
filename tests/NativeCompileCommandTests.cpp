@@ -1,4 +1,5 @@
 #include "../src/GnuNativeCompileCommand.hpp"
+#include <vix/engine/NativeCompileUsage.hpp>
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -14,6 +15,20 @@ namespace
 }
 int main()
 {
+  require(!n::native_compile_usage_arguments({}, n::NativeLanguage::cxx, "unavailable").valid(),
+      "scalar usage query accepted an unknown compiler dialect");
+  require(!n::native_compile_usage_arguments({}, static_cast<n::NativeLanguage>(999), "gcc").valid(),
+      "scalar usage query accepted an unknown source language");
+  for (const auto *family : {"gcc", "clang", "apple-clang", "msvc"})
+  {
+    const auto empty = n::native_compile_usage_arguments({}, n::NativeLanguage::cxx, family);
+    require(empty.valid() && empty.arguments.empty() && empty.earlyArguments.empty(),
+        "scalar usage query invented a profile, compiler option or file input");
+  }
+  n::NativeCompileOptions invalidUsage;
+  invalidUsage.warnings = static_cast<n::NativeWarningMode>(999);
+  require(!n::native_compile_usage_arguments(invalidUsage, n::NativeLanguage::cxx, "gcc").valid(),
+      "scalar usage query silently accepted an invalid warning policy");
   const fs::path root{u8"virtual project \u00e9 \u03a9"};
   const auto source = root / "src/code.input";
   const auto object = root / "objects/code.o";
