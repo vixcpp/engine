@@ -94,7 +94,7 @@ uses={private=["core"]}
   write(header, "#define VALUE 41\n");
   write(fixture.root / "value.c", "#include \"value.h\"\nint value(void) { return VALUE; }\n");
   write(fixture.root / "main.cpp",
-      "#include <iostream>\nextern \"C\" int value(void);\nint main(){std::cout << value() << '\\n';}\n");
+      "#include <iostream>\nextern \"C\" int value(void);\nint main(){std::cout << value();}\n");
 
   e::NativeBuildRequest request;
   request.projectRoot = fixture.root;
@@ -107,19 +107,19 @@ uses={private=["core"]}
   request.onEvent = [&](const e::Event &) { ++events; };
   const e::Engine engine;
   const auto cold = engine.build(request);
-  check_program(cold, "41\n");
+  check_program(cold, "41");
   require(cold.execution.tasksRun != 0 && events != 0, "independent Engine did not execute the build");
   const auto warm = engine.build(request);
-  check_program(warm, "41\n");
+  check_program(warm, "41");
   require(warm.execution.tasksRun == 0, "unchanged independent build performed redundant work");
 
   const auto originalTime = fs::last_write_time(header);
   write(header, "#define VALUE 42\n");
   fs::last_write_time(header, originalTime);
-  check_program(engine.build(request), "42\n");
+  check_program(engine.build(request), "42");
   write(header, "#define VALUE 41\n");
   fs::last_write_time(header, originalTime);
-  check_program(engine.build(request), "41\n");
+  check_program(engine.build(request), "41");
   require(engine.build(request).execution.tasksRun == 0, "restored independent build performed redundant work");
 
   const auto parsed = vix::diagnostics::analyze_compiler_output(
