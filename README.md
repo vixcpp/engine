@@ -167,6 +167,18 @@ publication handles. Each call revalidates cached inputs and publications;
 directory presence alone never admits a cached library. Consumer-only temporary
 tool arguments and cleanup do not propagate into the shared dependency builds.
 
+Source-package candidate identities are declared in
+`packages/engine/vix.package.toml` and `packages/diagnostics/vix.package.toml`.
+Their `prepare.toml` files belong to maintainer source preparation, not the
+native manifest format. The integration workspace's `prepare_native_packages.py`
+uses Engine's resolved source graph to generate each package's `vix.toml`,
+preserving declared dependency boundaries and licenses. It produces a local
+transport archive; Registry content identities, qualification and publication
+remain the responsibility of the existing Vix package pipeline. Preparation
+does not publish packages. These candidate versions are independent of the Vix
+distribution version, and the additional Engine/Diagnostics APIs are not
+automatically included in the distribution SDK.
+
 `NativeBuildRequest::targetTriple` explicitly asserts the target reported by the
 selected drivers. For the GNU/Linux backend, a preconfigured cross compiler can
 be supplied independently of the host compiler:

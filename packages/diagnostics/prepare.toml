@@ -1,0 +1,12 @@
+format = 1
+contract = "modules/engine/packages/diagnostics/vix.package.toml"
+primary-member = "engine"
+
+[exports]
+"engine::diagnostics" = "diagnostics"
+
+[headers]
+"engine" = ["include/vix/diagnostics"]
+
+[cmake.defaults]
+VIX_ENGINE_DIAGNOSTICS_ONLY = true

@@ -40,26 +40,39 @@ if (VIX_ENGINE_DIAGNOSTICS_ONLY AND VIX_ENGINE_UMBRELLA_BUILD)
   message(FATAL_ERROR "[engine] Diagnostics-only mode is unavailable in the umbrella build.")
 endif()
 
-add_library(vix_diagnostics STATIC
-  src/diagnostics/BuildAnalysis.cpp
-  src/diagnostics/Catalog.cpp
-  src/diagnostics/ClangGccParser.cpp
-  src/diagnostics/CompilerAnalysis.cpp
-  src/diagnostics/Diagnostic.cpp
-  src/diagnostics/LinkerAnalysis.cpp
-  src/diagnostics/RuntimeAnalysis.cpp
-  src/diagnostics/SanitizerDiagnostic.cpp
-  src/diagnostics/SourceMap.cpp
-)
-add_library(vix::diagnostics ALIAS vix_diagnostics)
-target_compile_features(vix_diagnostics PUBLIC cxx_std_20)
-target_include_directories(vix_diagnostics PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-)
-set_target_properties(vix_diagnostics PROPERTIES EXPORT_NAME diagnostics)
+set(VIX_ENGINE_OWNS_DIAGNOSTICS OFF)
+if(NOT TARGET vix::diagnostics AND
+   NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/Diagnostic.cpp")
+  find_package(vix_diagnostics CONFIG REQUIRED)
+endif()
+if(NOT TARGET vix::diagnostics)
+  add_library(vix_diagnostics STATIC
+    src/diagnostics/BuildAnalysis.cpp
+    src/diagnostics/Catalog.cpp
+    src/diagnostics/ClangGccParser.cpp
+    src/diagnostics/CompilerAnalysis.cpp
+    src/diagnostics/Diagnostic.cpp
+    src/diagnostics/LinkerAnalysis.cpp
+    src/diagnostics/RuntimeAnalysis.cpp
+    src/diagnostics/SanitizerDiagnostic.cpp
+    src/diagnostics/SourceMap.cpp
+  )
+  add_library(vix::diagnostics ALIAS vix_diagnostics)
+  target_compile_features(vix_diagnostics PUBLIC cxx_std_20)
+  target_include_directories(vix_diagnostics PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+  )
+  set_target_properties(vix_diagnostics PROPERTIES EXPORT_NAME diagnostics)
+  set(VIX_ENGINE_OWNS_DIAGNOSTICS ON)
+elseif(VIX_ENGINE_DIAGNOSTICS_ONLY)
+  message(FATAL_ERROR "[engine] Diagnostics-only construction requires its local source target.")
+endif()
 
 function(vix_engine_install_diagnostics)
+  if(NOT VIX_ENGINE_OWNS_DIAGNOSTICS)
+    return()
+  endif()
   install(TARGETS vix_diagnostics
     EXPORT ${VIX_DIAGNOSTICS_EXPORT_SET}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -260,7 +273,7 @@ find_package(Threads REQUIRED)
 add_library(vix_engine STATIC ${VIX_ENGINE_SOURCES})
 add_library(vix::engine ALIAS vix_engine)
 target_link_libraries(vix_engine PRIVATE vix::env vix::path Threads::Threads)
-target_link_libraries(vix_engine PUBLIC vix_diagnostics)
+target_link_libraries(vix_engine PUBLIC vix::diagnostics)
 if(WIN32)
   target_link_libraries(vix_engine PRIVATE advapi32)
 endif()
