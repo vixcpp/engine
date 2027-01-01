@@ -1348,7 +1348,7 @@ visibility = "private"
 [[tests]]
 name = "native-bootstrap-plan-tests"
 target = "native-bootstrap-plan-tests"
-when = { os = ["linux"] }
+when = { os = ["linux", "windows", "macos"] }
 timeout-ms = 60000
 run-serial = true
 

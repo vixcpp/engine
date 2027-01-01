@@ -2739,8 +2739,12 @@ transport and content-hash implementations, plus native environment access from
 Env and its header-only Error dependency. It does not link the full Engine,
 Diagnostics, CLI, JSON, HTTP or TLS libraries. It executes a supplied order
 sequentially; it has no manifest parser, resolver, scheduler or cache. The
-temporary CMake entry points in `bootstrap/seed` and `bootstrap/launcher` support
-isolated development builds without finding an installed Vix SDK.
+native workspace targets `bootstrap::seed` and `bootstrap::launcher` own their
+build closures. The `bootstrap/vix.toml` test registrations bind the resulting
+executables through Engine's artifact arguments. Bootstrap plan and MSVC recipe
+contracts are registered once in the Engine manifest. Prepared source archives
+include Engine-generated Stage 0 entrypoints and recipes; their bootstrap does
+not find an installed Vix SDK or invoke CMake.
 
 ```sh
 vix-seed ./project --profile release -j 2
