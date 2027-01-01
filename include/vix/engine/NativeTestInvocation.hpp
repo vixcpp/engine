@@ -39,8 +39,9 @@ namespace vix::engine::native
   [[nodiscard]] NativeTestDependencies make_native_test_dependencies(
       std::span<const TestRegistration *const> registrations);
 
-  // Bind an already validated run registration to its produced executable.
-  // Returns owned literal argv: runner prefix, executable, program arguments.
+  // Bind an already validated run registration to its produced executable,
+  // or to its declared host command when no target is registered. Returns owned
+  // literal argv: command prefix or runner/executable, then program arguments.
   // Does not resolve tools, read files, launch processes or print diagnostics.
   // The caller retains the registration's environment, timeout and exit policy.
   // Pure and safe for concurrent independent calls; no borrowed result storage.
@@ -56,7 +57,8 @@ namespace vix::engine::native
   };
 
   // Bind already built artifacts without filesystem access or execution.
-  // Positions address program arguments, excluding runner and executable.
+  // Positions address program arguments, excluding the command prefix or
+  // runner/executable. Host commands require no executable argument.
   // Returned argv owns its data; maps/registrations can be released afterwards.
   // Pure, reentrant, and safe for concurrent calls on independent output values.
   [[nodiscard]] NativeTestInvocation resolve_native_test_invocation(

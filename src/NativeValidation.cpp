@@ -727,7 +727,7 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration names must be unique");
       if (test.name.find('\0') != std::string::npos || test.target.find('\0') != std::string::npos)
         add(result, ProjectValidationCode::invalid_test, test.name, "test identities cannot contain NUL");
-      if (project.format != 2 && (!test.arguments.empty() || !test.artifactArguments.empty() || !test.runner.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
+      if (project.format != 2 && (!test.arguments.empty() || !test.artifactArguments.empty() || !test.runner.empty() || !test.command.empty() || !test.environment.empty() || test.timeout || test.expectedExitCode != 0 ||
           test.kind != NativeTestKind::run || !test.expectedDiagnostic.empty() || test.skipExitCode || test.runSerial ||
           !test.operatingSystems.empty() || !test.architectures.empty()))
         add(result, ProjectValidationCode::invalid_test, test.name, "test invocation properties require format 2");
@@ -763,19 +763,24 @@ namespace vix::engine::native
         add(result, ProjectValidationCode::invalid_test, test.name + ".kind", "test kind must be run, compile-fail or compile-pass");
       if (!test.runner.empty() && (test.kind != NativeTestKind::run || test.runner.front().empty()))
         add(result, ProjectValidationCode::invalid_test, test.name + ".runner", "test runners require a run registration and a nonempty executable name");
-      if (test.runner.size() > 256)
-        add(result, ProjectValidationCode::invalid_test, test.name + ".runner", "a test runner supports at most 256 argv entries");
-      std::size_t runnerBytes = 0;
-      for (std::size_t index = 0; index < test.runner.size() && index < 256; ++index)
-      {
-        const auto &argument = test.runner[index];
-        if (argument.size() > 65536 || argument.size() > 1024 * 1024 - runnerBytes || argument.find('\0') != std::string::npos)
+      const auto validatePrefix = [&](const std::vector<std::string> &prefix, std::string_view field) {
+        const auto subject = test.name + "." + std::string{field};
+        if (prefix.size() > 256)
+          add(result, ProjectValidationCode::invalid_test, subject, "a test invocation prefix supports at most 256 argv entries");
+        std::size_t bytes = 0;
+        for (std::size_t index = 0; index < prefix.size() && index < 256; ++index)
         {
-          add(result, ProjectValidationCode::invalid_test, test.name + ".runner", "test runner entries must be NUL-free, at most 64 KiB each and at most 1 MiB in total");
-          break;
+          const auto &argument = prefix[index];
+          if (argument.size() > 65536 || argument.size() > 1024 * 1024 - bytes || argument.find('\0') != std::string::npos)
+          {
+            add(result, ProjectValidationCode::invalid_test, subject, "test invocation entries must be NUL-free, at most 64 KiB each and at most 1 MiB in total");
+            break;
+          }
+          bytes += argument.size();
         }
-        runnerBytes += argument.size();
-      }
+      };
+      validatePrefix(test.runner, "runner");
+      validatePrefix(test.command, "command");
       if (test.kind != NativeTestKind::run && !test.arguments.empty())
         add(result, ProjectValidationCode::invalid_test, test.name + ".arguments", "compiler checks use target compilation requirements, not program arguments");
       if (test.kind == NativeTestKind::compile_pass && test.expectedExitCode != 0)
@@ -809,7 +814,14 @@ namespace vix::engine::native
               "test environment variable names must be unique ignoring ASCII case for portability");
       }
       const auto found = targets.find(test.target);
-      if (test.name.empty() || test.target.empty() || found == targets.end())
+      if (!test.command.empty())
+      {
+        if (test.name.empty() || test.command.front().empty() || test.kind != NativeTestKind::run ||
+            !test.target.empty() || !test.runner.empty())
+          add(result, ProjectValidationCode::invalid_test, test.name + ".command",
+              "test command requires a named run registration and nonempty tool, without target or runner");
+      }
+      else if (test.name.empty() || test.target.empty() || found == targets.end())
         add(result, ProjectValidationCode::invalid_test, test.name, "test requires a name and a declared target");
       else if (test.kind != NativeTestKind::compile_pass && found->second->kind != TargetKind::executable)
         add(result, ProjectValidationCode::invalid_test, test.name, "test registration target must be executable");

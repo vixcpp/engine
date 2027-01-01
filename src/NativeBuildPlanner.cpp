@@ -1394,7 +1394,7 @@ namespace vix::engine::native
           (compileTest->kind == NativeTestKind::compile_fail && (compileTest->expectedDiagnostic.empty() ||
               compileTest->expectedDiagnostic.size() > 1024 || found->second->kind != TargetKind::executable)) ||
           (compileTest->kind == NativeTestKind::compile_pass && (!compileTest->expectedDiagnostic.empty() || compileTest->expectedExitCode != 0)) ||
-          !compileTest->arguments.empty() || !compileTest->runner.empty() || found->second->artifact ||
+          !compileTest->arguments.empty() || !compileTest->runner.empty() || !compileTest->command.empty() || found->second->artifact ||
           found->second->kind == TargetKind::interface_library || found->second->defaultBuild || sourcesOf(*found->second).size() != 1)
       { plan.issues.push_back("compiler checks require an explicitly selected, nondefault compiled target with one source and a valid acceptance policy"); return plan; }
     }

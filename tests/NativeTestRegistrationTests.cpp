@@ -2,6 +2,7 @@
 #include <vix/engine/NativeManifest.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeTestInvocation.hpp>
+#include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/env/Get.hpp>
 #include <algorithm>
@@ -10,8 +11,89 @@
 #include <string>
 #include <tuple>
 #include <iostream>
+#include <stdexcept>
 
 namespace n = vix::engine::native;
+namespace
+{
+  void require(bool value, const char *message)
+  {
+    if (!value) throw std::runtime_error(message);
+  }
+
+  void host_command_contract(const char *executable)
+  {
+    const std::string declaration = R"(format=2
+targets=[]
+[project]
+name="host-command-tests"
+[[tests]]
+name="host-check"
+command=["host-tool", "--host-command-fixture"]
+arguments=["literal ; $<CONFIG>", ""]
+environment={VIX_HOST_COMMAND_TEST="observed", VIX_HOST_COMMAND_EXIT="17"}
+expected-exit-code=17
+timeout-ms=5000
+run-serial=true
+)";
+    auto parsed = n::parse_native_manifest_text(declaration, "virtual-host-tests.toml");
+    require(parsed.valid() && n::validate_native_project(*parsed.value).valid(), "valid host command was rejected");
+    auto registration = parsed.value->tests.front();
+    const auto features = n::configure_native_features(*parsed.value);
+    require(features.valid() && features.project->tests.size() == 1, "feature projection discarded a target-free test");
+    for (const auto &extra : {"target=\"app\"\n", "target=\"\"\n", "runner=[]\n"})
+    {
+      const auto invalid = n::parse_native_manifest_text(declaration + extra);
+      require(!invalid.valid() && invalid.issues.front().fieldPath == "tests[0].command", "conflicting host invocation was accepted");
+    }
+    for (const auto &replacement : {"[]", "42", "[\"tool\",42]"})
+    {
+      auto invalidText = declaration;
+      const auto from = invalidText.find("[\"host-tool\", \"--host-command-fixture\"]");
+      invalidText.replace(from, std::string_view{"[\"host-tool\", \"--host-command-fixture\"]"}.size(), replacement);
+      const auto invalid = n::parse_native_manifest_text(invalidText);
+      require(!invalid.valid() && invalid.issues.front().fieldPath.starts_with("tests[0].command"), "malformed host command was accepted");
+    }
+    auto oldFormat = declaration;
+    oldFormat.replace(0, std::string_view{"format=2"}.size(), "format=1");
+    require(!n::parse_native_manifest_text(oldFormat).valid(), "format1 accepted a new command field");
+    for (const auto &command : std::vector<std::vector<std::string>>{
+        {""}, {std::string{"a\0b", 3}}, {std::string(65537, 'x')},
+        std::vector<std::string>(257, "x"), std::vector<std::string>(17, std::string(65536, 'x'))})
+    {
+      parsed.value->tests.front().command = command;
+      require(!n::validate_native_project(*parsed.value).valid(), "invalid command model passed validation");
+      require(!n::resolve_native_test_invocation(parsed.value->tests.front(), {}, {}).valid(), "invalid independent command binding was accepted");
+    }
+    parsed.value->tests.front() = registration;
+    parsed.value->tests.front().kind = n::NativeTestKind::compile_pass;
+    require(!n::validate_native_project(*parsed.value).valid(), "host command bypassed an owned compiler check");
+    auto bound = registration;
+    bound.arguments = {"literal"};
+    bound.artifactArguments = {{0, "first"}, {2, "second"}};
+    const auto invocation = n::resolve_native_test_invocation(bound, {},
+        {{"first", std::filesystem::path{u8"virtual sources/\u03a9.o"}}, {"second", "virtual second.a"}});
+    require(invocation.valid() && invocation.arguments.size() == 5 &&
+        invocation.arguments[2] == "virtual sources/\xCE\xA9.o" &&
+        invocation.arguments[3] == "literal" && invocation.arguments[4] == "virtual second.a", "host artifact arguments lost their declared order");
+    bound.command.clear(); bound.arguments.clear();
+    require(invocation.arguments.front() == "host-tool", "returned command data borrowed registration storage");
+    const auto bytes = std::filesystem::absolute(executable).u8string();
+    registration.command.front() = std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    vix::engine::Options options;
+    options.jobs = 1;
+    vix::engine::BuildTask task;
+    task.id = "standalone-host-command";
+    task.command = n::make_native_test_arguments(registration, {});
+    task.environment = registration.environment;
+    task.expectedExitCode = registration.expectedExitCode;
+    task.inheritEnvironment = false;
+    options.tasks.push_back(std::move(task));
+    const auto executed = vix::engine::Engine{}.execute(options);
+    require(executed.success() && executed.tasksRun == 1 && executed.taskResults.front().exitCode == 17,
+        "independent Engine did not execute the host command with its normal-exit policy");
+  }
+}
 constexpr auto manifest = R"(format=2
 [project]
 name="test-registration"
@@ -27,6 +109,13 @@ environment={VIX_NATIVE_TEST_VALUE="; $<CONFIG> with space", VIX_NATIVE_TEST_EMP
 )";
 int main(int argc, char **argv)
 {
+  if (argc > 1 && std::string_view{argv[1]} == "--host-command-fixture")
+  {
+    if (argc != 4 || std::string_view{argv[2]} != "literal ; $<CONFIG>" || std::string_view{argv[3]} != "") return 221;
+    const auto value = vix::env::get("VIX_HOST_COMMAND_TEST");
+    const auto code = vix::env::get("VIX_HOST_COMMAND_EXIT");
+    return value && value.value() == "observed" && code && code.value() == "17" ? 17 : 222;
+  }
   if (argc > 1 && std::string_view{argv[1]} == "--fixture-runner")
   {
     if (argc < 4 || std::string_view{argv[2]} != "runner; $<CONFIG> with space") return 222;
@@ -47,6 +136,7 @@ int main(int argc, char **argv)
     const auto missing = vix::env::get("VIX_NATIVE_TEST_MISSING");
     return value && value.value() == "; $<CONFIG> with space" && empty && empty.value().empty() && !missing ? 0 : 13;
   }
+  host_command_contract(argv[0]);
   const auto parsed = n::parse_native_manifest_text(manifest, "virtual-tests.toml");
   assert(parsed.valid() && n::validate_native_project(*parsed.value).valid());
   const auto registration = parsed.value->tests.front();

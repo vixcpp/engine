@@ -147,7 +147,9 @@ namespace vix::engine::native
       target.featureUses.clear();
     }
     // Registrations on disabled targets are disabled with their owners.
-    std::erase_if(configured.tests, [&](const auto &test) { return !available.contains(test.target); });
+    std::erase_if(configured.tests, [&](const auto &test) {
+      return test.command.empty() && !available.contains(test.target);
+    });
     auto constraints = validate_native_project(configured);
     if (!constraints.valid())
     {

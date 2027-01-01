@@ -647,8 +647,19 @@ namespace vix::engine::native
                                                     [&](const Table &table, const std::string &path)
                                                     {
                                                       if (project.format == 1) strict_keys(table, {"name", "target"}, path);
-                                                      else strict_keys(table, {"name", "target", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic", "runner", "artifact-arguments", "skip-exit-code", "run-serial", "when"}, path);
-                                                      TestRegistration test{required_string(table, "name", path), required_string(table, "target", path)};
+                                                      else strict_keys(table, {"name", "target", "command", "arguments", "environment", "timeout-ms", "expected-exit-code", "kind", "expected-diagnostic", "runner", "artifact-arguments", "skip-exit-code", "run-serial", "when"}, path);
+                                                      TestRegistration test;
+                                                      test.name = required_string(table, "name", path);
+                                                      if (const auto *command = table.get("command"))
+                                                      {
+                                                        const auto count = as_array(*command, path + ".command").size();
+                                                        if (count == 0 || count > 256)
+                                                          fail(ParseErrorCode::invalid_value, path + ".command", "a test command requires 1 to 256 literal argv entries", command);
+                                                        if (table.get("target") || table.get("runner"))
+                                                          fail(ParseErrorCode::invalid_value, path + ".command", "test command is mutually exclusive with target and runner", command);
+                                                        test.command = string_array(*command, path + ".command");
+                                                      }
+                                                      else test.target = required_string(table, "target", path);
                                                       if (const auto *when = table.get("when"))
                                                         parse_platform_condition(*when, path, test.operatingSystems, test.architectures);
                                                       if (const auto kind = optional_string(table, "kind", path))

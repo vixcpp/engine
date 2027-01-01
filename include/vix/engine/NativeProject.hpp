@@ -470,6 +470,10 @@ namespace vix::engine::native
     // Eligibility in the invocation's execution platform. Empty is unconditional.
     std::vector<NativeOperatingSystem> operatingSystems{};
     std::vector<NativeArchitecture> architectures{};
+    // Format 2 run tests may invoke an existing host tool instead of a target.
+    // Literal argv prefix, mutually exclusive with target and runner. Program
+    // arguments and artifact arguments follow this prefix without a shell.
+    std::vector<std::string> command{};
   };
 
   struct NativeProject

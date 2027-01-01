@@ -1124,6 +1124,17 @@ silently drop the requested instrumentation or classify arbitrary runner output
 as corroborated sanitizer evidence. Declaring an emulator here does not qualify
 a cross toolchain or target platform.
 
+Tests of existing host tools can instead declare a nonempty literal `command`
+array and omit `target`, for example `command = ["python3", "-B", "tests/check.py"]`.
+This is mutually exclusive with `target` and `runner`, and uses the same limits,
+environment, exit, timeout and scheduling policies as other run tests. Arguments
+follow the command prefix without shell expansion. Paths are relative to the
+owning project's working directory, including for workspace members. Declared
+`artifact-arguments` build and bind only the requested target dependencies. A
+command without artifact dependencies needs no compiler and does not acquire
+packages or build unrelated targets. Parsing never executes the command. Host
+commands do not establish sanitizer instrumentation or report provenance.
+
 `expected-exit-code` defaults to zero and accepts an exact portable status from
 0 to 255. A reported signal or expired time limit never satisfies a numeric
 expectation. Task and test observations retain the actual process status; the

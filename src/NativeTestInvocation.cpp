@@ -72,12 +72,9 @@ namespace vix::engine::native
   {
     if (!registration.artifactArguments.empty())
       throw std::invalid_argument("test artifact arguments require resolved artifact bindings");
-    std::vector<std::string> arguments;
-    arguments.reserve(registration.runner.size() + 1 + registration.arguments.size());
-    arguments.insert(arguments.end(), registration.runner.begin(), registration.runner.end());
-    arguments.push_back(path_text(executable));
-    arguments.insert(arguments.end(), registration.arguments.begin(), registration.arguments.end());
-    return arguments;
+    auto invocation = resolve_native_test_invocation(registration, executable, {});
+    if (!invocation.valid()) throw std::invalid_argument(invocation.issue);
+    return std::move(invocation.arguments);
   }
 
   NativeTestInvocation resolve_native_test_invocation(const TestRegistration &registration,
@@ -93,13 +90,32 @@ namespace vix::engine::native
         registration.arguments.size() > std::numeric_limits<std::size_t>::max() - registration.artifactArguments.size())
       return fail("test artifact arguments exceed their binding budget");
     const auto size = registration.arguments.size() + registration.artifactArguments.size();
-    if (executable.empty() || executable.native().size() > 65536)
-      return fail("test executable path must be nonempty and at most 64 KiB");
-    std::string program;
-    try { program = path_text(executable); }
-    catch (const std::filesystem::filesystem_error &) { return fail("test executable path cannot be represented as UTF-8"); }
-    if (program.size() > 65536 || program.find('\0') != std::string::npos)
-      return fail("test executable path must be NUL-free and at most 64 KiB in UTF-8");
+    if (!registration.command.empty())
+    {
+      if (!registration.target.empty() || !registration.runner.empty() || registration.command.front().empty() ||
+          registration.command.size() > 256)
+        return fail("test command requires a nonempty tool without target or runner, and at most 256 argv entries");
+      std::size_t bytes = 0;
+      for (const auto &argument : registration.command)
+      {
+        if (argument.size() > 65536 || argument.size() > 1024 * 1024 - bytes || argument.find('\0') != std::string::npos)
+          return fail("test command entries must be NUL-free, at most 64 KiB each and at most 1 MiB in total");
+        bytes += argument.size();
+      }
+      result.arguments = registration.command;
+    }
+    else
+    {
+      if (executable.empty() || executable.native().size() > 65536)
+        return fail("test executable path must be nonempty and at most 64 KiB");
+      std::string program;
+      try { program = path_text(executable); }
+      catch (const std::filesystem::filesystem_error &) { return fail("test executable path cannot be represented as UTF-8"); }
+      if (program.size() > 65536 || program.find('\0') != std::string::npos)
+        return fail("test executable path must be NUL-free and at most 64 KiB in UTF-8");
+      result.arguments = registration.runner;
+      result.arguments.push_back(std::move(program));
+    }
     std::size_t boundBytes = 0;
     std::map<std::uint32_t, std::string> bound;
     for (const auto &reference : registration.artifactArguments)
@@ -120,8 +136,6 @@ namespace vix::engine::native
       boundBytes += path.size();
       bound.emplace(reference.position, std::move(path));
     }
-    result.arguments = registration.runner;
-    result.arguments.push_back(std::move(program));
     auto literal = registration.arguments.begin();
     auto reference = bound.begin();
     for (std::size_t index = 0; index < size; ++index)
