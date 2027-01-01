@@ -116,6 +116,9 @@ namespace vix::engine::bootstrap
       if (!build.project.packages.empty())
         reject("bootstrap recipes require a prepared package-free local source closure");
       Export operation{{}, fs::canonical(build.plan.projectRoot), fs::canonical(build.plan.buildRoot)};
+      for (const auto &input : build.plan.configurationInputs)
+        if (!input_verification::inside(fs::canonical(input.path), operation.source))
+          reject("bootstrap recipes require source-owned configuration inputs");
       if (destination && input_verification::inside(fs::weakly_canonical(fs::absolute(*destination)), operation.source))
         reject("bootstrap recipe publication must be outside its immutable source tree");
       for (const auto &artifact : build.plan.artifacts)
@@ -141,12 +144,10 @@ namespace vix::engine::bootstrap
       for (const auto &input : plan.inputs)
       {
         if (input.path.starts_with("@source@/")) recipe.sourceInputs.push_back(input);
-        else recipe.localInputs.push_back(operation.locator(input.path, false));
       }
       for (const auto &directory : plan.directories)
       {
         if (directory.path == "@source@" || directory.path.starts_with("@source@/")) recipe.sourceDirectories.push_back(directory);
-        else recipe.localDirectories.push_back(operation.locator(directory.path, true));
       }
       for (const auto &variable : plan.environment) recipe.inheritedEnvironment.push_back(variable.path);
       recipe.artifacts = plan.artifacts;
@@ -383,6 +384,22 @@ namespace vix::engine::bootstrap
         compatibility(metadata, macros);
         recipe.probes.push_back(std::move(probe));
       }
+      // Preparation-time header, runtime and lookup filenames describe that
+      // machine, not every compatible local SDK layout. Declare the actual
+      // tool entrypoints needed to start observation. The typed native-input
+      // and dependency probes discover, corroborate and retain the selected
+      // machine's complete observed closure before publishing its local plan.
+      std::set<std::string> executables;
+      const auto retain_executable = [&](const std::string &locator) {
+        if (!locator.starts_with("@source@/")) executables.insert(locator);
+      };
+      for (const auto &step : recipe.steps) retain_executable(step.arguments.front());
+      for (const auto &probe : recipe.probes)
+      {
+        retain_executable(probe.step.arguments.front());
+        if (probe.nativeInputs) retain_executable(probe.nativeInputs->compiler);
+      }
+      recipe.localInputs.assign(executables.begin(), executables.end());
       input_verification::verify(plan, operation.source, operation.build, stop, observations);
       if (!native::native_plan_configuration_matches(build.plan, issue)) reject(issue);
       const auto encoded = encode_recipe(recipe, issue);

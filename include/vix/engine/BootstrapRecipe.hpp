@@ -47,6 +47,9 @@ namespace vix::engine::bootstrap
   // input records contain symbolic locators rather than resolved tool paths or
   // byte hashes. Inherited environment records hold names, never their values.
   // Source content expectations and toolchain compatibility probes are explicit.
+  // Generated recipes retain tool entrypoints, not the preparation machine's
+  // incidental SDK filenames. Typed probes observe the local headers, runtime
+  // and lookup namespaces. A source-owned executable needs no local file entry.
   // The format is an internal bootstrap contract, not a second project format
   // and not a promise of compatibility with arbitrary toolchains or manifests.
   // Format 2 adds actual compilation evidence; legacy format 1 remains readable.

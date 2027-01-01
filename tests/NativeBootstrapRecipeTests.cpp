@@ -94,6 +94,11 @@ int main(int argc, char **argv)
   require(!owner.path.empty(), "cannot own isolated native recipe fixture");
   const auto source = owner.path / b::path_from_utf8("native source ' @ \xCE\xA9");
   const auto state = owner.path / "native-state";
+  const auto sdk = owner.path / "local SDK";
+  const auto optionalHeaders = sdk / "optional headers";
+  fs::create_directories(optionalHeaders);
+  const auto externalConfiguration = sdk / "build-options.txt";
+  write(externalConfiguration, "opaque frontend configuration\n");
   fs::create_directory(source); fs::create_directory(source / "usr");
   auto header = source / "usr/value.h";
   std::string include = "value.h";
@@ -114,9 +119,11 @@ int main(int argc, char **argv)
   request.projectRoot = source; request.stateDirectory = state; request.target = "app";
   request.compiler = compiler; request.cCompiler = cCompiler; request.profile = "release"; request.jobs = 1;
   request.controls.compilerArguments = {"-DVIX_STAGE0_LITERAL=\"'$(touch stage0-injected) @source@'\""};
+  request.controls.compilerArguments.insert(request.controls.compilerArguments.end(),
+      {"-I" + b::path_to_utf8(optionalHeaders)});
   const auto cold = vix::engine::Engine{}.build(request);
   require(cold.success(), cold.diagnostic);
-  std::vector<b::RecipeRoot> roots{{"system", toolRoot}};
+  std::vector<b::RecipeRoot> roots{{"system", toolRoot}, {"sdk", sdk}};
   for (const auto &command : {compiler, cCompiler})
   {
     const auto selected = fs::absolute(b::path_from_utf8(command));
@@ -131,6 +138,12 @@ int main(int argc, char **argv)
   const auto exported = b::export_native_recipe(cold, roots, "local-mixed-c17-cxx20-release");
   require(exported.recipe.has_value(), exported.issue);
   const auto &recipe = *exported.recipe;
+  auto opaqueConfiguration = cold;
+  opaqueConfiguration.plan.configurationInputs.push_back({externalConfiguration,
+      vix::engine::sha256_hex("opaque frontend configuration\n")});
+  const auto rejectedConfiguration = b::export_native_recipe(opaqueConfiguration, roots, "unprepared-configuration");
+  require(!rejectedConfiguration.recipe && rejectedConfiguration.issue.find("source-owned configuration") != rejectedConfiguration.issue.npos,
+      "recipe discarded an opaque external frontend configuration instead of requiring its verified source closure");
   require(recipe.format == 2 && std::all_of(recipe.steps.begin(), recipe.steps.end(), [](const auto &step) {
     return !step.machineOutput || step.linkImage || step.archiveOutput || step.compileEvidence.has_value();
   }), "native recipe omitted actual compilation evidence");
@@ -235,11 +248,9 @@ int main(int argc, char **argv)
   const auto rejectedState = vix::engine::process::execute(overlap);
   require(rejectedState.started && rejectedState.exitCode == 2 && rejectedState.output.find("separate source") != rejectedState.output.npos,
       "Stage 0 transcript accepted source-owned build state");
-  auto localRecipe = recipe;
-  // The selected machine tools/runtime must be observed locally; retaining
-  // only preparation-time filenames is insufficient when driver selection
-  // changes. Keep declared executables, then require fresh native observers
-  // to discover the rest of this compatible toolchain's actual closure.
+  // Exercise the actual exported recipe, without repairing its local inputs
+  // in the test. An unused include directory may be absent on a compatible
+  // machine; fresh compiler evidence must retain that machine's namespaces.
   std::vector<std::string> executableInputs;
   for (const auto &step : recipe.steps) executableInputs.push_back(step.arguments.front());
   for (const auto &probe : recipe.probes)
@@ -247,18 +258,17 @@ int main(int argc, char **argv)
     executableInputs.push_back(probe.step.arguments.front());
     if (probe.nativeInputs) executableInputs.push_back(probe.nativeInputs->compiler);
   }
-  std::erase_if(localRecipe.localInputs, [&](const auto &input) {
-    return std::find(executableInputs.begin(), executableInputs.end(), input) == executableInputs.end();
-  });
-  localRecipe.localDirectories.clear();
-  require(localRecipe.localInputs.size() < recipe.localInputs.size(), "native observer fixture retained all producer-selected runtime files");
-  const auto local = b::resolve_recipe(localRecipe, relocated, owner.path / "resolved", roots);
+  require(std::all_of(recipe.localInputs.begin(), recipe.localInputs.end(), [&](const auto &input) {
+    return std::find(executableInputs.begin(), executableInputs.end(), input) != executableInputs.end();
+  }) && recipe.localDirectories.empty(), "export retained preparation-machine SDK filenames instead of local observation requests");
+  require(fs::remove(optionalHeaders), "cannot vary the owned local SDK lookup layout");
+  const auto local = b::resolve_recipe(recipe, relocated, owner.path / "resolved", roots);
   require(local.plan.has_value(), local.issue);
   require(std::any_of(local.plan->inputs.begin(), local.plan->inputs.end(), [](const auto &input) {
     return input.path.ends_with("/libc.so.6");
   }), "local native observers did not retain the actual selected Linux C runtime");
   require(local.plan->format == 3 && !local.plan->lookupDirectories.empty(), "local runtime lookup permissions were not retained");
-  auto incompatible = localRecipe;
+  auto incompatible = recipe;
   const auto nativeProbe = std::find_if(incompatible.probes.begin(), incompatible.probes.end(), [](const auto &probe) {
     return probe.kind == b::RecipeProbeKind::native_inputs;
   });
@@ -267,7 +277,15 @@ int main(int argc, char **argv)
   const auto rejectedContext = b::resolve_recipe(incompatible, relocated, owner.path / "incompatible-context", roots);
   require(!rejectedContext.plan && rejectedContext.issue.find("compatibility context") != rejectedContext.issue.npos &&
       rejectedContext.planFile.empty(), "different native compiler compatibility context was certified");
-  const auto built = b::launch(*local.plan, relocated, owner.path / "built");
+  require(fs::create_directory(optionalHeaders), "cannot mutate the owned local SDK lookup namespace");
+  const auto changedLookup = b::launch(*local.plan, relocated, owner.path / "changed-sdk-layout");
+  require(!changedLookup.succeeded && changedLookup.issue.find("namespace") != changedLookup.issue.npos &&
+      (changedLookup.operation.empty() || !fs::exists(changedLookup.operation / ".bootstrap-complete")),
+      "locally resolved plan accepted a changed SDK lookup namespace or certified a failed build");
+  require(fs::remove(optionalHeaders), "cannot restore the owned local SDK layout");
+  const auto rebound = b::resolve_recipe(recipe, relocated, owner.path / "rebound-sdk-layout", roots);
+  require(rebound.plan.has_value(), rebound.issue);
+  const auto built = b::launch(*rebound.plan, relocated, owner.path / "built");
   require(built.succeeded && built.artifacts.size() == cold.plan.artifacts.size(), built.issue);
   const auto executable = std::find_if(built.artifacts.begin(), built.artifacts.end(), [](const auto &path) {
     return path.filename() == "app" || path.filename() == "app.exe";

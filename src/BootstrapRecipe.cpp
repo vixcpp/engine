@@ -118,7 +118,7 @@ namespace vix::engine::bootstrap
       if (recipe.host.empty() || recipe.variant.empty() || !budget.text(recipe.host) || !budget.text(recipe.variant))
         return "bootstrap recipe requires a bounded host and toolchain variant";
       if (recipe.roots.empty() || recipe.roots.size() > 32 || recipe.sourceInputs.empty() || recipe.sourceInputs.size() > maximum_entries ||
-          recipe.sourceDirectories.size() > maximum_entries || recipe.localInputs.empty() || recipe.localInputs.size() > maximum_entries ||
+          recipe.sourceDirectories.size() > maximum_entries || recipe.localInputs.size() > maximum_entries ||
           recipe.localDirectories.size() > maximum_entries || recipe.inheritedEnvironment.size() > 64 ||
           recipe.probes.empty() || recipe.probes.size() > maximum_steps || recipe.steps.empty() || recipe.steps.size() > maximum_steps ||
           recipe.artifacts.empty() || recipe.artifacts.size() > maximum_entries) return "bootstrap recipe is empty or exceeds entry limits";
