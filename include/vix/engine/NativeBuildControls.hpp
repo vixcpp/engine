@@ -36,8 +36,11 @@ namespace vix::engine::native
     // Return operation-owned input/publication snapshots for dependent builds.
     // This is not a CLI option, persistent cache key or authentication claim.
     bool retainInputSnapshots{false};
+    // Optional tooling metadata from the actual native command builder, also
+    // for cached objects. Does not change artifact identity or request work.
+    bool retainCompileCommands{false};
     [[nodiscard]] bool empty() const noexcept
-    { return !emit && compilerArguments.empty() && linkerArguments.empty() && !retainInputSnapshots; }
+    { return !emit && compilerArguments.empty() && linkerArguments.empty() && !retainInputSnapshots && !retainCompileCommands; }
   };
 
   struct NativeEmittedArtifact

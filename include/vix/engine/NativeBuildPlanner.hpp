@@ -13,6 +13,7 @@
 #include <vix/engine/NativeProject.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
 #include <vix/engine/NativeBuildControls.hpp>
+#include <vix/engine/CompileCommands.hpp>
 #include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/NativeBuildGraph.hpp>
 #include <vix/engine/NativeUsage.hpp>
@@ -284,6 +285,10 @@ namespace vix::engine::native
     };
     // The produced image must retain its declared, relative runtime closure.
     std::vector<RuntimeRequirement> runtimeRequirements{};
+    // Requested tooling metadata, including unchanged compilation units.
+    // Logical argv uses stable output paths before transactional staging;
+    // consumers must not execute it as an alternative publication pipeline.
+    std::vector<vix::engine::CompileCommandEntry> compileCommands{};
     [[nodiscard]] bool valid() const noexcept { return issues.empty(); }
   };
 

@@ -42,6 +42,14 @@ The repository provides two independently linkable libraries:
 - `compile_commands.json` parsing;
 - GCC/Clang dependency-file parsing.
 
+Native tooling can request `NativeBuildControls::retainCompileCommands` and
+read `NativeBuildPlan::compileCommands`, including units reused from cache.
+`native_compilation_database` projects those backend-generated logical argument
+vectors to a bounded compilation database. This metadata neither schedules
+additional work nor describes a hermetic inherited tool environment. The
+internal Seed frontend can publish it outside its source tree with
+`--compilation-database`, using the existing transactional data publisher.
+
 Diagnostics has no dependency on Engine, the CLI, a Registry, or a network
 service. Source remapping is explicit and does not read the named files.
 Terminal rendering, command dispatch, and Registry integration remain in the

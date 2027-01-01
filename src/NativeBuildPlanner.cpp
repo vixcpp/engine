@@ -1063,6 +1063,7 @@ namespace vix::engine::native
   {
     VIX_PLAN_TIMER(planNs);
     NativeBuildPlan plan;
+    std::size_t compileCommandBytes = 0;
     const NativeBuildControls defaultControls;
     const auto &controls = requestedControls ? *requestedControls : defaultControls;
     plan.retainInputSnapshots = controls.retainInputSnapshots;
@@ -2277,6 +2278,19 @@ namespace vix::engine::native
         const auto family = targetToolchain ? std::string_view{targetToolchain->compilerFamily} : std::string_view{"gcc"};
         auto command = detail::make_native_compile_command(commandInput, family);
         if (!command.valid()) { plan.issues.push_back(command.issue); return false; }
+        if (controls.retainCompileCommands && machineObject && !compileProbe)
+        {
+          constexpr std::size_t metadataLimit = 128u * 1024u * 1024u;
+          if (plan.compileCommands.size() >= 100000)
+          { plan.issues.emplace_back("native compilation database exceeds its entry budget"); return false; }
+          for (const auto &argument : command.arguments)
+          {
+            if (argument.size() >= metadataLimit - compileCommandBytes)
+            { plan.issues.emplace_back("native compilation database exceeds its byte budget"); return false; }
+            compileCommandBytes += argument.size() + 1;
+          }
+          plan.compileCommands.push_back({plan.projectRoot, source, object, command.arguments, {}});
+        }
         if (controls.retainInputSnapshots)
         {
           if (command.msvcRuntime) plan.compileRequirements.at(name).msvcRuntime = command.msvcRuntime;
