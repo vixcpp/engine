@@ -3,6 +3,7 @@
 #include <vix/engine/NativeFeatures.hpp>
 #include <vix/engine/NativeValidation.hpp>
 #include <vix/engine/NativeToolchain.hpp>
+#include <vix/engine/NativeHostEnvironment.hpp>
 #include <vix/engine/NativeTargetResolution.hpp>
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/ContentHash.hpp>
@@ -367,7 +368,28 @@ namespace vix::engine
   }
 
   NativeBuildResult Engine::build(const NativeBuildRequest &request) const
-  { return build_impl(request, std::nullopt); }
+  {
+#ifdef _WIN32
+    if (!request.environment)
+    {
+      process::ObservationOptions options; options.stopRequested = request.stopRequested; options.forwardInterrupts = request.forwardInterrupts;
+      auto resolved = native::resolve_native_host_environment(request.projectRoot, request.compiler, request.cCompiler, &options);
+      if (!resolved.valid())
+      {
+        NativeBuildResult result;
+        fail(result, resolved.cancelled ? "native environment discovery cancelled" : resolved.issue,
+            resolved.cancelled ? ExecutionStatus::Cancelled : ExecutionStatus::Unsupported, resolved.cancelled ? 130 : 2);
+        return result;
+      }
+      if (resolved.environment)
+      {
+        auto configured = request; configured.environment = std::move(resolved.environment);
+        return build_impl(configured, std::nullopt);
+      }
+    }
+#endif
+    return build_impl(request, std::nullopt);
+  }
 
   NativeLibraryBuildResult Engine::build_native_library(const NativeBuildRequest &request) const
   { return build_native_library(request, false); }
@@ -375,6 +397,25 @@ namespace vix::engine
   NativeLibraryBuildResult Engine::build_native_library(const NativeBuildRequest &request,
       bool requireStandardLibraryObservation) const
   {
+#ifdef _WIN32
+    if (!request.environment)
+    {
+      process::ObservationOptions options; options.stopRequested = request.stopRequested; options.forwardInterrupts = request.forwardInterrupts;
+      auto resolved = native::resolve_native_host_environment(request.projectRoot, request.compiler, request.cCompiler, &options);
+      if (!resolved.valid())
+      {
+        NativeLibraryBuildResult failed;
+        fail(failed, resolved.cancelled ? "native environment discovery cancelled" : resolved.issue,
+            resolved.cancelled ? ExecutionStatus::Cancelled : ExecutionStatus::Unsupported, resolved.cancelled ? 130 : 2);
+        return failed;
+      }
+      if (resolved.environment)
+      {
+        auto configured = request; configured.environment = std::move(resolved.environment);
+        return build_native_library(configured, requireStandardLibraryObservation);
+      }
+    }
+#endif
     NativeLibraryBuildResult result;
     if (!request.target || request.controls.emit || request.outputPath)
     {
@@ -506,7 +547,28 @@ namespace vix::engine
   }
 
   NativeBuildResult Engine::check_native_compile_test(const NativeBuildRequest &request, const std::string &registration) const
-  { return build_impl(request, registration); }
+  {
+#ifdef _WIN32
+    if (!request.environment)
+    {
+      process::ObservationOptions options; options.stopRequested = request.stopRequested; options.forwardInterrupts = request.forwardInterrupts;
+      auto resolved = native::resolve_native_host_environment(request.projectRoot, request.compiler, request.cCompiler, &options);
+      if (!resolved.valid())
+      {
+        NativeBuildResult result;
+        fail(result, resolved.cancelled ? "native environment discovery cancelled" : resolved.issue,
+            resolved.cancelled ? ExecutionStatus::Cancelled : ExecutionStatus::Unsupported, resolved.cancelled ? 130 : 2);
+        return result;
+      }
+      if (resolved.environment)
+      {
+        auto configured = request; configured.environment = std::move(resolved.environment);
+        return build_impl(configured, registration);
+      }
+    }
+#endif
+    return build_impl(request, registration);
+  }
 
   NativeBuildResult Engine::build_impl(const NativeBuildRequest &request, const std::optional<std::string> &compileTestName,
       bool localLibraryOnly, bool requireStandardLibraryObservation) const
@@ -514,6 +576,7 @@ namespace vix::engine
     auto outcome = [&]() -> NativeBuildResult
     {
       NativeBuildResult result;
+      result.environment = request.environment;
       InterruptionScope signals(request.forwardInterrupts);
       if (!signals.valid())
       { fail(result, "process interruption ownership is unavailable", ExecutionStatus::Unsupported, 2); return result; }

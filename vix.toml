@@ -29,6 +29,7 @@ sources = [
     "src/NativeToolchain.cpp",
     "src/NativeBuildState.cpp",
     "src/NativeToolchainEnvironment.cpp",
+    "src/NativeHostEnvironment.cpp",
     "src/MsvcCompilerProbe.cpp",
     "src/MsvcCompilerFacts.cpp",
     "src/MsvcDependencyFile.cpp",
@@ -2453,6 +2454,30 @@ visibility = "private"
 [[tests]]
 name = "native-apple-platform-tests"
 target = "native-apple-platform-tests"
+
+[[targets]]
+name = "native-host-environment-tests"
+kind = "executable"
+default-build = false
+sources = ["tests/NativeHostEnvironmentTests.cpp"]
+uses = { private = ["engine"] }
+compile = { private = { warnings = "strict", warnings-as-errors = true } }
+
+[[targets.local-uses]]
+member = "json"
+target = "json"
+visibility = "private"
+
+[[targets.local-uses]]
+member = "env"
+target = "env-native"
+visibility = "private"
+
+[[tests]]
+name = "native-host-environment-tests"
+target = "native-host-environment-tests"
+timeout-ms = 30000
+run-serial = true
 
 [[targets]]
 name = "native-archive-command-tests"

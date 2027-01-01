@@ -95,6 +95,9 @@ namespace vix::engine
   };
   struct NativeBuildResult : NativePlanExecution
   {
+    // Effective owned child environment. Frontends may reuse it for native
+    // execution; absence preserves inherited behavior, never a global mutation.
+    std::optional<native::NativeToolchainEnvironment> environment;
     native::NativeProject project;
     native::NativeBuildStateContext context;
     native::NativeBuildPlan plan;

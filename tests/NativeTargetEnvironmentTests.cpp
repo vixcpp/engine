@@ -111,6 +111,8 @@ int main(int argc,char**argv){if(argc!=2)return 1;std::ofstream out(argv[1]);out
     require(!first.plan.tasks.empty() && std::all_of(first.plan.tasks.begin(), first.plan.tasks.end(),
         [&](const auto &task) { return !task.inheritEnvironment && task.environment == target.variables; }),
         "target execution did not retain its closed environment");
+    require(first.environment && first.environment->variables == target.variables,
+        "effective target environment was not retained for owned runtime execution");
     const auto hostId = first.preparation.hostContext->id;
     const auto warm = Engine{}.build(request); check(warm, 41);
     require(warm.execution.tasksRun == 0 && warm.preparation.execution.tasksRun == 0,

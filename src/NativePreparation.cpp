@@ -7,6 +7,7 @@
 #include <vix/engine/NativeBuildLock.hpp>
 #include <vix/engine/NativeToolchain.hpp>
 #include <vix/engine/NativeRuntime.hpp>
+#include <vix/engine/NativeHostEnvironment.hpp>
 #include <vix/engine/ContentHash.hpp>
 #include <vix/engine/ObjectCache.hpp>
 #include <vix/env/Get.hpp>
@@ -42,13 +43,15 @@ namespace vix::engine
         return (state.options.stopRequested && state.options.stopRequested->load()) || state.signals.signal();
       }
     };
-    native::NativeToolchainEnvironment host_environment()
+    native::NativeToolchainEnvironment host_environment(
+        std::optional<native::NativeToolchainEnvironment> selected = std::nullopt)
     {
       native::NativeToolchainEnvironment result;
       // OS process essentials only. Target search paths, flags and runtimes
       // never become host compilation settings through ambient inheritance.
-      for (const auto *name : {"PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TMP", "TEMP", "TMPDIR"})
-        if (const auto value = vix::env::get(name)) result.variables.emplace_back(name, value.value());
+      if (!selected)
+        for (const auto *name : {"PATH", "PATHEXT", "SystemRoot", "WINDIR", "COMSPEC", "TMP", "TEMP", "TMPDIR"})
+          if (const auto value = vix::env::get(name)) result.variables.emplace_back(name, value.value());
       for (const auto *name : {"AR", "LDFLAGS", "CFLAGS", "CPPFLAGS", "CXXFLAGS", "CPATH", "C_INCLUDE_PATH",
           "CPLUS_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX"})
         if (const auto value = vix::env::get(std::string{"HOST_"} + name)) result.variables.emplace_back(name, value.value());
@@ -59,6 +62,11 @@ namespace vix::engine
       const auto epoch = vix::env::get("HOST_SOURCE_DATE_EPOCH");
       if (epoch) result.variables.emplace_back("SOURCE_DATE_EPOCH", epoch.value());
       else if (const auto common = vix::env::get("SOURCE_DATE_EPOCH")) result.variables.emplace_back("SOURCE_DATE_EPOCH", common.value());
+      if (selected)
+      {
+        process::Command command; command.environment = std::move(result.variables);
+        selected->apply(command); result.variables = std::move(command.environment);
+      }
       return result;
     }
     std::string tool_identity(const native::NativeToolchainIdentity &tool)
@@ -184,7 +192,22 @@ namespace vix::engine
           { fail(result, "host tools cannot consume a target-role imported library: " + identity); return result; }
           if (!native::native_target_is_imported(target) && target.kind != native::TargetKind::interface_library) hostRoots.insert(identity);
         }
-      hostEnvironment = request.host.environment ? *request.host.environment : host_environment();
+      std::optional<native::NativeToolchainEnvironment> installedHost;
+#ifdef _WIN32
+      const auto declaredHostEnvironment = host_environment();
+      if (!request.host.environment && !declaredHostEnvironment.value("INCLUDE") &&
+          !declaredHostEnvironment.value("LIB") && !declaredHostEnvironment.value("LIBPATH"))
+      {
+        const auto compiler = request.host.compiler.empty() ? native::native_environment_value(nullptr, "HOST_CXX").value_or("") : request.host.compiler;
+        const auto cCompiler = request.host.cCompiler.empty() ? native::native_environment_value(nullptr, "HOST_CC").value_or("") : request.host.cCompiler;
+        auto resolved = native::resolve_native_host_environment(request.projectRoot, compiler, cCompiler, &observation);
+        if (!resolved.valid())
+        { fail(result, resolved.cancelled ? "host environment discovery cancelled" : resolved.issue,
+            resolved.cancelled ? ExecutionStatus::Cancelled : ExecutionStatus::Unsupported, resolved.cancelled ? 130 : 2); return result; }
+        installedHost = std::move(resolved.environment);
+      }
+#endif
+      hostEnvironment = request.host.environment ? *request.host.environment : host_environment(std::move(installedHost));
       if (const auto issue = hostEnvironment.issue(); !issue.empty()) { fail(result, issue); return result; }
       for (const auto *name : {"CFLAGS", "CPPFLAGS", "CXXFLAGS"})
         if (!hostEnvironment.value(name).value_or("").empty())

@@ -1,4 +1,5 @@
 #include <vix/engine/NativeDependencyBuild.hpp>
+#include <vix/engine/NativeHostEnvironment.hpp>
 #include <vix/engine/Engine.hpp>
 #include <vix/engine/NativeWorkspace.hpp>
 #include <vix/engine/NativeSourceSelection.hpp>
@@ -33,6 +34,25 @@ namespace vix::engine
     if (!root.valid()) { fail("cannot read dependency consumer manifest"); return result; }
     if (root.value->manifestIdentity != request.resolvedManifestIdentity)
     { fail("resolved native dependencies do not match the current root manifest"); return result; }
+#ifdef _WIN32
+    if (!request.environment)
+    {
+      process::ObservationOptions observation;
+      observation.stopRequested = request.stopRequested; observation.forwardInterrupts = request.forwardInterrupts;
+      auto environment = n::resolve_native_host_environment(request.projectRoot, request.compiler, request.cCompiler, &observation);
+      if (!environment.valid())
+      {
+        fail(environment.cancelled ? "native environment discovery cancelled" : environment.issue,
+            environment.cancelled ? ExecutionStatus::Cancelled : ExecutionStatus::Unsupported);
+        return result;
+      }
+      if (environment.environment)
+      {
+        auto configured = request; configured.environment = std::move(environment.environment);
+        return prepare_native_dependency_libraries(engine, configured, stateOwners, defaultTargets);
+      }
+    }
+#endif
     std::map<std::string, std::filesystem::path> sources;
     std::map<std::string, std::size_t> indices;
     for (std::size_t index = 0; index != result.targets.size(); ++index)
