@@ -238,6 +238,16 @@ does not publish packages. These candidate versions are independent of the Vix
 distribution version, and the additional Engine/Diagnostics APIs are not
 automatically included in the distribution SDK.
 
+External source-package CMake entrypoints, target definitions and installed
+exports are generated from that same native model. Preparation recipes specify
+only configuration names, dependency aliases and public target aliases; owner
+`CMakeLists.txt` files do not supply another source graph. Public include roots,
+transitive dependencies and existing `vix::engine`/`vix::diagnostics` aliases
+remain available after installation and relocation. This compatibility projection
+supports ordinary C/C++ library closures and OS predicates. Generated/imported
+source closures and architecture/triple/API predicates require an explicit
+export contract and are rejected here; they remain separate native capabilities.
+
 The initial source candidates use `0.1.0` independently for Engine and
 Diagnostics and pin their declared foundation dependencies exactly. They are
 pre-release integration candidates, not published releases or a universal C++

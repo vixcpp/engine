@@ -8,5 +8,8 @@ primary-member = "engine"
 [headers]
 "engine" = ["include/vix/diagnostics"]
 
-[cmake.defaults]
-VIX_ENGINE_DIAGNOSTICS_ONLY = true
+[cmake]
+package = "vix_diagnostics"
+
+[cmake.exports]
+diagnostics = "vix::diagnostics"

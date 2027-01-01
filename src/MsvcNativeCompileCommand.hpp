@@ -54,7 +54,7 @@ namespace vix::engine::native::detail
         input.emission != NativeArtifactKind::preprocessed)
     { result.issue = "MSVC compile task requires an object, assembly listing or preprocessed output"; return result; }
     auto &arguments = result.arguments;
-    arguments = {std::string{input.compiler}, "/nologo", "/utf-8", "/FC", isC ? "/TC" : "/TP"};
+    arguments = {std::string{input.compiler}, "/nologo", std::string{native_msvc_source_encoding_option}, "/FC", isC ? "/TC" : "/TP"};
     arguments.push_back(isC ? input.cStandard == CStandard::c11 ? "/std:c11" : "/std:c17" :
         input.cxxStandard == CxxStandard::cxx23 ? "/std:c++23" : "/std:c++20");
     for (const auto &option : input.policy.compileOptions)

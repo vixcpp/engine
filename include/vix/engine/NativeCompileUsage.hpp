@@ -5,6 +5,10 @@
 
 namespace vix::engine::native
 {
+  // Source and execution text in native MSVC builds use UTF-8. External
+  // compatibility exporters share this semantic requirement with the backend.
+  inline constexpr std::string_view native_msvc_source_encoding_option{"/utf-8"};
+
   struct NativeCompileUsageArguments
   {
     // Position-dependent options precede include/SDK arguments. Remaining

@@ -16,11 +16,21 @@ primary-member = "engine"
 [headers]
 "engine" = ["include/vix/engine", "include/vix/engine.hpp"]
 
+[cmake]
+package = "vix_engine"
+
+[cmake.exports]
+engine = "vix::engine"
+
+[cmake.imports]
+"diagnostics/diagnostics" = "vix::diagnostics"
+"env/env" = "vix::env"
+"env/env-native" = "vix::env-native"
+"path/path" = "vix::path"
+"json/json" = "vix::json"
+
 [cmake.dependencies]
 "diagnostics" = "vix_diagnostics"
 "env" = "vix_env"
 "path" = "vix_path"
 "json" = "vix_json"
-
-[cmake.defaults]
-VIX_ENGINE_FETCH_JSON = false
