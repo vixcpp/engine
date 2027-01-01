@@ -1,4 +1,5 @@
 #include <vix/engine/NativeRuntime.hpp>
+#include <vix/engine/NativeToolchainEnvironment.hpp>
 #include <vix/engine/Process.hpp>
 #include <vix/engine/ArtifactPublication.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
@@ -60,6 +61,23 @@ int main()
       require(!n::native_runtime_search_path(platform, std::vector<fs::path>{unsafe}, {}, issue) && issue.find("represented") != issue.npos,
           "unrepresentable directory became multiple loader search entries");
     }
+    n::NativeToolchainEnvironment selectedTools{{{"Path", "selected developer tools"}, {"INCLUDE", "compiler-only headers"}}};
+    vix::engine::process::Command program;
+    program.environment = {{"APP_ONLY", "preserved"}}; program.inheritEnvironment = true;
+    require(n::prepare_native_tool_runtime_environment(program, n::NativeOperatingSystem::windows, selectedTools, issue) &&
+        program.inheritEnvironment && program.environment == std::vector<std::pair<std::string,std::string>>{
+            {"APP_ONLY", "preserved"}, {"PATH", "selected developer tools"}},
+        "selected developer runtime discarded application inheritance or copied compiler-only settings");
+    program.environment = {{"pAtH", "explicit application path"}}; program.inheritEnvironment = false;
+    require(n::prepare_native_tool_runtime_environment(program, n::NativeOperatingSystem::windows, selectedTools, issue) &&
+        !program.inheritEnvironment && program.environment.size() == 1 && program.environment.front().second == "explicit application path",
+        "explicit application runtime override or closed policy was changed");
+    const auto prior = program.environment;
+    require(n::prepare_native_tool_runtime_environment(program, n::NativeOperatingSystem::linux_, selectedTools, issue) &&
+        program.environment == prior, "Windows developer paths changed another host's runtime environment");
+    selectedTools.variables.emplace_back("BAD", std::string{"bad\0value", 9});
+    require(!n::prepare_native_tool_runtime_environment(program, n::NativeOperatingSystem::windows, selectedTools, issue) &&
+        program.environment == prior, "invalid developer data mutated a program environment");
     vix::engine::process::Command command;
     command.argv = {"unused"}; command.inheritEnvironment = false;
     command.environment = {{"UNCHANGED", "value"}, {"LD_LIBRARY_PATH", "explicit"}};

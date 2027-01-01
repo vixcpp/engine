@@ -13,6 +13,13 @@ namespace vix::engine::process { struct Command; }
 namespace vix::engine::native
 {
   struct NativeBuildPlan;
+  struct NativeToolchainEnvironment;
+  // Carry the selected Windows developer runtime PATH into a program without
+  // closing its environment or copying compiler-only variables. Explicit child
+  // PATH overrides and inheritance remain authoritative. Other OSes are a no-op.
+  [[nodiscard]] bool prepare_native_tool_runtime_environment(process::Command &command,
+      std::optional<NativeOperatingSystem> platform, const NativeToolchainEnvironment &tools,
+      std::string &issue);
   // Describe one planned artifact's relocatable runtime closure. No filesystem
   // access or publication occurs here; the normal publisher revalidates bytes.
   // Successful absence of runtime requirements returns an empty bundle.

@@ -337,6 +337,11 @@ establish a hermetic compiler closure or real-platform qualification.
 frontends that subsequently execute the produced artifact. An absent value
 preserves ordinary inherited execution. The same read-only discovery is
 available from `<vix/engine/NativeHostEnvironment.hpp>`.
+That compiler environment is not an application's universal environment.
+`prepare_native_tool_runtime_environment` in `NativeRuntime.hpp` carries only
+the selected Windows runtime `PATH`, retaining application inheritance and
+explicit child `PATH` overrides. It does not copy compiler-only variables or
+modify the parent process. Other host operating systems are unchanged.
 
 `NativeBuildRequest.sysroot` selects a GNU-compatible target SDK root; relative
 paths belong to `projectRoot`. `host.sysroot` independently selects the host

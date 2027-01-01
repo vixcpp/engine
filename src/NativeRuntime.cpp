@@ -188,6 +188,29 @@ namespace vix::engine::native
     }
     return std::pair{variable, std::move(selected)};
   }
+  bool prepare_native_tool_runtime_environment(process::Command &command,
+      std::optional<NativeOperatingSystem> platform, const NativeToolchainEnvironment &tools, std::string &issue)
+  {
+    issue.clear();
+    if (platform != NativeOperatingSystem::windows) return true;
+    issue = tools.issue();
+    if (!issue.empty()) return false;
+    const auto isPath = [](std::string_view name) {
+      return name.size() == 4 && (name[0] == 'P' || name[0] == 'p') && (name[1] == 'A' || name[1] == 'a') &&
+          (name[2] == 'T' || name[2] == 't') && (name[3] == 'H' || name[3] == 'h');
+    };
+    if (std::any_of(command.environment.begin(), command.environment.end(),
+        [&](const auto &entry) { return isPath(entry.first); })) return true;
+    const auto path = std::find_if(tools.variables.begin(), tools.variables.end(),
+        [&](const auto &entry) { return isPath(entry.first); });
+    if (path == tools.variables.end()) return true;
+    auto composed = command.environment; composed.emplace_back("PATH", path->second);
+    issue = NativeToolchainEnvironment{composed}.issue();
+    if (!issue.empty()) return false;
+    command.environment = std::move(composed);
+    return true;
+  }
+
   bool prepare_native_runtime_environment(process::Command &command, std::optional<NativeOperatingSystem> platform,
       std::span<const std::filesystem::path> directories, std::string &issue, NativeRuntimeSearchOrder order)
   {
