@@ -308,9 +308,13 @@ the driver's configured triple remains unchanged. x32 and AArch64 ILP32 require
 an explicit backend contract and are not admitted as ordinary 64-bit targets.
 
 The existing `AR` selection controls target archives; `HOST_AR` independently
-controls host archives. For non-Linux archives, an explicit `AR` takes precedence;
-otherwise Engine selects `llvm-ar` beside the configured compiler or on the
-selected `PATH`, binding that selection to tool identity. Cross-target Vix SDK
+controls host archives. `<vix/engine/NativeArchiver.hpp>` exposes the same
+read-only selection used by planning and tool identity. Explicit `AR` takes
+precedence. MSVC uses its compiler-owned or configured `lib.exe`/`llvm-lib`.
+Other non-Linux targets select `llvm-ar` beside the compiler or on the selected
+`PATH`; a macOS host can additionally use its native `ar` for Mach-O archives.
+Foreign targets never silently substitute a host GNU archiver. Executable
+presence alone does not establish format or ABI compatibility. Cross-target Vix SDK
 usage requires explicit matching SDK target metadata; shared-library imports
 require their backend's declared runtime closure. Unsupported combinations fail explicitly. The CLI forwards
 `-p`/`--platform` assertions to this same native model; standalone cross builds

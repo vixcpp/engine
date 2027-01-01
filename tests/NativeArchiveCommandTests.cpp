@@ -1,5 +1,5 @@
 #include "../src/NativeArchiveCommand.hpp"
-#include "../src/NativeArchiver.hpp"
+#include <vix/engine/NativeArchiver.hpp>
 #include "../src/CompilerToolQueryDirectory.hpp"
 #include <vix/engine/NativeArtifactInfo.hpp>
 #include <vix/engine/Process.hpp>
@@ -73,7 +73,7 @@ int main()
     n::NativeToolchainEnvironment environment;
     environment.variables = {{"PATH", text(pathTools)}, {"PATHEXT", ".EXE"}};
     const auto tool = [&](const fs::path &file) { write(file, "controlled resolver fixture"); fs::permissions(file, fs::perms::owner_exec, fs::perm_options::add); };
-    const auto selected = [&] { return d::resolve_native_archiver(text(executable), "x86_64-pc-windows-msvc", root, &environment, "msvc"); };
+    const auto selected = [&] { return n::resolve_native_archiver(text(executable), "x86_64-pc-windows-msvc", root, &environment, "msvc"); };
     require(!selected(), "MSVC archive resolver silently selected a host GNU archiver");
     tool(pathTools / "lib.exe");
     require(selected() == pathTools / "lib.exe", "configured developer PATH librarian was not selected");
@@ -85,6 +85,11 @@ int main()
     require(selected() == pathTools / "lib.exe", "explicit archive tool override was ignored");
     environment.variables.back().second = text(root / "missing.exe");
     require(!selected(), "missing explicit archive override silently fell back to another tool");
+    environment.variables.pop_back(); tool(pathTools / "ar");
+    const auto apple = n::resolve_native_archiver(text(executable), "aarch64-apple-darwin", root, &environment, "apple-clang");
+    if (n::native_host_source_platform().operatingSystem == n::NativeOperatingSystem::macos)
+      require(apple == pathTools / "ar", "native Apple archiver fallback was ignored");
+    else require(!apple, "foreign Apple archive selected the host's ordinary ar");
 #if defined(VIX_TEST_ARCHIVE_COFF_COMPILER) && defined(VIX_TEST_ARCHIVE_COFF_TOOL)
     const auto source = root / "source file.cpp", object = root / "actual object.obj";
     write(source, "extern \"C\" int value(){return 41;}\n");
