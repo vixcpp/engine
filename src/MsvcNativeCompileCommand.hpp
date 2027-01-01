@@ -4,6 +4,7 @@
 #include "MsvcNativeEnvironment.hpp"
 #include "NativeCompileRequirements.hpp"
 #include <vix/engine/NativeCompileUsage.hpp>
+#include <algorithm>
 #include <set>
 
 namespace vix::engine::native::detail
@@ -57,13 +58,20 @@ namespace vix::engine::native::detail
     arguments = {std::string{input.compiler}, "/nologo", std::string{native_msvc_source_encoding_option}, "/FC", isC ? "/TC" : "/TP"};
     arguments.push_back(isC ? input.cStandard == CStandard::c11 ? "/std:c11" : "/std:c17" :
         input.cxxStandard == CxxStandard::cxx23 ? "/std:c++23" : "/std:c++20");
+    if (!isC) arguments.emplace_back("/permissive-");
     for (const auto &option : input.policy.compileOptions)
     {
       const bool runtime = option == "/MD" || option == "/MDd" || option == "/MT" || option == "/MTd" ||
           option == "-MD" || option == "-MDd" || option == "-MT" || option == "-MTd";
       // Do not provoke MSVC's conflicting-option diagnostic just to override
       // the default. The explicit option keeps its original position below.
-      if (!runtime || !requirements.msvcRuntime) arguments.push_back(option);
+      const bool explicitlyEnabledWarning = option.size() == 7 && option.starts_with("/wd") &&
+          std::any_of(requirements.msvcWarningOptions.begin(), requirements.msvcWarningOptions.end(),
+              [&](const auto &enabled) { return enabled.size() == 7 && enabled.substr(3) == option.substr(3); });
+      // An explicit enabling policy must not retain a contradictory default
+      // suppression. No warning is disabled to accommodate another toolchain.
+      const bool explicitWarningLevel = option == "/W4" && requirements.warnings == NativeWarningMode::strict;
+      if ((!runtime || !requirements.msvcRuntime) && !explicitlyEnabledWarning && !explicitWarningLevel) arguments.push_back(option);
     }
     if (input.interproceduralOptimization) arguments.push_back(*input.interproceduralOptimization ? "/GL" : "/GL-");
     result.includeDirectories.push_back(input.source.parent_path());

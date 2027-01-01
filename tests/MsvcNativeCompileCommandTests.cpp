@@ -103,6 +103,20 @@ int main()
   require(!command.msvcRuntime, "ordinary command construction retained unrequested CRT producer evidence");
   require(command.valid() && command.dependencyFormat == CompilerDependencyFormat::msvc_source_dependencies &&
       command.arguments.front() == "selected cl.exe" && command.arguments.back() == d::native_command_path(source), "MSVC command lost its tool, source or evidence format");
+  require(contains(command.arguments, "/permissive-"), "native MSVC C++ must preserve the existing conforming build policy");
+  {
+    const auto previous = options.msvcWarningOptions;
+    options.msvcWarningOptions.push_back("/we4100");
+    const auto enabled = d::make_native_compile_command(input, "msvc");
+    require(enabled.valid() && contains(enabled.arguments, "/we4100") && !contains(enabled.arguments, "/wd4100"),
+        "an explicit enabling warning must replace its default suppression without contradictory flags");
+    options.warnings = n::NativeWarningMode::strict;
+    const auto strict = d::make_native_compile_command(input, "msvc");
+    require(strict.valid() && contains(strict.arguments, "/Wall") && !contains(strict.arguments, "/W4"),
+        "an explicit strict warning level must not retain its contradictory profile default");
+    options.warnings.reset();
+    options.msvcWarningOptions = previous;
+  }
   require(contains(command.arguments, "/TP") && contains(command.arguments, "/std:c++20") &&
       contains(command.arguments, "/Fo" + d::native_command_path(object)) && contains(command.arguments, "/sourceDependencies") &&
       contains(command.arguments, d::native_command_path(depfile)), "MSVC compilation did not bind its owned outputs");
@@ -140,7 +154,7 @@ int main()
   policy = *staticC;
   command = d::make_native_compile_command(input, "msvc");
   require(contains(command.arguments, "/TC") && contains(command.arguments, "/std:c11") && !contains(command.arguments, "/EHsc") &&
-      !contains(command.arguments, "/GR"), "mixed-language planning cannot select an explicit C policy");
+      !contains(command.arguments, "/GR") && !contains(command.arguments, "/permissive-"), "mixed-language planning cannot select an explicit C policy");
   input.cStandard = n::CStandard::c99;
   require(!d::make_native_compile_command(input, "msvc").valid(), "unsupported MSVC C99 mode was silently upgraded");
   input.language = n::NativeLanguage::cxx; input.cxxStandard = n::CxxStandard::cxx23;
