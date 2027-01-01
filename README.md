@@ -24,8 +24,9 @@ minimal launcher. It does not link Diagnostics, JSON or the native planner.
 The native Env provider separates OS-native environment access into its own
 archive, so this launcher closure does not build the rest of Env or Path.
 Consumers of the complete native Engine target receive these archive
-dependencies through the same target graph. CMake remains available during
-the internal migration; these declarations do not publish a Registry package.
+dependencies through the same target graph. Native manifests are the internal
+build authority. External CMake entrypoints are generated during source-package
+preparation; these declarations do not publish a Registry package.
 
 ## Current Scope
 
@@ -55,11 +56,13 @@ service. Source remapping is explicit and does not read the named files.
 Terminal rendering, command dispatch, and Registry integration remain in the
 CLI. Engine retains process execution, scheduling, and caches.
 
-An installed consumer can use Diagnostics alone:
+An external consumer can build a prepared Diagnostics source package alone:
 
 ```sh
-cmake -S . -B build-diagnostics -DVIX_ENGINE_DIAGNOSTICS_ONLY=ON -DVIX_ENGINE_FETCH_JSON=OFF
-cmake --build build-diagnostics --target vix_diagnostics
+cmake -S /absolute/path/to/prepared/diagnostics -B build-diagnostics \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/absolute/path/to/diagnostics-prefix
+cmake --build build-diagnostics --parallel 2
+cmake --install build-diagnostics
 ```
 
 ```cmake
@@ -98,19 +101,22 @@ with this model, and no binary compatibility is claimed across this change.
 
 ## Standalone Build
 
-From this directory:
+Within the Vix integration workspace, use its native targets:
 
 ```bash
-cmake -S . -B build-ninja -G Ninja -DVIX_ENGINE_BUILD_TESTS=ON
-cmake --build build-ninja
-ctest --test-dir build-ninja --output-on-failure
+vix build engine::engine --backend native -d /absolute/path/to/vix
+vix build engine::diagnostics --backend native -d /absolute/path/to/vix
+vix test engine:: --backend native -d /absolute/path/to/vix --fail-fast
 ```
 
-When built inside the main Vix repository, the umbrella build provides
-`vix::json` and `vix::env` before adding `vix::engine`.
-Standalone Engine builds require the Env foundation (and its Error and Path
-dependencies), plus JSON and Diagnostics. Diagnostics-only builds do not
-configure these Engine dependencies.
+The integration workspace declares the Env, Path, Error and JSON providers.
+Building from a prepared source distribution without an installed Vix uses its
+system-toolchain bootstrap entrypoint and Seed. Independent Engine source
+packages require the Env foundation (and its Error and Path dependencies), JSON
+and Diagnostics. Install their generated CMake packages into a prefix before
+configuring Engine with that `CMAKE_PREFIX_PATH`. Diagnostics-only consumption
+does not configure those Engine dependencies. The source-package preparation
+contract below describes the boundary and provisional package versions.
 
 ## Native Local Builds
 
