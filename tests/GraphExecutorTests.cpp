@@ -32,14 +32,28 @@ namespace
   fs::path make_temp_dir()
   {
     const auto base = fs::temp_directory_path();
-    const auto name = "vix_engine_graph_executor_tests_" +
-                      std::to_string(
-                          std::chrono::steady_clock::now()
-                              .time_since_epoch()
-                              .count());
-    const auto dir = base / name;
-    fs::create_directories(dir);
-    return dir;
+    for (unsigned attempt = 0; attempt < 100; ++attempt)
+    {
+      // Claim the whole fixture atomically rather than sharing a timestamp
+      // directory if another test operation creates the same name.
+      const auto candidate = base / ("vix engine graph executor " +
+          std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+              "-" + std::to_string(attempt));
+      if (fs::create_directory(candidate)) return candidate;
+    }
+    throw std::runtime_error("cannot claim an isolated graph executor fixture");
+  }
+
+  std::string dependency_path(const fs::path &path)
+  {
+    const auto bytes = path.generic_u8string();
+    std::string result;
+    for (const char byte : std::string{bytes.begin(), bytes.end()})
+    {
+      if (byte == ' ' || byte == '\t' || byte == '\\' || byte == '#' || byte == ':') result += '\\';
+      result += byte;
+    }
+    return result;
   }
 
   void write_file(const fs::path &path, const std::string &text)
@@ -183,9 +197,9 @@ namespace
           if (task.command.size() > 1)
             write_file(task.command[1], "compiled object");
           if (task.command.size() > 2)
-            write_file(task.command[2], object.string() + ": " +
-                                             source.string() + " " +
-                                             header.string() + "\n");
+            write_file(task.command[2], dependency_path(object) + ": " +
+                                             dependency_path(source) + " " +
+                                             dependency_path(header) + "\n");
 
           vix::engine::BuildTaskResult result;
           result.taskId = task.id;
@@ -355,11 +369,14 @@ int run_tests()
             "command-hash",
             fixture.graph.config().buildFingerprint);
     write_file(fixture.root / "cached.o", "cached object");
-    const std::string depText = fixture.object.string() + ": " +
-                                fixture.source.string() + " " +
-                                fixture.header.string() + "\n";
+    const std::string depText = dependency_path(fixture.object) + ": " +
+                                dependency_path(fixture.source) + " " +
+                                dependency_path(fixture.header) + "\n";
     write_file(fixture.root / "cached.d", depText);
     write_file(fixture.depFile, depText);
+    std::vector<fs::path> observedDependencies;
+    assert(dependency_file_matches(fixture.depFile, fixture.source, fixture.object, observedDependencies));
+    assert(observedDependencies == deps);
     assert(cache.store(
         key,
         fixture.source,
@@ -396,9 +413,9 @@ int run_tests()
     {
       ++compileCalls;
       write_file(fixture.object, "compiled object");
-      write_file(fixture.depFile, fixture.object.string() + ": " +
-                  fixture.source.string() + " " + fixture.header.string() +
-                  " " + transitive.string() + "\n");
+      write_file(fixture.depFile, dependency_path(fixture.object) + ": " +
+                  dependency_path(fixture.source) + " " + dependency_path(fixture.header) +
+                  " " + dependency_path(transitive) + "\n");
       BuildTaskResult result;
       result.taskId = task.id;
       result.state = BuildTaskState::Done;
@@ -425,7 +442,7 @@ int run_tests()
     dependencies.executeCompileTask = [&](BuildTask &task)
     {
       write_file(fixture.object, "compiled object");
-      write_file(fixture.depFile, fixture.object.string() +
+      write_file(fixture.depFile, dependency_path(fixture.object) +
                   ": unrelated.cpp\n");
       BuildTaskResult result;
       result.taskId = task.id;
