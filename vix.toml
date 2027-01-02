@@ -552,6 +552,11 @@ sources = ["tests/NativeLinkInputExecutionTests.cpp"]
 uses = { private = ["engine"] }
 compile = { private = { assertions = true } }
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-link-input-execution-tests"
 target = "native-link-input-execution-tests"
@@ -1034,6 +1039,11 @@ sources = ["tests/BuildToolsTests.cpp"]
 uses = { private = ["engine"] }
 compile = { private = { assertions = true } }
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "build-tools-tests"
 target = "build-tools-tests"
@@ -1045,6 +1055,11 @@ default-build = false
 sources = ["tests/ToolchainTests.cpp"]
 uses = { private = ["engine"] }
 compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
 
 [[tests]]
 name = "toolchain-tests"
@@ -1058,6 +1073,11 @@ sources = ["tests/CMakeConfigurationTests.cpp"]
 uses = { private = ["engine"] }
 compile = { private = { assertions = true } }
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "cmake-configuration-tests"
 target = "cmake-configuration-tests"
@@ -1069,6 +1089,11 @@ default-build = false
 sources = ["tests/CacheEnvironmentTests.cpp"]
 uses = { private = ["engine"] }
 compile = { private = { assertions = true } }
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
 
 [[tests]]
 name = "cache-environment-tests"
@@ -1413,6 +1438,11 @@ sources = ["tests/NativeCacheUserPathTests.cpp"]
 uses = { private = ["engine"] }
 compile = { private = { assertions = true } }
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-cache-user-path-tests"
 target = "native-cache-user-path-tests"
@@ -1632,6 +1662,11 @@ name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
 visibility = "private"
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-sysroot-tests"
 target = "native-sysroot-tests"
@@ -1656,6 +1691,11 @@ name = "VIX_ENGINE_TEST_ARCHIVER"
 tool = "archiver"
 visibility = "private"
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-driver-link-inputs-tests"
 target = "native-driver-link-inputs-tests"
@@ -1673,6 +1713,11 @@ compile = { private = { assertions = true } }
 [[targets.path-definitions]]
 name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
+visibility = "private"
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
 visibility = "private"
 
 [[tests]]
@@ -1717,6 +1762,11 @@ name = "VIX_ENGINE_TEST_C_COMPILER"
 tool = "c"
 visibility = "private"
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-target-environment-tests"
 target = "native-target-environment-tests"
@@ -1734,6 +1784,11 @@ compile = { private = { assertions = true } }
 [[targets.path-definitions]]
 name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
+visibility = "private"
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
 visibility = "private"
 
 [[tests]]
@@ -1913,6 +1968,11 @@ name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
 visibility = "private"
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-toolchain-probe-tests"
 target = "native-toolchain-probe-tests"
@@ -1930,6 +1990,11 @@ compile = { private = { assertions = true } }
 [[targets.path-definitions]]
 name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
+visibility = "private"
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
 visibility = "private"
 
 [[tests]]
@@ -2114,6 +2179,11 @@ name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
 visibility = "private"
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-platform-environment-tests"
 target = "native-platform-environment-tests"
@@ -2209,6 +2279,11 @@ name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
 visibility = "private"
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-artifact-emission-tests"
 target = "native-artifact-emission-tests"
@@ -2247,6 +2322,11 @@ name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
 visibility = "private"
 
+[[targets.local-uses]]
+member = "env"
+target = "env"
+visibility = "private"
+
 [[tests]]
 name = "native-disassembly-tests"
 target = "native-disassembly-tests"
@@ -2264,6 +2344,11 @@ compile = { private = { assertions = true } }
 [[targets.path-definitions]]
 name = "VIX_ENGINE_TEST_COMPILER"
 tool = "c++"
+visibility = "private"
+
+[[targets.local-uses]]
+member = "env"
+target = "env"
 visibility = "private"
 
 [[tests]]
