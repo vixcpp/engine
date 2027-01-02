@@ -193,9 +193,8 @@ int main()
       controls.emit = n::parse_native_artifact_selection(emission).kinds;
       require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
           "a supported foreign intermediate stage was excluded by target admission");
-      require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None, true).empty() ==
-          (platform.operatingSystem == O::windows || platform.operatingSystem == O::macos),
-          "compiler-check admission does not match the selected backend contract");
+      require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None, true).empty(),
+          "an uninstrumented compiler check was rejected before actual toolchain observation");
       for (const auto mode : {vix::engine::SanitizerMode::Address, vix::engine::SanitizerMode::Undefined,
           vix::engine::SanitizerMode::Thread, vix::engine::SanitizerMode::AddressUndefined})
         if (platform.operatingSystem == O::android || platform.operatingSystem == O::macos ||
@@ -216,6 +215,9 @@ int main()
     require(n::gnu_native_target_capability_issue(platform, controls, vix::engine::SanitizerMode::None).empty(),
         "implicit final emission must be checked against resolved target operation kinds");
   }
+  require(n::gnu_native_target_capability_issue({O::android, A::aarch64}, {},
+      vix::engine::SanitizerMode::Address, true).find("uninstrumented") != std::string::npos,
+      "Android compiler checks lost their instrumentation admission policy");
   controls.emit = n::parse_native_artifact_selection("object").kinds;
   for (const auto arch : {A::arm32, A::x86_32})
     require(n::gnu_native_target_capability_issue({O::android, arch}, controls, vix::engine::SanitizerMode::Thread).find("ThreadSanitizer") != std::string::npos,

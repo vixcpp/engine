@@ -738,7 +738,8 @@ namespace vix::engine
       if (foreignIntermediate && sourcePlatform.operatingSystem != native::native_host_source_platform().operatingSystem && !request.targetTriple)
       { fail(result, "non-Linux native emission requires an explicit targetTriple assertion", ExecutionStatus::Unsupported, 2); return result; }
       auto languages = native::native_source_languages(result.project, *resolvedTargets, requestedTarget, defaultTargets,
-          request.controls.emit && !native::native_emission_requires_final_artifact(request.controls), &sourcePlatform);
+          compileTest.has_value() || (request.controls.emit && !native::native_emission_requires_final_artifact(request.controls)),
+          &sourcePlatform);
       if (!languages.valid())
       { fail(result, languages.issues.front(), ExecutionStatus::Unsupported, 2); return result; }
       if (result.project.format == 1 && !std::any_of(resolvedTargets->begin(), resolvedTargets->end(),
@@ -752,7 +753,8 @@ namespace vix::engine
           sourcePlatform.operatingSystem == native::NativeOperatingSystem::macos) && native::native_disables_default_libraries(request.controls,
           split_compile_command(native::native_environment_value(environment, "LDFLAGS").value_or("")));
       const bool windowsLink = sourcePlatform.operatingSystem == native::NativeOperatingSystem::windows && targetRuntimeLink;
-      auto probeMode = requireStandardLibraryObservation ? native::NativeToolchainProbeMode::standard_library :
+      auto probeMode = (requireStandardLibraryObservation || request.requireStandardLibraryObservation) ?
+          native::NativeToolchainProbeMode::standard_library :
           windowsLink ? native::NativeToolchainProbeMode::compiler_only :
           native::native_toolchain_probe_mode(sourcePlatform, languages.linkRequired, runtimeFreeTarget);
       const auto primaryLanguage = languages.cxx ? native::NativeLanguage::cxx : native::NativeLanguage::c;

@@ -1187,9 +1187,11 @@ signals distinctly.
 An optional `when = { os = ["linux"], architecture = ["x86_64"] }` declares
 test eligibility for the invocation's execution platform. The pure
 `select_native_tests` API requires those platform facts explicitly. The CLI's
-native test invocation uses its current execution host and still admits only a
-compatible native compiler/artifact before running a test. This condition does
-not enable cross execution or qualify an emulator. `--list` lists declarations
+native test invocation uses its current execution host by default. An explicit
+cross target supplies the logical test platform, consistently with target source
+selection and test inventories. Foreign run registrations still require a declared
+host runner; compiler checks do not execute target artifacts. This condition does
+not select a runner, enable direct cross execution or qualify an emulator. `--list` lists declarations
 without executing or probing a compiler. Excluded declarations are reported as
 not run, without fabricated process observations. If every selected declaration
 is ineligible, the invocation returns 77. The CMake compatibility projection

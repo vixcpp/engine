@@ -79,12 +79,43 @@ namespace
     require(observed.valid() && n::native_artifact_target_issue(observed, platform).empty(),
         "the common artifact inspector rejected a real cross-compiler output");
   }
-  void qualify(const std::string &triple, unsigned kind)
+  void qualify(const std::string &triple, unsigned kind, const std::string &foreignCompiler)
   {
     Root project, tools;
     const auto cxx = tools.path / (triple + "-clang++");
     const auto c = tools.path / (triple + "-clang");
-    fs::create_symlink(VIX_ENGINE_TEST_FOREIGN_CLANG, cxx); fs::create_symlink(VIX_ENGINE_TEST_FOREIGN_CLANG, c);
+    fs::create_symlink(foreignCompiler, cxx); fs::create_symlink(foreignCompiler, c);
+    {
+      Root checks;
+      const std::string prefix = "format=2\n[project]\nname='foreign-compiler-check'\n[[targets]]\n"
+          "name='check'\nkind='executable'\nsources=['check.cpp']\ndefault-build=false\n"
+          "[[tests]]\nname='check'\ntarget='check'\n";
+      write(checks.path / "vix.toml", prefix + "kind='compile-fail'\nexpected-diagnostic='FOREIGN_EXPECTED_ERROR'\n");
+      write(checks.path / "check.cpp", "#error FOREIGN_EXPECTED_ERROR\n");
+      NativeBuildRequest checkRequest;
+      checkRequest.projectRoot = checks.path;
+      checkRequest.compiler = cxx.string();
+      checkRequest.cCompiler = "unused unavailable C compiler";
+      checkRequest.targetTriple = triple;
+      checkRequest.jobs = 1;
+      const auto rejected = Engine{}.check_native_compile_test(checkRequest, "check");
+      check(rejected);
+      require(rejected.execution.tasksRun == 1 && rejected.plan.artifacts.empty() &&
+          rejected.context.toolchain.cxxStandardLibrary == "unknown",
+          "foreign compiler check required unused target runtimes or published an artifact");
+      write(checks.path / "check.cpp", "int answer(){return 42;}\n");
+      const auto acceptedNegative = Engine{}.check_native_compile_test(checkRequest, "check");
+      require(!acceptedNegative.success() &&
+          acceptedNegative.diagnostic.find("compiler accepted a compile-fail test source") != std::string::npos,
+          "foreign compile-fail accepted a source without its required compiler error");
+      write(checks.path / "vix.toml", prefix + "kind='compile-pass'\n");
+      const auto accepted = Engine{}.check_native_compile_test(checkRequest, "check");
+      check(accepted);
+      require(accepted.execution.tasksRun == 1 && accepted.plan.artifacts.empty() &&
+          std::none_of(accepted.plan.tasks.begin(), accepted.plan.tasks.end(), [](const auto &task) {
+            return task.kind == BuildTaskKind::Link || task.kind == BuildTaskKind::Archive;
+          }), "foreign compile-pass attempted a final link or archive");
+    }
     write(project.path / "value.h", "#define VALUE 41\n");
     write(project.path / "unit.cpp", "#include \"value.h\"\n#ifndef FOREIGN_GROUP\n#error target requirements were not selected\n#endif\nint answer(){return VALUE;}\n");
     write(project.path / "unit.c", "#include \"value.h\"\nint answer(void){return VALUE;}\n");
@@ -287,7 +318,7 @@ namespace
         const auto iosArchive = project.path / "device archive.a";
         write(iosSource, "int device_value(void){return 41;}\n");
         process::Command compile;
-        compile.argv = {VIX_ENGINE_TEST_FOREIGN_CLANG, "--target=arm64-apple-ios14.0", "-x", "c", "-c",
+        compile.argv = {foreignCompiler, "--target=arm64-apple-ios14.0", "-x", "c", "-c",
             iosSource.string(), "-o", iosObject.string()};
         require(process::execute(compile).success(), "cannot produce actual iOS platform fixture");
         const auto selectedAr = resolve_executable_on_path("llvm-ar", project.path);
@@ -385,14 +416,17 @@ namespace
 }
 int main()
 {
+  const std::string foreignCompiler = std::string_view{VIX_ENGINE_TEST_FOREIGN_CLANG}.empty()
+      ? n::native_environment_value(nullptr, "VIX_ENGINE_TEST_FOREIGN_CLANG").value_or("")
+      : std::string{VIX_ENGINE_TEST_FOREIGN_CLANG};
   if (!vix::engine::testing::has_tool_configuration({
-      {"VIX_ENGINE_TEST_FOREIGN_CLANG", VIX_ENGINE_TEST_FOREIGN_CLANG}})) return 77;
+      {"VIX_ENGINE_TEST_FOREIGN_CLANG", foreignCompiler}})) return 77;
 
   Root home;
   Environment selectedHome("HOME", home.path.string()), flags("CXXFLAGS", ""), cFlags("CFLAGS", ""), cppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""),
       ar("AR", ""), cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cxx("CPLUS_INCLUDE_PATH", ""), sdk("VIX_SELECTED_SDK_PREFIX", "");
-  qualify("x86_64-pc-windows-msvc", 0);
-  qualify("arm64-apple-darwin", 1);
-  qualify("aarch64-unknown-linux-android24", 2);
-  qualify("wasm32-unknown-wasi", 3);
+  qualify("x86_64-pc-windows-msvc", 0, foreignCompiler);
+  qualify("arm64-apple-darwin", 1, foreignCompiler);
+  qualify("aarch64-unknown-linux-android24", 2, foreignCompiler);
+  qualify("wasm32-unknown-wasi", 3, foreignCompiler);
 }

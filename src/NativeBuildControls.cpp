@@ -143,7 +143,8 @@ namespace vix::engine::native
       if (mode == SanitizerMode::Thread && platform.architecture != NativeArchitecture::aarch64 &&
           platform.architecture != NativeArchitecture::x86_64)
         return "Android ThreadSanitizer requires an AArch64 or x86-64 target runtime";
-      if (!compilerCheck) return {};
+      if (compilerCheck) return "Android compiler checks require an uninstrumented configuration";
+      return {};
     }
     if (platform.operatingSystem == NativeOperatingSystem::windows)
     {
@@ -153,9 +154,8 @@ namespace vix::engine::native
           "selected Windows backend supports only uninstrumented or AddressSanitizer builds";
     }
     if (platform.operatingSystem == NativeOperatingSystem::macos) return {};
-    if (platform.operatingSystem != NativeOperatingSystem::linux_ &&
-        (mode != SanitizerMode::None || compilerCheck))
-      return "non-Linux native targets require intermediate-only or static-archive emission without sanitizers or compiler checks";
+    if (platform.operatingSystem == NativeOperatingSystem::wasi && mode != SanitizerMode::None)
+      return "WASI native targets do not support sanitizer instrumentation";
     return {};
   }
 

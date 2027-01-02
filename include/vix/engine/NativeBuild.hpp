@@ -62,6 +62,11 @@ namespace vix::engine
     // Explicit GNU-compatible SDK root. Relative paths belong to projectRoot.
     // This selects a compiler input; it neither installs nor qualifies an SDK.
     std::filesystem::path sysroot{};
+    // Exporters may require observed standard-library/SDK facts even when the
+    // selected graph contains only archives or interfaces. Ordinary object-only
+    // builds retain their compiler-only admission policy. This never substitutes
+    // declared facts for actual compiler observations.
+    bool requireStandardLibraryObservation{false};
   };
   struct NativePlanExecution
   {
