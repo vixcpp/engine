@@ -113,7 +113,7 @@ namespace vix::engine
       std::string finish()
       {
         pending[pendingSize++] = 0x80u;
-        std::fill(pending.begin() + static_cast<std::ptrdiff_t>(pendingSize), pending.end(), 0);
+        std::fill(pending.begin() + static_cast<std::ptrdiff_t>(pendingSize), pending.end(), std::uint8_t{0});
         if (pendingSize > 56)
         { compress(pending.data()); pending.fill(0); }
         const auto bitLength = byteLength * 8u;
