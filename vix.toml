@@ -191,10 +191,24 @@ uses = { private = ["diagnostics"] }
 system = { private = ["threads"] }
 compile = { private = { assertions = true } }
 
+[[targets.path-definitions]]
+name = "VIX_DIAGNOSTICS_TEST_COMPILER"
+tool = "c++"
+visibility = "private"
+
 [[tests]]
 name = "diagnostics-consumer-test"
 target = "diagnostics-consumer-test"
 timeout-ms = 30000
+
+[[tests]]
+name = "diagnostics-historical-compiler-matrix"
+target = "diagnostics-consumer-test"
+runner = ["python3", "-B", "tests/DiagnosticsCompilerMatrixTest.py", "--consumer"]
+environment = { PYTHONOPTIMIZE = "0" }
+when = { os = ["linux", "macos"] }
+run-serial = true
+timeout-ms = 300000
 
 [[targets]]
 name = "compiler-target-condition-test"

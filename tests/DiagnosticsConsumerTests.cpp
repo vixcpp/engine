@@ -12,12 +12,26 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <string_view>
 
 #define check(condition) do { if (!(condition)) throw std::runtime_error(#condition); } while (false)
 
 int main(int argc, char **argv)
 {
   namespace d = vix::diagnostics;
+  if (argc == 2 && std::string_view(argv[1]) == "--test-compiler")
+  {
+#ifdef VIX_DIAGNOSTICS_TEST_COMPILER
+    constexpr std::string_view compiler = VIX_DIAGNOSTICS_TEST_COMPILER;
+    // A NUL-terminated path retains spaces, Unicode and embedded newlines.
+    std::cout.write(compiler.data(), static_cast<std::streamsize>(compiler.size()));
+    std::cout.put('\0');
+    return std::cout ? 0 : 1;
+#else
+    std::cerr << "The native fixture compiler path was not configured\n";
+    return 2;
+#endif
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--analyze-compiler")
   {
     const std::string output(std::istreambuf_iterator<char>{std::cin},

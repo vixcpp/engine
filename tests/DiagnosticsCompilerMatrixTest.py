@@ -10,10 +10,19 @@ EXPECTED_PRIMARY_CODES = ('C2001', 'C2001', 'C2001', 'C1002', 'C1003', 'C2002', 
 
 
 def main():
+    if not __debug__:
+        raise RuntimeError("the diagnostics compiler matrix requires active assertions")
     parser = argparse.ArgumentParser()
     parser.add_argument("--consumer", required=True)
-    parser.add_argument("--compiler", required=True)
+    parser.add_argument("--compiler")
     args = parser.parse_args()
+    if not args.compiler:
+        selected = subprocess.run([args.consumer, "--test-compiler"], capture_output=True, timeout=15)
+        if selected.returncode or not selected.stdout.endswith(b"\0") or len(selected.stdout) > 65536:
+            parser.error("the native fixture did not provide its selected compiler path")
+        args.compiler = selected.stdout[:-1].decode("utf-8")
+        if not args.compiler or "\0" in args.compiler:
+            parser.error("the native fixture compiler path is invalid")
     with tempfile.TemporaryDirectory(prefix="vix-diagnostics-matrix-") as temp:
         root = Path(temp)
         incomplete = 0
