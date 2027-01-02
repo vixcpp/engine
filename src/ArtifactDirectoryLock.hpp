@@ -9,7 +9,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -32,7 +32,7 @@ namespace vix::engine::detail
   {
 #ifdef _WIN32
     HANDLE handle{nullptr};
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
     int descriptor{-1};
 #endif
   public:
@@ -45,7 +45,7 @@ namespace vix::engine::detail
       const DWORD acquired = handle ? WaitForSingleObject(handle, INFINITE) : WAIT_FAILED;
       if (handle && acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
       { CloseHandle(handle); handle = nullptr; }
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
       descriptor = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
       if (descriptor >= 0 && ::flock(descriptor, LOCK_EX) != 0)
       { ::close(descriptor); descriptor = -1; }
@@ -57,7 +57,7 @@ namespace vix::engine::detail
     {
 #ifdef _WIN32
       if (handle) { ReleaseMutex(handle); CloseHandle(handle); }
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
       if (descriptor >= 0) { ::flock(descriptor, LOCK_UN); ::close(descriptor); }
 #endif
     }
@@ -67,7 +67,7 @@ namespace vix::engine::detail
     {
 #ifdef _WIN32
       return handle != nullptr;
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
       return descriptor >= 0;
 #else
       return false;

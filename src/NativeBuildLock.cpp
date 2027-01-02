@@ -5,7 +5,7 @@
 #include <thread>
 #if defined(_WIN32)
 #include <windows.h>
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -19,7 +19,7 @@ namespace vix::engine::native
     bool interrupted{false};
 #if defined(_WIN32)
     HANDLE handle{nullptr};
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
     int descriptor{-1};
 #endif
     Impl(const std::filesystem::path &root, const std::atomic<bool> *stop,
@@ -40,7 +40,7 @@ namespace vix::engine::native
       BY_HANDLE_FILE_INFORMATION information{};
       if (!GetFileInformationByHandle(handle, &information) ||
           (information.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return;
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
       descriptor = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
       if (descriptor < 0) return;
 #else
@@ -57,7 +57,7 @@ namespace vix::engine::native
         if (LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
             0, 1, 0, &overlap)) acquired = true;
         else if (GetLastError() != ERROR_LOCK_VIOLATION) return;
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
         if (::flock(descriptor, LOCK_EX | LOCK_NB) == 0) acquired = true;
         else if (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR) return;
 #endif
@@ -83,7 +83,7 @@ namespace vix::engine::native
         if (acquired) (void)UnlockFileEx(handle, 0, 1, 0, &overlap);
         CloseHandle(handle);
       }
-#elif defined(__unix__) && !defined(__wasi__)
+#elif (defined(__unix__) || defined(__APPLE__)) && !defined(__wasi__)
       if (descriptor >= 0) { if (acquired) (void)::flock(descriptor, LOCK_UN); (void)::close(descriptor); }
 #endif
     }
