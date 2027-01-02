@@ -144,7 +144,7 @@ int main(int argc, char **argv)
   const auto rejectedConfiguration = b::export_native_recipe(opaqueConfiguration, roots, "unprepared-configuration");
   require(!rejectedConfiguration.recipe && rejectedConfiguration.issue.find("source-owned configuration") != rejectedConfiguration.issue.npos,
       "recipe discarded an opaque external frontend configuration instead of requiring its verified source closure");
-  require(recipe.format == 2 && std::all_of(recipe.steps.begin(), recipe.steps.end(), [](const auto &step) {
+  require(recipe.format == 3 && std::all_of(recipe.steps.begin(), recipe.steps.end(), [](const auto &step) {
     return !step.machineOutput || step.linkImage || step.archiveOutput || step.compileEvidence.has_value();
   }), "native recipe omitted actual compilation evidence");
   require(recipe.steps.size() == cold.plan.tasks.size(), "recipe did not retain the actual native graph");
@@ -159,6 +159,13 @@ int main(int argc, char **argv)
   require(std::count_if(recipe.probes.begin(), recipe.probes.end(), [](const auto &probe) {
     return probe.kind == b::RecipeProbeKind::native_inputs;
   }) == 3, "recipe did not retain C/C++ execution-tool and final runtime observations");
+  require(std::count_if(recipe.probes.begin(), recipe.probes.end(), [](const auto &probe) {
+    return probe.kind == b::RecipeProbeKind::compiler_macros;
+  }) == 2, "recipe lacks its typed C/C++ macro compatibility contract");
+  require(std::none_of(recipe.probes.begin(), recipe.probes.end(), [](const auto &probe) {
+    return probe.kind == b::RecipeProbeKind::content_identity &&
+        std::find(probe.step.arguments.begin(), probe.step.arguments.end(), "--version") != probe.step.arguments.end();
+  }), "compiler vendor banner was mistaken for an ABI compatibility requirement");
   std::string issue;
   const auto encoded = b::encode_recipe(recipe, issue);
   require(encoded.has_value(), issue);

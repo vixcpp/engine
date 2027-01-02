@@ -7,6 +7,7 @@
 #include "BootstrapDirectoryNamespace.hpp"
 #include "BootstrapInputVerification.hpp"
 #include "BootstrapNativeInputs.hpp"
+#include "BootstrapCompilerCompatibility.hpp"
 #include "NativePathBindings.hpp"
 #include "CompilerIncludeSearch.hpp"
 #include "MsvcArgumentFile.hpp"
@@ -400,7 +401,14 @@ namespace vix::engine::bootstrap
           reject("bootstrap compatibility query failed: " + probe.step.id + ": " + ran.errorMessage + "\n" + ran.stderrEvidence);
         if (probe.kind == RecipeProbeKind::content_identity)
         {
-          if (sha256_hex(ran.stdoutEvidence) != probe.expected) reject("local toolchain does not match the bootstrap recipe compatibility evidence");
+          if (sha256_hex(ran.stdoutEvidence) != probe.expected)
+            reject("local toolchain does not match bootstrap recipe compatibility evidence: " + probe.step.id);
+        }
+        else if (probe.kind == RecipeProbeKind::compiler_macros)
+        {
+          const auto identity = compiler_compatibility::macro_identity(ran.stdoutEvidence);
+          if (!identity || *identity != probe.expected)
+            reject("local compiler macros do not match bootstrap recipe compatibility evidence: " + probe.step.id);
         }
         else if (probe.kind == RecipeProbeKind::executable_location)
         {

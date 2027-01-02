@@ -112,7 +112,7 @@ namespace vix::engine::bootstrap
   {
     try
     {
-      if (recipe.format != 1 && recipe.format != 2) return "unsupported bootstrap recipe format";
+      if (recipe.format != 1 && recipe.format != 2 && recipe.format != 3) return "unsupported bootstrap recipe format";
       if (recipe.manifestFormat != 1 && recipe.manifestFormat != 2) return "unsupported bootstrap recipe source manifest format";
       Budget budget;
       if (recipe.host.empty() || recipe.variant.empty() || !budget.text(recipe.host) || !budget.text(recipe.variant))
@@ -167,8 +167,10 @@ namespace vix::engine::bootstrap
           return "bootstrap recipe has invalid toolchain probe fields";
         if (probe.kind != RecipeProbeKind::native_inputs && probe.nativeInputs)
           return "bootstrap recipe has native-input fields on another probe kind";
-        if (probe.kind == RecipeProbeKind::content_identity)
+        if (probe.kind == RecipeProbeKind::content_identity || probe.kind == RecipeProbeKind::compiler_macros)
         {
+          if (probe.kind == RecipeProbeKind::compiler_macros && recipe.format < 3)
+            return "compiler macro compatibility requires bootstrap recipe format 3";
           if (!digest(probe.expected) || !probe.source.empty() || !probe.dependencyTarget.empty()) return "invalid bootstrap recipe content probe";
         }
         else if (probe.kind == RecipeProbeKind::executable_location)
@@ -267,7 +269,7 @@ namespace vix::engine::bootstrap
       wire::Reader reader{bytes.substr(magic.size()), "bootstrap recipe"};
       Recipe recipe;
       recipe.format = static_cast<unsigned>(reader.number(std::numeric_limits<unsigned>::max()));
-      if (recipe.format != 1 && recipe.format != 2) return {{}, "unsupported bootstrap recipe format"};
+      if (recipe.format != 1 && recipe.format != 2 && recipe.format != 3) return {{}, "unsupported bootstrap recipe format"};
       recipe.manifestFormat = static_cast<std::int64_t>(reader.number(std::numeric_limits<unsigned>::max()));
       if (recipe.manifestFormat != 1 && recipe.manifestFormat != 2) return {{}, "unsupported bootstrap recipe source manifest format"};
       recipe.host = reader.text(); recipe.variant = reader.text(); recipe.roots = reader.list(32);
@@ -283,7 +285,7 @@ namespace vix::engine::bootstrap
       {
         RecipeProbe probe;
         const auto kind = reader.number(std::numeric_limits<unsigned>::max());
-        if (kind > 4) return {{}, "unsupported bootstrap recipe probe kind"};
+        if (kind > 5) return {{}, "unsupported bootstrap recipe probe kind"};
         probe.kind = static_cast<RecipeProbeKind>(kind); probe.step = wire::read_step(reader, recipe.format >= 2);
         probe.standardInput = reader.text(); probe.expected = reader.text(); probe.source = reader.text(); probe.dependencyTarget = reader.text();
         if (probe.kind == RecipeProbeKind::native_inputs)

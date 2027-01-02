@@ -7,7 +7,7 @@
 
 namespace vix::engine::bootstrap
 {
-  enum class RecipeProbeKind { content_identity, executable_location, make_dependencies, native_inputs, msvc_dependencies };
+  enum class RecipeProbeKind { content_identity, executable_location, make_dependencies, native_inputs, msvc_dependencies, compiler_macros };
 
   enum class RecipeSourceLanguage { c, cxx };
   struct RecipeNativeInputs
@@ -33,7 +33,9 @@ namespace vix::engine::bootstrap
     Step step;
     std::string standardInput;
     // A stdout SHA-256, a rooted executable locator, or a declared dependency
-    // report output, selected explicitly by kind. No content autodetection.
+    // report output, selected explicitly by kind. compiler_macros (format 3)
+    // uses the shared bounded compatibility projection, not a cache identity.
+    // No content autodetection.
     std::string expected;
     std::string source;
     std::string dependencyTarget;

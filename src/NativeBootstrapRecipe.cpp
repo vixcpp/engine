@@ -5,6 +5,7 @@
 #include <vix/engine/ArtifactPublication.hpp>
 #include "BootstrapInputVerification.hpp"
 #include "BootstrapNativeInputs.hpp"
+#include "BootstrapCompilerCompatibility.hpp"
 #include "CompilerToolQueryDirectory.hpp"
 #include "PhysicalPath.hpp"
 #include "NativeLinkInputOperation.hpp"
@@ -157,7 +158,8 @@ namespace vix::engine::bootstrap
       std::size_t number = 0;
       input_verification::InputObservations observations;
       input_verification::verify(plan, operation.source, operation.build, stop, observations);
-      const auto compatibility = [&](const Step &prototype, const std::vector<std::string> &arguments) {
+      const auto compatibility = [&](const Step &prototype, const std::vector<std::string> &arguments,
+                                     RecipeProbeKind kind = RecipeProbeKind::content_identity) {
         std::string identity;
         const auto append = [&](std::string_view value) {
           if (value.size() > maximum_plan_bytes - identity.size()) reject("bootstrap query identity exceeds its byte limit");
@@ -191,7 +193,15 @@ namespace vix::engine::bootstrap
         probe.step.dependencies.clear(); probe.step.machineOutput = false; probe.step.archiveOutput = false;
         probe.step.linkImage = false; probe.step.sharedImage = false;
         probe.step.outputs = {"recipe-queries/" + std::to_string(number) + ".stdout"};
-        probe.expected = sha256_hex(ran.stdoutEvidence);
+        probe.kind = kind;
+        if (kind == RecipeProbeKind::compiler_macros)
+        {
+          const auto expected = compiler_compatibility::macro_identity(ran.stdoutEvidence);
+          if (!expected) reject("compiler did not provide bounded bootstrap macro compatibility evidence");
+          probe.expected = *expected;
+          recipe.format = 3;
+        }
+        else probe.expected = sha256_hex(ran.stdoutEvidence);
         recipe.probes.push_back(std::move(probe));
       };
       std::set<std::string> produced;
@@ -338,7 +348,6 @@ namespace vix::engine::bootstrap
           msvcProbeOperands.emplace("@build@/" + escape_literal(step.outputs.front()), std::vector<std::string>{"@build@/" + object});
           recipe.probes.push_back(std::move(*probe)); continue;
         }
-        compatibility(metadata, {step.arguments.front(), "--version"});
         compatibility(metadata, {step.arguments.front(), "-dumpmachine"});
         RecipeProbe probe;
         probe.kind = RecipeProbeKind::make_dependencies;
@@ -381,7 +390,7 @@ namespace vix::engine::bootstrap
         // roles and the compilation phase; no shell or new compile policy.
         for (auto &argument : probe.step.arguments) if (argument == "-MMD") argument = "-MD";
         macros.insert(macros.end(), {"-dM", "-E", "-x", language, "-"});
-        compatibility(metadata, macros);
+        compatibility(metadata, macros, RecipeProbeKind::compiler_macros);
         recipe.probes.push_back(std::move(probe));
       }
       // Preparation-time header, runtime and lookup filenames describe that

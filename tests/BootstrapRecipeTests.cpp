@@ -1,5 +1,6 @@
 #include <vix/engine/BootstrapRecipe.hpp>
 #include <vix/engine/ContentHash.hpp>
+#include "../src/BootstrapCompilerCompatibility.hpp"
 #include <cstdlib>
 #include <future>
 #include <iostream>
@@ -42,6 +43,42 @@ namespace
 
 int main()
 {
+  {
+    const auto identity = b::compiler_compatibility::macro_identity;
+    const std::string facts = "#define __GNUC__ 13\n#define __GNUC_MINOR__ 3\n"
+        "#define __GNUC_PATCHLEVEL__ 0\n#define __VERSION__ \"13.3.0 (vendor A)\"\n"
+        "#define __cplusplus 202002L\n#define __SIZEOF_POINTER__ 8\n"
+        "#define _GLIBCXX_USE_CXX11_ABI 1\n";
+    const auto expected = identity(facts);
+    require(expected.has_value(), "valid compiler facts were rejected");
+    auto release = facts;
+    release.replace(release.find("__GNUC_MINOR__ 3"), std::string{"__GNUC_MINOR__ 3"}.size(), "__GNUC_MINOR__ 4");
+    release.replace(release.find("13.3.0 (vendor A)"), std::string{"13.3.0 (vendor A)"}.size(), "13.4.1 (vendor B)");
+    require(identity(release) == expected, "compiler minor/vendor branding became a cache identity requirement");
+    for (const auto &[before, after] : {std::pair{"__GNUC__ 13", "__GNUC__ 14"},
+           std::pair{"__cplusplus 202002L", "__cplusplus 202302L"},
+           std::pair{"__SIZEOF_POINTER__ 8", "__SIZEOF_POINTER__ 4"},
+           std::pair{"_GLIBCXX_USE_CXX11_ABI 1", "_GLIBCXX_USE_CXX11_ABI 0"}})
+    {
+      auto incompatible = facts;
+      incompatible.replace(incompatible.find(before), std::string_view{before}.size(), after);
+      require(identity(incompatible) != expected, "significant compiler compatibility fact was discarded");
+    }
+    require(identity(facts + "#define __SANITIZE_ADDRESS__ 1\n") != expected, "sanitizer facts were discarded");
+    require(identity(facts + "#define USER_SETTING 42\n") != expected, "additional macro facts were discarded");
+    require(!identity(facts + "#define __GNUC__ 13\n"), "duplicate macro facts were accepted");
+    require(!identity("#define __GNUC_MINOR__ 3\n"), "missing compiler major was accepted");
+    require(!identity(facts + "unexpected tool output\n"), "non-macro evidence was silently discarded");
+    require(!identity(std::string(1024 * 1024 + 1, 'x')), "oversized macro evidence was accepted");
+    require(!identity(facts + "#define INCOMPLETE \\\n"), "incomplete macro continuation was accepted");
+    const auto clang = facts + "#define __clang_major__ 18\n#define __clang_minor__ 1\n"
+        "#define __clang_patchlevel__ 2\n#define __clang_version__ \"18.1.2 vendor\"\n";
+    auto patched = clang;
+    patched.replace(patched.find("18.1.2 vendor"), std::string{"18.1.2 vendor"}.size(), "18.1.9 other vendor");
+    require(identity(clang) == identity(patched), "Clang vendor version text became a compatibility requirement");
+    patched.replace(patched.find("__clang_major__ 18"), std::string{"__clang_major__ 18"}.size(), "__clang_major__ 19");
+    require(identity(clang) != identity(patched), "Clang compiler major was discarded");
+  }
   auto recipe = fixture();
   recipe.steps.front().arguments.push_back("literal @@data && not a command");
   recipe.steps.front().arguments.push_back("Unicode \xCE\xA9 and spaces");
@@ -51,6 +88,20 @@ int main()
   const auto decoded = b::decode_recipe(*encoded);
   require(decoded.recipe.has_value(), decoded.issue);
   require(b::encode_recipe(*decoded.recipe, issue) == encoded, "recipe round trip changed wire bytes");
+  {
+    auto compatible = recipe;
+    compatible.format = 3;
+    compatible.probes.front().kind = b::RecipeProbeKind::compiler_macros;
+    compatible.probes.front().step.arguments = {compatible.localInputs.front(), "-dM", "-E", "-x", "c++", "-"};
+    const auto modern = b::encode_recipe(compatible, issue);
+    require(modern.has_value(), issue);
+    const auto read = b::decode_recipe(*modern);
+    require(read.recipe && read.recipe->format == 3 &&
+        read.recipe->probes.front().kind == b::RecipeProbeKind::compiler_macros,
+        "compiler compatibility probe lost its explicit format/kind");
+    compatible.format = 2;
+    rejected(compatible, "legacy recipe format accepted an unknown compatibility contract");
+  }
   require(decoded.recipe->steps.front().arguments == recipe.steps.front().arguments,
       "recipe round trip lost literal argv or Unicode bytes");
   auto copiedBytes = *encoded;
