@@ -19,6 +19,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <vector>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 
 extern char **environ;
 
@@ -33,6 +36,40 @@ namespace vix::engine::process
     // retain an observation's pipe while it prepares to exec. This also
     // closes the non-atomic pipe()/fcntl() gap on hosts without pipe2().
     std::mutex launch_mutex;
+
+#ifdef __APPLE__
+    static bool darwin_group_is_quiescent(pid_t group, pid_t reservedLeader = 0) noexcept
+    {
+      // Darwin can refuse signals to a protected executable even after it is
+      // waitable. Keep the leader's PID reserved while proving that every
+      // group member is a zombie; permission failure alone is never success.
+      try
+      {
+        int query[]{CTL_KERN, KERN_PROC, KERN_PROC_PGRP, static_cast<int>(group)};
+        constexpr std::size_t maximum = 16 * 1024 * 1024 / sizeof(kinfo_proc);
+        for (unsigned attempt = 0; attempt < 3; ++attempt)
+        {
+          std::size_t bytes = 0;
+          if (::sysctl(query, 4, nullptr, &bytes, nullptr, 0) != 0 || bytes > maximum * sizeof(kinfo_proc)) return false;
+          std::vector<kinfo_proc> members(std::min(maximum, bytes / sizeof(kinfo_proc) + 16));
+          bytes = members.size() * sizeof(kinfo_proc);
+          if (::sysctl(query, 4, members.data(), &bytes, nullptr, 0) != 0)
+          { if (errno == ENOMEM) continue; return false; }
+          if (bytes > members.size() * sizeof(kinfo_proc) || bytes % sizeof(kinfo_proc)) return false;
+          bool foundLeader = reservedLeader == 0;
+          for (std::size_t index = 0; index < bytes / sizeof(kinfo_proc); ++index)
+          {
+            const auto &member = members[index];
+            if (member.kp_eproc.e_pgid != group || member.kp_proc.p_pid <= 0 || member.kp_proc.p_stat != SZOMB) return false;
+            foundLeader = foundLeader || member.kp_proc.p_pid == reservedLeader;
+          }
+          return foundLeader;
+        }
+      }
+      catch (...) {}
+      return false;
+    }
+#endif
 
     static void close_fd(int fd) noexcept
     {
@@ -726,10 +763,18 @@ namespace vix::engine::process
           else if (information.si_pid == child)
           {
             retiredAtExit = true;
+            bool quiescent = false;
             if (::kill(signalTarget, SIGKILL) != 0 && errno != ESRCH)
-            { result.evidenceComplete = false; result.errorMessage = errno_message("owned process group retirement failed", errno); }
+            {
+              const int error = errno;
+#ifdef __APPLE__
+              quiescent = error == EPERM && darwin_group_is_quiescent(child, child);
+#endif
+              if (!quiescent)
+              { result.evidenceComplete = false; result.errorMessage = errno_message("owned process group retirement failed", error); }
+            }
             do { observed = ::waitpid(child, &status, 0); } while (observed < 0 && errno == EINTR);
-            groupDrainRequired = observed == child;
+            groupDrainRequired = observed == child && !quiescent;
           }
         }
         else
@@ -758,6 +803,9 @@ namespace vix::engine::process
       if (groupDrainRequired)
       {
         if (::kill(signalTarget, 0) != 0 && errno == ESRCH) groupDrainRequired = false;
+#ifdef __APPLE__
+        else if (darwin_group_is_quiescent(child)) groupDrainRequired = false;
+#endif
         else if (std::chrono::steady_clock::now() - exitObservedAt >= grace)
         {
           result.evidenceComplete = false;

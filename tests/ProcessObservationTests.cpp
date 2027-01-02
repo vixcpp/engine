@@ -1,4 +1,7 @@
 #include <vix/engine/Process.hpp>
+#ifdef __APPLE__
+#include <vix/engine/ExecutableLookup.hpp>
+#endif
 
 #include <array>
 #include <cerrno>
@@ -207,6 +210,33 @@ int main(int argc, char **argv)
   try
   {
     const fs::path executable = fs::absolute(argv[0]);
+    {
+      p::ObservationOptions options;
+      options.ownProcessGroup = true;
+      options.retireDescendantsOnExit = true;
+      options.timeout = std::chrono::seconds(15);
+      const auto completed = p::observe(self(executable, "quick"), options);
+      require(completed.started && completed.exitCode == 0 && completed.captureComplete && completed.evidenceComplete &&
+          completed.errorMessage.empty() && completed.stdoutEvidence == "QUICK\n",
+          "a completed owned process group was not retired with complete evidence");
+#ifdef __APPLE__
+      const auto compiler = vix::engine::resolve_executable_on_path("clang");
+      require(compiler.has_value(), "Darwin compiler observation requires an installed Clang driver");
+      const auto bytes = compiler->u8string();
+      p::Command query;
+      query.argv = {std::string{bytes.begin(), bytes.end()}, "-###", "-E", "-x", "c++", "-"};
+      options.standardInput = std::string_view{};
+      for (int repetition = 0; repetition < 3; ++repetition)
+      {
+        const auto observed = p::observe(query, options);
+        if (!observed.evidenceComplete) std::cerr << observed.errorMessage << '\n';
+        require(observed.started && observed.exitCode == 0 && observed.terminatingSignal == 0 &&
+            observed.captureComplete && observed.evidenceComplete && observed.inputComplete &&
+            !observed.timedOut && !observed.interrupted && observed.errorMessage.empty(),
+            "completed Darwin compiler observation lost process-group retirement evidence");
+      }
+#endif
+    }
     const std::string payload(1024 * 1024, '\0');
     p::ObservationOptions inputOptions;
     inputOptions.standardInput = payload;
