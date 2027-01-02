@@ -3,6 +3,7 @@
 #include "NativeCompileCommand.hpp"
 #include "MsvcNativeEnvironment.hpp"
 #include "NativeCompileRequirements.hpp"
+#include "NativeMsvcWarnings.hpp"
 #include <vix/engine/NativeCompileUsage.hpp>
 #include <algorithm>
 #include <set>
@@ -65,12 +66,21 @@ namespace vix::engine::native::detail
           option == "-MD" || option == "-MDd" || option == "-MT" || option == "-MTd";
       // Do not provoke MSVC's conflicting-option diagnostic just to override
       // the default. The explicit option keeps its original position below.
+      const auto enablesWarning = [&](std::string_view enabled) {
+        return enabled.size() == 7 && enabled.substr(3) == std::string_view{option}.substr(3);
+      };
       const bool explicitlyEnabledWarning = option.size() == 7 && option.starts_with("/wd") &&
-          std::any_of(requirements.msvcWarningOptions.begin(), requirements.msvcWarningOptions.end(),
-              [&](const auto &enabled) { return enabled.size() == 7 && enabled.substr(3) == option.substr(3); });
+          (std::find(requirements.msvcWarningOptions.begin(), requirements.msvcWarningOptions.end(), "/Wall") !=
+               requirements.msvcWarningOptions.end() ||
+           std::any_of(requirements.msvcWarningOptions.begin(), requirements.msvcWarningOptions.end(), enablesWarning) ||
+           (requirements.warnings == NativeWarningMode::strict &&
+            std::any_of(msvc_strict_warning_options.begin(), msvc_strict_warning_options.end(), enablesWarning)));
       // An explicit enabling policy must not retain a contradictory default
       // suppression. No warning is disabled to accommodate another toolchain.
-      const bool explicitWarningLevel = option == "/W4" && requirements.warnings == NativeWarningMode::strict;
+      const bool explicitWarningLevel = option == "/W4" &&
+          (requirements.warnings == NativeWarningMode::strict ||
+           std::find(requirements.msvcWarningOptions.begin(), requirements.msvcWarningOptions.end(), "/Wall") !=
+               requirements.msvcWarningOptions.end());
       if ((!runtime || !requirements.msvcRuntime) && !explicitlyEnabledWarning && !explicitWarningLevel) arguments.push_back(option);
     }
     if (input.interproceduralOptimization) arguments.push_back(*input.interproceduralOptimization ? "/GL" : "/GL-");

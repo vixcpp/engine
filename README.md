@@ -1792,8 +1792,12 @@ requirements and do not receive RTTI/exception compiler flags.
 it does not suppress the compiler's own diagnostics. Strict mode additionally
 enables conversion, shadowing, unused-parameter, non-virtual-destructor (C++),
 and pedantic warnings. GNU-compatible strict commands also enable full format
-checking with `-Wformat=2`. `warnings-as-errors` explicitly requests `-Werror` or
-`-Wno-error`; source attributes, pragmas and category-specific policies retain
+checking with `-Wformat=2`. MSVC strict mode uses `/W4` plus `/w14242`, `/w14254`,
+`/w14263`, `/w14264`, `/w14265`, `/w14365` and `/w44100`; virtual-function
+categories apply only to C++. This selects the declared semantic categories;
+`/Wall` remains available explicitly through `warning-options.msvc`.
+`warnings-as-errors` explicitly requests `-Werror`/`-Wno-error` or `/WX`/`/WX-`;
+source attributes, pragmas and category-specific policies retain
 their compiler-defined semantics. Warning policies can be shared explicitly
 through interface targets. Inherited policies combine deterministically
 (strict before default before omit, fatal before nonfatal). The consumer's

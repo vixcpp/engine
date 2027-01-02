@@ -112,8 +112,16 @@ int main()
         "an explicit enabling warning must replace its default suppression without contradictory flags");
     options.warnings = n::NativeWarningMode::strict;
     const auto strict = d::make_native_compile_command(input, "msvc");
-    require(strict.valid() && contains(strict.arguments, "/Wall") && !contains(strict.arguments, "/W4"),
-        "an explicit strict warning level must not retain its contradictory profile default");
+    require(strict.valid() && std::count(strict.arguments.begin(), strict.arguments.end(), "/W4") == 1 &&
+        !contains(strict.arguments, "/Wall") && !contains(strict.arguments, "/wd4100") &&
+        contains(strict.arguments, "/w44100") && contains(strict.arguments, "/w14242") &&
+        contains(strict.arguments, "/w14365") && contains(strict.arguments, "/w14265"),
+        "strict MSVC policy lost its declared warning categories or retained an unused-parameter suppression");
+    options.msvcWarningOptions.push_back("/Wall");
+    const auto all = d::make_native_compile_command(input, "msvc");
+    require(all.valid() && std::count(all.arguments.begin(), all.arguments.end(), "/Wall") == 1 &&
+        !contains(all.arguments, "/W4") && !contains(all.arguments, "/wd4100"),
+        "explicit /Wall was dropped or received contradictory Vix warning defaults");
     options.warnings.reset();
     options.msvcWarningOptions = previous;
   }

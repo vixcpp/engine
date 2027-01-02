@@ -1,6 +1,7 @@
 #include <vix/engine/NativeCompileUsage.hpp>
 #include <vix/engine/CompilationPolicy.hpp>
 #include "NativeCompileRequirements.hpp"
+#include "NativeMsvcWarnings.hpp"
 
 namespace vix::engine::native
 {
@@ -37,7 +38,13 @@ namespace vix::engine::native
     }
     if (options.warnings == NativeWarningMode::strict)
     {
-      if (msvc) arguments.emplace_back("/Wall");
+      if (msvc)
+      {
+        const bool all = std::find(options.msvcWarningOptions.begin(), options.msvcWarningOptions.end(), "/Wall") !=
+            options.msvcWarningOptions.end();
+        for (const auto option : detail::msvc_strict_warning_options)
+          if (!(all && option == "/W4") && (cxx || !detail::msvc_virtual_warning(option))) arguments.emplace_back(option);
+      }
       else for (const auto option : gnu_strict_warning_options)
         if (cxx || option != "-Wnon-virtual-dtor") arguments.emplace_back(option);
     }
