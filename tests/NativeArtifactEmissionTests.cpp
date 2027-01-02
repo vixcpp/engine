@@ -238,7 +238,7 @@ sources=["c-library.c"]
 name="interface"
 kind="interface"
 )" );
-  NativeBuildRequest scoped; scoped.projectRoot = workspace.path; scoped.target = "member::app";
+  NativeBuildRequest scoped; scoped.jobs = 2; scoped.projectRoot = workspace.path; scoped.target = "member::app";
   scoped.compiler = VIX_ENGINE_TEST_COMPILER; scoped.host.compiler = VIX_ENGINE_TEST_COMPILER;
   scoped.cCompiler = "intentionally-missing-unused-c-compiler";
   scoped.controls.compilerArguments = {"-Ilocal include", "-DSELECTED_ONLY=1"}; selection(scoped, "object");
@@ -268,7 +268,7 @@ kind="interface"
 
   Root sourceTree, storage;
   write(sourceTree.path / "unit.cpp", "int main(){return 41;}\n");
-  NativeBuildRequest memory; memory.projectRoot = sourceTree.path; memory.stateDirectory = storage.path;
+  NativeBuildRequest memory; memory.jobs = 2; memory.projectRoot = sourceTree.path; memory.stateDirectory = storage.path;
   memory.compiler = VIX_ENGINE_TEST_COMPILER;
   n::NativeProject model; model.format = 2; model.name = "in-memory";
   n::NativeTarget unit; unit.name = "unit"; unit.sources = {"unit.cpp"}; model.targets.push_back(unit);

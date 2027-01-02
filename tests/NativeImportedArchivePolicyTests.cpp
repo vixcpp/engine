@@ -24,7 +24,7 @@ kind="static"
 artifact="library.a"
 language="c"
 )");
-  NativeBuildRequest request;
+  NativeBuildRequest request; request.jobs = 2;
   request.projectRoot = root; request.profile = "release"; request.target = "vendor";
   request.compiler = "/missing-unused-cxx"; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
   Engine engine;

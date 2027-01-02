@@ -60,7 +60,7 @@ int main()
   Root stdoutRoot;
   write(stdoutRoot.path / "value", "41");
   write(stdoutRoot.path / "main.cpp", "#include <iostream>\n#include <value.hpp>\nint main(){std::cout<<stdout_value;}\n");
-  NativeBuildRequest stdoutRequest; stdoutRequest.projectRoot = stdoutRoot.path; stdoutRequest.compiler = VIX_ENGINE_TEST_COMPILER;
+  NativeBuildRequest stdoutRequest; stdoutRequest.jobs = 2; stdoutRequest.projectRoot = stdoutRoot.path; stdoutRequest.compiler = VIX_ENGINE_TEST_COMPILER;
   n::NativeProject stdoutProject; stdoutProject.format = 2; stdoutProject.name = "stdout-generator";
   n::NativeGenerator stdoutGenerator; stdoutGenerator.name = "header"; stdoutGenerator.executable = VIX_ENGINE_TEST_GENERATOR;
   stdoutGenerator.arguments = {"--stdout-header", "{input:0}"}; stdoutGenerator.inputs = {{"value", {}, {}}};

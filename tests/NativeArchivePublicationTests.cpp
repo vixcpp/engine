@@ -38,7 +38,7 @@ sources=["core.cpp"]
   constexpr auto original = "int answer(){return 41;}\n";
   write(source, original);
   const auto timestamp = fs::last_write_time(source);
-  NativeBuildRequest request;
+  NativeBuildRequest request; request.jobs = 2;
   request.projectRoot = root; request.profile = "release";
   request.compiler = VIX_ENGINE_TEST_COMPILER; request.target = "core";
   Engine engine;

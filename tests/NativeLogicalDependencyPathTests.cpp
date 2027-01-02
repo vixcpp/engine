@@ -64,7 +64,7 @@ int main()
     write(actual, "inline constexpr int value=41;\n"); write(collapsed, "inline constexpr int value=41;\n");
     write(root.path / "vix.toml", "format=2\n[project]\nname='logical-dependencies'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
     write(root.path / "main.cpp", "#include <value.hpp>\nint main(){return value;}\n");
-    NativeBuildRequest request; request.projectRoot = root.path; request.compiler = VIX_ENGINE_TEST_COMPILER; request.target = "app";
+    NativeBuildRequest request; request.jobs = 2; request.projectRoot = root.path; request.compiler = VIX_ENGINE_TEST_COMPILER; request.target = "app";
     request.environment = n::NativeToolchainEnvironment{{{"PATH", vix::env::get_or("PATH")}}};
     request.controls.compilerArguments = {"-I", "sdk/alias/../headers"};
     const auto first = Engine{}.build(request); check(first, 41);

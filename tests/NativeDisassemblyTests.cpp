@@ -120,7 +120,7 @@ kind="shared"
 shared-version={version="1.2.3",abi="1"}
 sources=["core.cpp"]
 )");
-  NativeBuildRequest request;
+  NativeBuildRequest request; request.jobs = 2;
   request.projectRoot = root.path;
   request.target = "app";
   request.compiler = VIX_ENGINE_TEST_COMPILER;
@@ -291,7 +291,7 @@ sources=["core.cpp"]
 
   Root memory, storage;
   write(memory.path / "unit.cpp", "int main(){return 41;}\n");
-  NativeBuildRequest standalone;
+  NativeBuildRequest standalone; standalone.jobs = 2;
   standalone.projectRoot = memory.path;
   standalone.stateDirectory = storage.path;
   standalone.compiler = VIX_ENGINE_TEST_COMPILER;

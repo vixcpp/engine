@@ -135,7 +135,7 @@ int main()
   Root sdk;
   write(sdk.path / "vix.toml", "format=2\n[project]\nname='local-sdk-provider'\n[[targets]]\nname='stub'\nkind='static'\nsources=['stub.cpp']\n");
   write(sdk.path / "stub.cpp", "int unused_sdk_function(){return 0;}\n");
-  NativeBuildRequest provider; provider.projectRoot = sdk.path; provider.compiler = VIX_ENGINE_TEST_COMPILER;
+  NativeBuildRequest provider; provider.jobs = 2; provider.projectRoot = sdk.path; provider.compiler = VIX_ENGINE_TEST_COMPILER;
   const auto produced = engine.build(provider); check(produced);
   const auto tools = n::native_toolchain_identity(root.path, VIX_ENGINE_TEST_COMPILER);
   require(tools.libstdcxxAbi == "0" || tools.libstdcxxAbi == "1", "fixture cannot establish its compiler ABI");

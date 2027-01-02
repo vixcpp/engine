@@ -172,7 +172,7 @@ uses={private=["alpha"]}
   request.projectRoot = root.path;
   request.target = "app";
   request.compiler = VIX_ENGINE_TEST_COMPILER;
-  request.jobs = 3;
+  request.jobs = 2;
   Engine engine;
   const auto first = engine.build(request);
   check(first);
@@ -311,7 +311,7 @@ uses={private=["alpha"]}
   hostModel.name = "host-collisions";
   hostModel.targets = {early, later, consumer};
   hostModel.generators = {firstGenerator, secondGenerator};
-  NativeBuildRequest hostRequest;
+  NativeBuildRequest hostRequest; hostRequest.jobs = 2;
   hostRequest.projectRoot = hostCollision.path;
   hostRequest.compiler = VIX_ENGINE_TEST_COMPILER;
   hostRequest.host.compiler = VIX_ENGINE_TEST_COMPILER;
@@ -367,7 +367,7 @@ host-tool=true
     write(hostWorkspace.path / name / "vix.toml", hostMemberManifest);
     write(hostWorkspace.path / name / "tool.cpp", read(hostWorkspace.path / "tool.cpp"));
   }
-  NativeBuildRequest memberRequest;
+  NativeBuildRequest memberRequest; memberRequest.jobs = 2;
   memberRequest.projectRoot = hostWorkspace.path;
   memberRequest.compiler = VIX_ENGINE_TEST_COMPILER;
   memberRequest.host.compiler = VIX_ENGINE_TEST_COMPILER;

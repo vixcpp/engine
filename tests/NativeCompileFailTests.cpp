@@ -121,7 +121,7 @@ expected-diagnostic="vix_compile_rejected_marker"
     write(root / "include/requirements.hpp", "#if __cplusplus<=202002L || defined(__EXCEPTIONS) || defined(__GXX_RTTI)\n#error wrong native compile context\n#endif\n");
     const std::string valid = "#include <requirements.hpp>\n#warning vix_positive_warning\nstatic_assert(41==41,\"vix_positive_rejection\");\n";
     write(root / "negative.cpp", valid);
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.jobs = 2; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
     Engine engine;
     const auto ordinary = engine.build(request); check(ordinary);
     for (unsigned attempt = 0; attempt < 2; ++attempt)
@@ -217,7 +217,7 @@ expected-diagnostic="vix_compile_rejected_marker"
         "template<class T> void reject(){static_assert(sizeof(T)==0,\"vix_compile_rejected_marker\");}\n");
     const std::string rejected = "#include <requirements.hpp>\nstatic_assert(false,\"vix_compile_rejected_marker\");int main(){return 0;}\n";
     write(root / "negative.cpp", rejected);
-    NativeBuildRequest request; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
+    NativeBuildRequest request; request.jobs = 2; request.projectRoot = root; request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
     Engine engine;
     auto built = engine.build(request); check(built);
     require(built.plan.artifacts.size() == 1 && built.plan.artifacts.front().target == "app", "ordinary build included a negative target");

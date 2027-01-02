@@ -253,7 +253,7 @@ int main(int argc, char **argv)
       { std::ofstream manifest(mismatched.path / "vix.toml");
         manifest << "format=2\n[project]\nname='wrong-machine-width'\n[[targets]]\nname='core'\nkind='static'\nsources=['unit.c']\n"; }
       { std::ofstream source(mismatched.path / "unit.c"); source << "int value(void){return 41;}\n"; }
-      vix::engine::NativeBuildRequest request;
+      vix::engine::NativeBuildRequest request; request.jobs = 2;
       request.projectRoot = mismatched.path; request.cCompiler = wrapper.string(); request.targetTriple = actual.compilerTarget;
       request.controls.emit = n::parse_native_artifact_selection("object").kinds;
       const auto rejected = vix::engine::Engine{}.build(request);
@@ -308,7 +308,7 @@ int main(int argc, char **argv)
     { std::ofstream source(mixed.path / "unit.c"); source << "int c_value(void){return 41;}\n"; }
     { std::ofstream source(mixed.path / "unit.cpp"); source << "int cpp_value(){return 42;}\n"; }
     { std::ofstream mode(tools.path / "mode"); mode << "layout-mismatch"; }
-    vix::engine::NativeBuildRequest request;
+    vix::engine::NativeBuildRequest request; request.jobs = 2;
     request.projectRoot = mixed.path; request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = compiler.string();
     request.controls.emit = n::parse_native_artifact_selection("object").kinds;
     const auto rejected = vix::engine::Engine{}.build(request);
@@ -325,7 +325,7 @@ int main(int argc, char **argv)
     { std::ofstream source(mixed.path / "unit.cpp"); source << "int cpp_value(){return 42;}\n"; }
     { std::ofstream mode(tools.path / "mode"); mode << "cancel-c-probe"; }
     std::atomic<bool> stop{false};
-    vix::engine::NativeBuildRequest request; request.projectRoot = mixed.path;
+    vix::engine::NativeBuildRequest request; request.jobs = 2; request.projectRoot = mixed.path;
     request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = compiler.string(); request.stopRequested = &stop;
     request.controls.emit = n::parse_native_artifact_selection("object").kinds;
     auto future = std::async(std::launch::async, [&] { return vix::engine::Engine{}.build(request); });

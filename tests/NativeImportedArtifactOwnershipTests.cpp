@@ -34,7 +34,7 @@ int main()
   write(root/"value.c","int value(void){return 41;}\n");
   write(root/"removed.c","int removed(void){return 1;}\n");
   write(root/"main.c","#include <stdio.h>\nint value(void);int removed(void);int main(void){printf(\"%d\\n\",value()+removed());}\n");
-  Engine engine; NativeBuildRequest request;
+  Engine engine; NativeBuildRequest request; request.jobs = 2;
   request.projectRoot=root;request.profile="release";request.compiler=VIX_ENGINE_TEST_COMPILER;request.cCompiler=VIX_ENGINE_TEST_C_COMPILER;request.target="core";
   auto core=engine.build(request);check(core);
   const auto archive=core.plan.artifacts.front().path;const auto original=read(archive);

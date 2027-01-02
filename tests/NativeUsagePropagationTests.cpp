@@ -95,7 +95,7 @@ uses={private=["dep"]}
   consumer.systemRequirements.clear();
   consumer.requiresComponents = {"SdkConsumer"};
   usage.components.emplace(consumer.name, consumer);
-  NativeBuildRequest request;
+  NativeBuildRequest request; request.jobs = 2;
   request.projectRoot = base;
   request.compiler = VIX_ENGINE_TEST_COMPILER;
   request.usage = usage;

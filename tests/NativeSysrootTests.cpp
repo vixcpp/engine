@@ -88,7 +88,7 @@ int main(int argc, char **argv)
     selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); ld.set(""); cp.set(""); ci.set(""); cxxi.set("");
     write(root.path / "vix.toml", "format=2\n[project]\nname=\"sdk\"\n[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n");
     write(root.path / "main.cpp", "#include <string>\nint main(){return std::string{\"sdk\"}.size()==3?0:1;}\n");
-    NativeBuildRequest request; request.projectRoot = root.path; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    NativeBuildRequest request; request.jobs = 2; request.projectRoot = root.path; request.compiler = VIX_ENGINE_TEST_COMPILER;
     request.sysroot = "/";
     const auto host = Engine{}.build(request); check(host);
     require(host.context.toolchain.sysroot == "/" && host.context.toolchain.observedSysroot == fs::path{"/"} && host.context.toolchain.resolvedSysroot == fs::path{"/"}, "declared and observed host SDK facts missing");

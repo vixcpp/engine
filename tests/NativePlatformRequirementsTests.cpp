@@ -141,7 +141,7 @@ local-uses=[{member="lib",target="core",visibility="private"}]
   auto memberModel = std::string{declaration};
   memberModel.erase(memberModel.find("[[targets]]\nname=\"app\""));
   write(member / "vix.toml", memberModel);
-  NativeBuildRequest request; request.projectRoot = workspace.path; request.target = "app"; request.compiler = VIX_ENGINE_TEST_COMPILER;
+  NativeBuildRequest request; request.jobs = 2; request.projectRoot = workspace.path; request.target = "app"; request.compiler = VIX_ENGINE_TEST_COMPILER;
   const Engine engine;
   const auto first = engine.build(request); check(first); run(first, 41);
   const auto warm = engine.build(request); check(warm);

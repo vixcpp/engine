@@ -296,7 +296,7 @@ sources=["unit.cpp"]
 generated-includes=[{generator="header",path="include",visibility="private"}]
 )"};
   write(host.path / "vix.toml", hostManifest);
-  NativeBuildRequest hostRequest; hostRequest.projectRoot = host.path; hostRequest.compiler = VIX_ENGINE_TEST_COMPILER;
+  NativeBuildRequest hostRequest; hostRequest.jobs = 2; hostRequest.projectRoot = host.path; hostRequest.compiler = VIX_ENGINE_TEST_COMPILER;
   hostRequest.host.compiler = VIX_ENGINE_TEST_COMPILER; hostRequest.target = "app";
   const auto hostFirst = engine.build(hostRequest); check(hostFirst); run(artifact(hostFirst, "app").path, 41);
   const auto hostWarm = engine.build(hostRequest); check(hostWarm);

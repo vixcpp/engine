@@ -61,7 +61,7 @@ namespace
         "#else\nint main(){std::puts(\"0\");}\n#endif\n");
     const auto parsed = n::parse_native_manifest_file(root / "vix.toml");
     assert(parsed.valid() && !n::validate_native_project_paths(*parsed.value, root).valid());
-    NativeBuildRequest request; request.projectRoot = root; request.profile = "release"; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    NativeBuildRequest request; request.jobs = 2; request.projectRoot = root; request.profile = "release"; request.compiler = VIX_ENGINE_TEST_COMPILER;
     Engine engine; const auto initial = engine.build(request); check(initial);
     assert(initial.plan.artifacts.size() == 1); output(initial.plan.artifacts.front().path, "0\n");
     const auto program = initial.plan.artifacts.front().path;
@@ -130,7 +130,7 @@ sources=["provided.cpp"]
   constexpr auto original = "#include <string>\nextern \"C\" int provided(){volatile int value=41;return std::stoi(std::to_string(value));}\n";
   write(producer / "provided.cpp", original);
   Engine engine;
-  NativeBuildRequest produce;
+  NativeBuildRequest produce; produce.jobs = 2;
   produce.projectRoot = producer; produce.profile = "release"; produce.compiler = VIX_ENGINE_TEST_COMPILER;
   auto produced = engine.build(produce); check(produced);
   const auto raw = read(produced.plan.artifacts.front().path);
@@ -172,7 +172,7 @@ path="vendor"
 name="app"
 path="app"
 )");
-  NativeBuildRequest request;
+  NativeBuildRequest request; request.jobs = 2;
   request.projectRoot = root; request.profile = "release";
   request.compiler = VIX_ENGINE_TEST_COMPILER; request.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
   auto first = engine.build(request); check(first);
@@ -248,7 +248,7 @@ kind="static"
 sources=["provided.c"]
 )");
   write(cProducer / "provided.c", "int provided(void){return 41;}\n");
-  NativeBuildRequest produceC;
+  NativeBuildRequest produceC; produceC.jobs = 2;
   produceC.projectRoot = cProducer; produceC.profile = "release";
   produceC.compiler = "/missing-unused-cxx"; produceC.cCompiler = VIX_ENGINE_TEST_C_COMPILER;
   const auto builtC = engine.build(produceC); check(builtC);

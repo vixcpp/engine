@@ -23,7 +23,7 @@ int main()
       "[[targets]]\nname=\"" + name + "\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n");
     write(root / "core.cpp", "int value(){return 41;}\n");
     write(root / "main.cpp", "int main(){return 0;}\n");
-    NativeBuildRequest request;
+    NativeBuildRequest request; request.jobs = 2;
     request.projectRoot = root; request.profile = "release"; request.compiler = VIX_ENGINE_TEST_COMPILER;
     Engine engine;
     const auto rejected = engine.build(request);
@@ -47,7 +47,7 @@ int main()
       "[[targets]]\nname=\"app\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n"
       "[[targets]]\nname=\"" + name + "\"\nkind=\"executable\"\nsources=[\"main.cpp\"]\n");
     write(root / "main.cpp", "int main(){return 0;}\n");
-    NativeBuildRequest request;request.projectRoot=root;request.profile="release";
+    NativeBuildRequest request; request.jobs = 2;request.projectRoot=root;request.profile="release";
     request.compiler=VIX_ENGINE_TEST_COMPILER;
     const auto rejected=Engine{}.build(request);
     assert(!rejected.success() && rejected.execution.taskResults.empty());

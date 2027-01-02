@@ -67,7 +67,7 @@ int main()
     { std::ofstream manifest(project.path / "vix.toml");
       manifest << "format=2\n[project]\nname='platform-environment'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n"; }
     { std::ofstream source(project.path / "main.cpp"); source << "int main(){return 41;}\n"; }
-    vix::engine::NativeBuildRequest request; request.projectRoot = project.path;
+    vix::engine::NativeBuildRequest request; request.jobs = 2; request.projectRoot = project.path;
     request.compiler = VIX_ENGINE_TEST_COMPILER; request.profile = "release";
     const auto initial = vix::engine::Engine{}.build(request);
     require(initial.success() && initial.plan.artifacts.size() == 1, "real platform environment consumer did not build");

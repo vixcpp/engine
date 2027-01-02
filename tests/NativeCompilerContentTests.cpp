@@ -76,7 +76,7 @@ int main(int argc, char **argv)
   const auto size = fs::file_size(compiler);
   write(project.path / "main.cpp", "int main(){return NATIVE_TOOL_BODY_CODE;}\n");
   write(project.path / "vix.toml", "format=2\n[project]\nname='compiler-content'\n[[targets]]\nname='app'\nkind='executable'\nsources=['main.cpp']\n");
-  NativeBuildRequest request; request.projectRoot = project.path; request.compiler = compiler.string();
+  NativeBuildRequest request; request.jobs = 2; request.projectRoot = project.path; request.compiler = compiler.string();
   request.profile = "release"; request.target = "app";
   Engine engine;
   const auto build = [&](int expected) {

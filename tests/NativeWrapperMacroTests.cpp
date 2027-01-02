@@ -67,7 +67,7 @@ int main()
         write(root.path / "unit.c", "int c_value(void){return WRAPPER_VALUE;}\n");
         write(root.path / "main.cpp", "extern \"C\" int c_value(void);\nint main(){return c_value();}\n");
       }
-      NativeBuildRequest request; request.projectRoot = root.path;
+      NativeBuildRequest request; request.jobs = 2; request.projectRoot = root.path;
       request.compiler = cOnlyChange ? VIX_ENGINE_TEST_COMPILER : wrapper.string();
       request.cCompiler = wrapper.string(); request.target = "app"; request.profile = "release";
       const auto build = [&](int expected) {

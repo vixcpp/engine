@@ -347,7 +347,7 @@ int main(int argc, char **argv)
   const auto relay = tools.path / "observed compiler"; fs::copy_file(fs::absolute(argv[0]), relay);
   write(project.path / "vix.toml", "format=2\n[project]\nname='machine-publication'\n[[targets]]\nname='core'\nkind='static'\nsources=['unit.cpp']\n");
   write(project.path / "unit.cpp", "int value(){return 41;}\n");
-  vix::engine::NativeBuildRequest request; request.projectRoot = project.path; request.compiler = relay.string(); request.profile = "release";
+  vix::engine::NativeBuildRequest request; request.jobs = 2; request.projectRoot = project.path; request.compiler = relay.string(); request.profile = "release";
   vix::engine::Engine engine; const auto first = engine.build(request);
   if (!first.success()) std::cerr << "reference machine build: " << first.diagnostic << '\n';
   require(first.success() && first.plan.artifacts.size() == 1, "reference machine artifact build failed");

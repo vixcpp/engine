@@ -57,7 +57,7 @@ int main(int argc, char **argv)
     selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); ld.set(""); cp.set(""); ci.set(""); cxxi.set(""); ar.set((fs::path{argv[1]} / "bin/llvm-ar").string());
     write(producer.path / "vix.toml", "format=2\n[project]\nname='vendor'\n[[targets]]\nname='vendor'\nkind='shared'\nsources=['vendor.cpp']\n");
     write(producer.path / "vendor.cpp", "#include <string>\nvolatile unsigned count=128;extern \"C\" int vendor(){std::string s(count,'x');return int(s.size())-87;}\n");
-    NativeBuildRequest request; request.projectRoot = producer.path;
+    NativeBuildRequest request; request.jobs = 2; request.projectRoot = producer.path;
     request.compiler = (fs::path{argv[1]} / "bin/aarch64-linux-android21-clang++").string();
     request.cCompiler = (fs::path{argv[1]} / "bin/aarch64-linux-android21-clang").string();
     request.targetTriple = "aarch64-unknown-linux-android21"; request.profile = "release";

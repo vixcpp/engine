@@ -16,7 +16,7 @@ int main(int argc, char **argv)
 {
   if (argc == 2 && std::string{argv[1]} == "untracked-input")
   {
-    NativeBuildRequest request;
+    NativeBuildRequest request; request.jobs = 2;
     request.projectRoot = "not-an-accessible-native-project";
     request.compiler = "compiler-that-must-not-run";
     const auto result = Engine{}.build(request);

@@ -44,7 +44,7 @@ int main()
     write(sourceRoot / "vix.toml", "format=2\n[project]\nname='scratch'\n[[targets]]\n"
         "name='core'\nkind='static'\nsources=['unit.cpp']\n");
     write(sourceRoot / "unit.cpp", "int answer(){return 41;}\n");
-    NativeBuildRequest request; request.projectRoot = sourceRoot; request.compiler = VIX_ENGINE_TEST_COMPILER;
+    NativeBuildRequest request; request.jobs = 2; request.projectRoot = sourceRoot; request.compiler = VIX_ENGINE_TEST_COMPILER;
     request.target = "core"; request.controls.emit = n::parse_native_artifact_selection("assembly").kinds;
     const auto initial = Engine{}.build(request);
     if (!initial.success()) std::fprintf(stderr, "%s\n", initial.diagnostic.c_str());
