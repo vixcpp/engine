@@ -1,0 +1,22 @@
+name: Prepare Vix bootstrap reference candidates
+
+'on':
+  workflow_dispatch:
+    inputs:
+      source_revision:
+        description: Exact published vixcpp/vix integration commit to prepare
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap-reference-${{ inputs.source_revision }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    uses: vixcpp/vix/.github/workflows/bootstrap-reference-preparation.yml@next
+    with:
+      source_revision: ${{ inputs.source_revision }}
