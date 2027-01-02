@@ -51,6 +51,11 @@ int main(int argc, char **argv)
       if (std::string_view{argv[index]} == "-###")
       {
         const auto self = fs::absolute(argv[0]);
+        if (read(self.parent_path() / "mode") == "driver-failure")
+        {
+          std::cerr << "fixture driver rejected its SDK\n" << std::string(8192, 'x');
+          return 23;
+        }
         auto frontend = read(self.parent_path() / "frontend-selection");
         if (frontend.empty()) frontend = self.string();
         const auto configuration = read(self.parent_path() / "configuration-selection");
@@ -567,6 +572,12 @@ int main(int argc, char **argv)
     require(preprocessed.valid() && stage(n::NativeArtifactKind::assembly).valid() &&
         !stage(n::NativeArtifactKind::object).valid(),
         "compiler stage observation required an assembler for preprocessing or accepted a missing object-stage tool");
+    { std::ofstream mode(tools.path / "mode"); mode << "driver-failure"; }
+    const auto failedStage = stage(n::NativeArtifactKind::object);
+    require(!failedStage.valid() && failedStage.issue.find("exit=23") != std::string::npos &&
+        failedStage.issue.find("fixture driver rejected its SDK") != std::string::npos && failedStage.issue.size() < 6144,
+        "failed driver observation lost its observed status/evidence or exceeded its diagnostic bound");
+    fs::remove(tools.path / "mode");
     const auto withoutAssembler = n::native_toolchain_identity(project.path, compiler.string(), nullptr,
         n::NativeLanguage::cxx, nullptr, selectedState.path);
     require(withoutAssembler.compilerFamily == "clang",

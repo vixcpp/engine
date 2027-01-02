@@ -156,7 +156,21 @@ namespace vix::engine::native::detail
         "-o", vix::engine::detail::tool_identity_path_text(temporary.path / (linking ? "probe" : "probe.o"))});
     const auto observed = process::observe(query, options);
     if (!complete_tool_observation(observed))
-    { result.issue = "cannot completely observe the selected compiler toolchain"; return result; }
+    {
+      result.issue = "cannot completely observe the selected compiler toolchain (exit=" +
+          std::to_string(observed.exitCode) + ", signal=" + std::to_string(observed.terminatingSignal) +
+          ", started=" + std::to_string(observed.started) + ", timeout=" + std::to_string(observed.timedOut) +
+          ", interrupted=" + std::to_string(observed.interrupted) +
+          ", evidence-complete=" + std::to_string(observed.evidenceComplete) +
+          ", capture-complete=" + std::to_string(observed.captureComplete) +
+          ", input-complete=" + std::to_string(observed.inputComplete) + ")";
+      if (!observed.errorMessage.empty()) result.issue += ": " + observed.errorMessage.substr(0, 1024);
+      // Preserve bounded backend evidence rather than guessing whether a
+      // rejected SDK, failed process, timeout or incomplete capture caused it.
+      const auto &evidence = observed.stderrEvidence.empty() ? observed.stdoutEvidence : observed.stderrEvidence;
+      if (!evidence.empty()) result.issue += "\n" + evidence.substr(0, 4096);
+      return result;
+    }
     std::size_t queries = 0;
     const auto selectedTool = [&](std::string_view tool) -> std::optional<fs::path> {
       if (++queries > 64 || tool.empty() || tool.find_first_of("\r\n\0", 0, 3) != std::string_view::npos)
