@@ -5,6 +5,7 @@
 #include <vix/engine/NativeBuildPlanner.hpp>
 #include "NativeLinkInputPublication.hpp"
 #include "NativeObservationMerge.hpp"
+#include "PublicationInputAliases.hpp"
 #include "NativeArtifactNaming.hpp"
 #include "NativePlatformEnvironment.hpp"
 #include "NativeArchiver.hpp"
@@ -717,7 +718,7 @@ namespace vix::engine::native
       retire_temporary_directory(publication);
     }
 
-    bool validate_imported_artifact_ownership(const NativeBuildPlan &plan, std::string &diagnostic)
+    std::set<fs::path> imported_artifact_inputs(const NativeBuildPlan &plan)
     {
       std::set<fs::path> imports;
       for (const auto &artifact : plan.artifacts) if (artifact.imported) imports.insert(artifact.path);
@@ -735,6 +736,12 @@ namespace vix::engine::native
         for (const auto &[name, library] : plan.sdkUsage->managedLibraries) { (void)name; add(library); }
         for (const auto &[name, runtime] : plan.sdkUsage->managedRuntimes) { (void)name; add(runtime.file); }
       }
+      return imports;
+    }
+
+    bool validate_imported_artifact_ownership(const NativeBuildPlan &plan, std::string &diagnostic)
+    {
+      const auto imports = imported_artifact_inputs(plan);
       if (imports.empty()) return true;
       std::map<fs::path, fs::path> parents;
       const auto location = [&](const fs::path &path) -> std::optional<fs::path>
@@ -3529,6 +3536,9 @@ namespace vix::engine::native
       return false;
     }
 
+    if (!validate_imported_artifact_ownership(plan, diagnostic))
+    { discard_unpublished(); return false; }
+
     // Tools have finished producing the staged data. Verify their observed
     // bytes once at this gate; subsequent renames execute no tool processes.
     if (!plan.toolchainInputs.empty())
@@ -3542,9 +3552,7 @@ namespace vix::engine::native
     InputFingerprintSession lookupObservations;
     if (!namespace_observations_match(plan.includeNamespaceFileObservations, lookupObservations, diagnostic, "native compiler lookup input"))
     { discard_unpublished(); return false; }
-    if (!validate_imported_artifact_ownership(plan, diagnostic))
-    { discard_unpublished(); return false; }
-    const auto lateInputs = detail::native_link_publication_inputs(plan, result, observation);
+    auto lateInputs = detail::native_link_publication_inputs(plan, result, observation);
     if (!lateInputs.valid()) { diagnostic = lateInputs.issue; discard_unpublished(); return false; }
     vix::engine::ObjectCache cache(plan.buildRoot);
     std::map<fs::path, std::string> compilerObservations;
@@ -3772,6 +3780,17 @@ namespace vix::engine::native
         discard_unpublished(); return false;
       }
     }
+    detail::PublicationInputAliases publicationAliases;
+    std::set<fs::path> replacedOutputs;
+    for (const auto &publication : plan.publications)
+    {
+      if (plan.compilerChecks.contains(publication.taskId)) continue;
+      replacedOutputs.insert(publication.finalPath);
+      for (const auto &output : publication.additionalOutputs)
+        if (!output.symbolicTarget) replacedOutputs.insert(output.finalPath);
+    }
+    if (!publicationAliases.capture(imported_artifact_inputs(plan), replacedOutputs, diagnostic))
+    { discard_unpublished(); return false; }
     for (const auto &publication : plan.publications)
     {
       if (plan.compilerChecks.contains(publication.taskId))
@@ -3899,17 +3918,20 @@ namespace vix::engine::native
         }
       }
     }
+    if (!publicationAliases.verify(diagnostic)) { discard_unpublished(); return false; }
     if (!plan.publications.empty())
     {
       InputFingerprintSession finalMetadata;
-      const auto actualInputs = std::make_shared<const std::map<fs::path, std::string>>(std::move(compilerObservations));
+      const auto actualInputs = publicationAliases.translate(
+          std::make_shared<const std::map<fs::path, std::string>>(std::move(compilerObservations)));
       if (!namespace_observations_match(actualInputs, finalMetadata, diagnostic, "native compiler input") ||
-          !namespace_observations_match(plan.includeNamespaceFileObservations, finalMetadata, diagnostic, "native compiler lookup input") ||
+          !namespace_observations_match(publicationAliases.translate(plan.includeNamespaceFileObservations), finalMetadata, diagnostic, "native compiler lookup input") ||
           !native_plan_configuration_matches(plan, diagnostic, observation))
       { discard_unpublished(); return false; }
     }
     if (!lateInputs.identities.empty())
     {
+      lateInputs.retained.toolFileObservations = publicationAliases.translate(lateInputs.retained.toolFileObservations);
       if (!native_input_snapshot_matches(lateInputs.retained, diagnostic, observation))
       { discard_unpublished(); return false; }
       if (publishedInputs)

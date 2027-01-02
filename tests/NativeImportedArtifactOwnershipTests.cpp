@@ -92,6 +92,7 @@ int main()
     };
     const auto executed=engine.execute_native_plan(plan,options);
     assert(replaced && !executed.success() && !executed.execution.taskResults.empty());
+    if (executed.diagnostic.find("must not alias native target outputs")==std::string::npos) std::cerr << executed.diagnostic << '\n';
     assert(executed.diagnostic.find("must not alias native target outputs")!=std::string::npos);
     assert(read(archive)==original);output(program,"42\n");
   }

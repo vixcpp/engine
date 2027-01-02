@@ -206,6 +206,10 @@ namespace vix::engine
     if (result.execution.success() && ((options.stopRequested && options.stopRequested->load()) ||
         (signals && signals->signal())))
       fail(result, "native Engine build cancelled", ExecutionStatus::Cancelled, 130);
+    // Recheck output ownership before resolving or reading inputs which a
+    // callback or concurrent writer may have rebound to an owned artifact.
+    if (result.execution.success() && !native::native_plan_artifact_ownership_matches(plan, result.diagnostic))
+      fail(result, result.diagnostic);
     if (result.execution.success() && !native::detail::native_configuration_matches_without_namespaces(plan, result.diagnostic))
       fail(result, result.diagnostic);
     if (result.execution.status == ExecutionStatus::Failed && result.diagnostic.empty())
