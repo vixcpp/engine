@@ -23,6 +23,9 @@ using namespace vix::engine;
 namespace n = vix::engine::native;
 namespace
 {
+  const std::string configuredWasiCompiler = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_WASI_COMPILER", VIX_ENGINE_TEST_WASI_COMPILER);
+  const std::string configuredWasiLinker = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_WASI_LINKER", VIX_ENGINE_TEST_WASI_LINKER);
+  const std::string configuredWasiArchiver = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_WASI_ARCHIVER", VIX_ENGINE_TEST_WASI_ARCHIVER);
   void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
   struct Root
   {
@@ -58,15 +61,15 @@ namespace
 int main()
 {
   if (!vix::engine::testing::has_tool_configuration({
-      {"VIX_ENGINE_TEST_WASI_COMPILER", VIX_ENGINE_TEST_WASI_COMPILER},
-      {"VIX_ENGINE_TEST_WASI_LINKER", VIX_ENGINE_TEST_WASI_LINKER},
-      {"VIX_ENGINE_TEST_WASI_ARCHIVER", VIX_ENGINE_TEST_WASI_ARCHIVER}})) return 77;
+      {"VIX_ENGINE_TEST_WASI_COMPILER", configuredWasiCompiler},
+      {"VIX_ENGINE_TEST_WASI_LINKER", configuredWasiLinker},
+      {"VIX_ENGINE_TEST_WASI_ARCHIVER", configuredWasiArchiver}})) return 77;
 
   try
   {
     Root root, tools, home;
     tests::EnvGuard selectedHome("HOME"), cpp("CPPFLAGS"), cxx("CXXFLAGS"), c("CFLAGS"), ld("LDFLAGS"), cp("CPATH"), ci("C_INCLUDE_PATH"), cxxi("CPLUS_INCLUDE_PATH"), ar("AR");
-    selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); ld.set(""); cp.set(""); ci.set(""); cxxi.set(""); ar.set(VIX_ENGINE_TEST_WASI_ARCHIVER);
+    selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); ld.set(""); cp.set(""); ci.set(""); cxxi.set(""); ar.set(configuredWasiArchiver);
     const std::string manifest = R"(format=2
 [project]
 name="wasi-native"
@@ -89,20 +92,20 @@ uses={private=["base"]}
     {
       const auto prefix = "wasm" + std::to_string(bits) + "-wasi";
       const auto cCompiler = tools.path / (prefix + "-clang"), compiler = tools.path / (prefix + "-clang++");
-      fs::create_symlink(VIX_ENGINE_TEST_WASI_COMPILER, cCompiler); fs::create_symlink(VIX_ENGINE_TEST_WASI_COMPILER, compiler);
+      fs::create_symlink(configuredWasiCompiler, cCompiler); fs::create_symlink(configuredWasiCompiler, compiler);
       process::Command query; query.argv = {compiler.string(), "-dumpmachine"};
       const auto target = process::execute(query); require(target.success(), "available Clang cannot report its WASI target");
       std::string triple = target.output; while (!triple.empty() && (triple.back() == '\r' || triple.back() == '\n')) triple.pop_back();
       NativeBuildRequest request; request.projectRoot = root.path; request.compiler = compiler.string(); request.cCompiler = cCompiler.string();
       request.targetTriple = triple; request.target = "app"; request.profile = "release"; request.jobs = 2;
-      request.controls.linkerArguments = {"-nostdlib", "-fuse-ld=" VIX_ENGINE_TEST_WASI_LINKER};
+      request.controls.linkerArguments = {"-nostdlib", "-fuse-ld=" + configuredWasiLinker};
       const auto initial = Engine{}.build(request); check(initial); const auto output = module(initial);
       contexts.push_back(initial.context.id);
       const auto machine = n::inspect_native_artifact(output);
       require(output.extension() == ".wasm" && machine.valid() && machine.machineEvidenceComplete && machine.machines.front().pointerBytes == bits / 8,
           "published WASI module lost its actual memory model or filename");
       require(initial.plan.artifacts.size() == 2 && !initial.plan.inputSnapshot.linkerSelections.empty() &&
-          std::any_of(initial.plan.inputSnapshot.linkerSelections.begin(), initial.plan.inputSnapshot.linkerSelections.end(), [](const auto &tool) { return tool.selection == VIX_ENGINE_TEST_WASI_LINKER && !tool.identity.empty(); }), "WASI archive closure or selected tool inputs were omitted");
+          std::any_of(initial.plan.inputSnapshot.linkerSelections.begin(), initial.plan.inputSnapshot.linkerSelections.end(), [](const auto &tool) { return tool.selection == configuredWasiLinker && !tool.identity.empty(); }), "WASI archive closure or selected tool inputs were omitted");
       const auto original = sha256_file(output);
       const auto warm = Engine{}.build(request); check(warm); require(warm.execution.tasksRun == 0, "unchanged WASI module repeated compilation/archive/link work");
       auto vendorAlias = request;
@@ -110,7 +113,7 @@ uses={private=["base"]}
       const auto alias = Engine{}.build(vendorAlias); check(alias);
       require(alias.context.id == initial.context.id && alias.execution.tasksRun == 0 && module(alias) == output,
           "a vendor-only target assertion separated compatible WASI contexts or repeated work");
-      auto inherited = request; inherited.controls.linkerArguments = {"-fuse-ld=" VIX_ENGINE_TEST_WASI_LINKER};
+      auto inherited = request; inherited.controls.linkerArguments = {"-fuse-ld=" + configuredWasiLinker};
       ld.set("-nostdlib"); const auto inheritedBuild = Engine{}.build(inherited); check(inheritedBuild);
       const auto inheritedWarm = Engine{}.build(inherited); check(inheritedWarm);
       require(inheritedWarm.execution.tasksRun == 0, "inherited WASI runtime policy repeated work");
@@ -159,7 +162,7 @@ uses={private=["base"]}
       {
         auto preview2 = request;
         const auto p2c = tools.path / "wasm32-wasip2-clang", p2cxx = tools.path / "wasm32-wasip2-clang++";
-        fs::create_symlink(VIX_ENGINE_TEST_WASI_COMPILER, p2c); fs::create_symlink(VIX_ENGINE_TEST_WASI_COMPILER, p2cxx);
+        fs::create_symlink(configuredWasiCompiler, p2c); fs::create_symlink(configuredWasiCompiler, p2cxx);
         preview2.compiler = p2cxx.string(); preview2.cCompiler = p2c.string(); query.argv = {p2cxx.string(), "-dumpmachine"};
         const auto p2Target = process::execute(query); require(p2Target.success(), "cannot observe Preview2 fixture target spelling");
         auto p2Triple = p2Target.output; while (!p2Triple.empty() && (p2Triple.back() == '\r' || p2Triple.back() == '\n')) p2Triple.pop_back();

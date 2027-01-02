@@ -29,6 +29,9 @@ namespace d = n::detail;
 using namespace vix::engine;
 namespace
 {
+  const std::string configuredClangCompiler = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_CLANG", VIX_ENGINE_TEST_CLANG);
+  const std::string configuredLldLink = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_LLD_LINK", VIX_ENGINE_TEST_LLD_LINK);
+  const std::string configuredLlvmLib = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_LLVM_LIB", VIX_ENGINE_TEST_LLVM_LIB);
   unsigned checks = 0;
   void require(bool value, const std::string &message) { ++checks; if (!value) throw std::runtime_error(message); }
   std::string text(const fs::path &path) { const auto u = path.u8string(); return {u.begin(), u.end()}; }
@@ -42,7 +45,7 @@ namespace
   int compile(int argc, char **argv)
   {
     process::Command command;
-    command.argv = {VIX_ENGINE_TEST_CLANG, "--driver-mode=cl", "/Zl", "/clang:--target=x86_64-pc-windows-msvc"};
+    command.argv = {configuredClangCompiler, "--driver-mode=cl", "/Zl", "/clang:--target=x86_64-pc-windows-msvc"};
     fs::path report, source;
     for (int i = 1; i < argc; ++i)
     {
@@ -62,9 +65,9 @@ namespace
 int engine_test_main(int argc, char **argv)
 {
   if (!vix::engine::testing::has_tool_configuration({
-      {"VIX_ENGINE_TEST_CLANG", VIX_ENGINE_TEST_CLANG},
-      {"VIX_ENGINE_TEST_LLD_LINK", VIX_ENGINE_TEST_LLD_LINK},
-      {"VIX_ENGINE_TEST_LLVM_LIB", VIX_ENGINE_TEST_LLVM_LIB}})) return 77;
+      {"VIX_ENGINE_TEST_CLANG", configuredClangCompiler},
+      {"VIX_ENGINE_TEST_LLD_LINK", configuredLldLink},
+      {"VIX_ENGINE_TEST_LLVM_LIB", configuredLlvmLib}})) return 77;
 
   try
   {
@@ -75,8 +78,8 @@ int engine_test_main(int argc, char **argv)
     fs::create_directory(tools); fs::create_directory(owner);
     const auto compiler = tools / "cl.exe";
     fs::copy_file(fs::absolute(engine_test_argument_path(argv[0])), compiler);
-    fs::create_symlink(VIX_ENGINE_TEST_LLD_LINK, tools / "link.exe");
-    fs::create_symlink(VIX_ENGINE_TEST_LLVM_LIB, tools / "lib.exe");
+    fs::create_symlink(configuredLldLink, tools / "link.exe");
+    fs::create_symlink(configuredLlvmLib, tools / "lib.exe");
     write(owner / "value.h", "#define VALUE 41\n");
     write(owner / "library.cpp", "#include \"value.h\"\nextern \"C\" __declspec(dllexport) int value(){return VALUE;}\nextern \"C\" int _DllMainCRTStartup(void*,unsigned long,void*){return 1;}\n");
     write(owner / "extra.c", "int extra(void){return 3;}\n");
@@ -89,6 +92,11 @@ int engine_test_main(int argc, char **argv)
     project.targets = {library, extra, app};
     n::NativeToolchainEnvironment environment;
     if (const auto value = n::native_environment_value(nullptr, "PATH")) environment.variables.emplace_back("PATH", *value);
+    // The owned compiler adapter is this executable. Its explicit fixture
+    // inputs must survive the closed child environment and enter task identity.
+    environment.variables.emplace_back("VIX_ENGINE_TEST_CLANG", configuredClangCompiler);
+    environment.variables.emplace_back("VIX_ENGINE_TEST_LLD_LINK", configuredLldLink);
+    environment.variables.emplace_back("VIX_ENGINE_TEST_LLVM_LIB", configuredLlvmLib);
     n::NativeToolchainIdentity identity; identity.compilerPath = text(compiler); identity.compilerFamily = "msvc";
     identity.compilerTarget = "x86_64-pc-windows-msvc"; identity.dataLayout = {8, 4, 8, "little", "unknown"};
     identity.executableContentIdentity = *InputFingerprintSession{}.file_content_identity(compiler);

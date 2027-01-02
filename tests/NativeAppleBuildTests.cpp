@@ -33,6 +33,9 @@ using namespace vix::engine;
 namespace n = vix::engine::native;
 namespace
 {
+  const std::string configuredAppleCompiler = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_APPLE_COMPILER", VIX_ENGINE_TEST_APPLE_COMPILER);
+  const std::string configuredAppleLinker = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_APPLE_LINKER", VIX_ENGINE_TEST_APPLE_LINKER);
+  const std::string configuredAppleArchiver = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_APPLE_ARCHIVER", VIX_ENGINE_TEST_APPLE_ARCHIVER);
   void require(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
   struct Root
   {
@@ -90,12 +93,12 @@ namespace
           !result.interrupted && !result.timedOut && result.errorMessage.empty(), "real Darwin library-search fixture failed");
     };
     for (const auto &[input, destination] : {std::pair{source, object}, std::pair{implementation, libraryObject}})
-      execute({VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-c", input.string(), "-o", destination.string()});
-    execute({VIX_ENGINE_TEST_APPLE_ARCHIVER, "rcs", (archives / "libselection.a").string(), libraryObject.string()});
+      execute({configuredAppleCompiler, "--target=x86_64-apple-macos11.0", "-c", input.string(), "-o", destination.string()});
+    execute({configuredAppleArchiver, "rcs", (archives / "libselection.a").string(), libraryObject.string()});
     for (const auto &[mode, dynamic] : {std::pair{"", false}, std::pair{"-search_dylibs_first", true},
         std::pair{"-search_dylibs_first,-search_paths_first", false}, std::pair{"-search_paths_first,-search_dylibs_first", true}})
     {
-      std::vector<std::string> command{VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
+      std::vector<std::string> command{configuredAppleCompiler, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
           "-nostdlib", "-fuse-ld=" + linker.string(), "-Wl,-fixup_chains", object.string(), "-L" + archives.string(),
           "-L" + stubs.string(), "-lselection", "-o", output.string()};
       if (*mode) command.push_back("-Wl," + std::string{mode});
@@ -118,10 +121,10 @@ namespace
     }
     const auto shared = root.path / "shared"; fs::create_directory(shared);
     const auto sharedFile = shared / "libselection.so";
-    execute({VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
+    execute({configuredAppleCompiler, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
         "-nostdlib", "-dynamiclib", "-fuse-ld=" + linker.string(), "-Wl,-fixup_chains,-install_name,/usr/lib/libselection-so.dylib",
         libraryObject.string(), "-o", sharedFile.string()});
-    std::vector<std::string> command{VIX_ENGINE_TEST_APPLE_COMPILER, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
+    std::vector<std::string> command{configuredAppleCompiler, "--target=x86_64-apple-macos11.0", "-mlinker-version=820",
         "-nostdlib", "-fuse-ld=" + linker.string(), "-Wl,-fixup_chains,-search_dylibs_first", object.string(),
         "-L" + shared.string(), "-L" + stubs.string(), "-lselection", "-o", output.string()};
     InputFingerprintSession inputs;
@@ -350,9 +353,9 @@ runtime={name="libleaf.dylib",system=[]}
 int main(int argc, char **argv)
 {
   if (!vix::engine::testing::has_tool_configuration({
-      {"VIX_ENGINE_TEST_APPLE_COMPILER", VIX_ENGINE_TEST_APPLE_COMPILER},
-      {"VIX_ENGINE_TEST_APPLE_LINKER", VIX_ENGINE_TEST_APPLE_LINKER},
-      {"VIX_ENGINE_TEST_APPLE_ARCHIVER", VIX_ENGINE_TEST_APPLE_ARCHIVER}})) return 77;
+      {"VIX_ENGINE_TEST_APPLE_COMPILER", configuredAppleCompiler},
+      {"VIX_ENGINE_TEST_APPLE_LINKER", configuredAppleLinker},
+      {"VIX_ENGINE_TEST_APPLE_ARCHIVER", configuredAppleArchiver}})) return 77;
 
   try
   {
@@ -365,7 +368,7 @@ int main(int argc, char **argv)
     if (argc > 1)
     {
       process::Command command; command.mergeStdErr = false;
-      command.argv = {VIX_ENGINE_TEST_APPLE_COMPILER, "--target=" + read(fs::absolute(argv[0]).parent_path() / "target")};
+      command.argv = {configuredAppleCompiler, "--target=" + read(fs::absolute(argv[0]).parent_path() / "target")};
       if (fs::path{argv[0]}.filename() == "selected-cc") command.argv.push_back("--driver-mode=gcc");
       bool linking = true;
       for (int index = 1; index < argc; ++index)
@@ -388,11 +391,11 @@ int main(int argc, char **argv)
     tests::EnvGuard selectedHome("HOME"), cpp("CPPFLAGS"), cxx("CXXFLAGS"), c("CFLAGS"), ld("LDFLAGS"),
         cp("CPATH"), ci("C_INCLUDE_PATH"), cxxi("CPLUS_INCLUDE_PATH"), ar("AR"), sdk("SDKROOT"), deployment("MACOSX_DEPLOYMENT_TARGET");
     selectedHome.set(home.path.string()); cpp.set(""); cxx.set(""); c.set(""); cp.set(""); ci.set(""); cxxi.set("");
-    sdk.unset(); deployment.unset(); ar.set(VIX_ENGINE_TEST_APPLE_ARCHIVER);
+    sdk.unset(); deployment.unset(); ar.set(configuredAppleArchiver);
     const auto linker = tools.path / "ld64.lld";
     // LLVM's installed multi-driver dispatches by argv[0]. Preserve its owned
     // Darwin role alias, even when the executable image itself is named lld.
-    fs::create_symlink(VIX_ENGINE_TEST_APPLE_LINKER, linker);
+    fs::create_symlink(configuredAppleLinker, linker);
     if (!sdkOnly && testCase != "imports") driver_library_search(linker);
     if (searchOnly) { std::cout << "Darwin library-search cases passed; no target execution\n"; return 0; }
     ld.set("-nostdlib -Wl,-fixup_chains -fuse-ld=" + std::string{"\""} + linker.string() + "\"");

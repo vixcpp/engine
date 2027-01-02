@@ -28,6 +28,10 @@ using namespace vix::engine;
 namespace n = vix::engine::native;
 namespace
 {
+  const std::string configuredCrossCxx = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_CROSS_CXX", VIX_ENGINE_TEST_CROSS_CXX);
+  const std::string configuredCrossC = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_CROSS_C", VIX_ENGINE_TEST_CROSS_C);
+  const std::string configuredCrossArchiver = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_CROSS_AR", VIX_ENGINE_TEST_CROSS_AR);
+  const std::string configuredHostCompiler = vix::engine::testing::configured_tool("VIX_ENGINE_TEST_HOST", VIX_ENGINE_TEST_HOST);
   void require(bool value, const char *message)
   { if (!value) { std::cerr << message << '\n'; std::exit(1); } }
   struct Root
@@ -98,7 +102,7 @@ definitions={private=["ARM_SELECTED=1"]}
 )");
     Engine engine;
     NativeBuildRequest request; request.projectRoot = root.path; request.target = "app"; request.profile = "release";
-    request.compiler = "missing-cxx-driver"; request.cCompiler = VIX_ENGINE_TEST_CROSS_C;
+    request.compiler = "missing-cxx-driver"; request.cCompiler = configuredCrossC;
     request.targetTriple = "aarch64-linux-gnu"; select(request, "object");
     const auto first = engine.build(request); check(first);
     require(first.emittedArtifacts.size() == 1 && machine(first.emittedArtifacts.front().path) == 183,
@@ -132,11 +136,11 @@ definitions={private=["ARM_SELECTED=1"]}
     const auto allWarm = engine.build(request); check(allWarm);
     require(allWarm.execution.tasksRun == 0, "unchanged cross all emission repeated work");
     select(request, "object");
-    auto native = request; native.targetTriple.reset(); native.compiler = VIX_ENGINE_TEST_CROSS_CXX;
+    auto native = request; native.targetTriple.reset(); native.compiler = configuredCrossCxx;
     const auto rejected = engine.build(native);
     require(!rejected.success() && rejected.execution.tasksRun == 0 && rejected.diagnostic.find("without it") != std::string::npos,
         "cross compiler was implicitly accepted as a host compiler");
-    auto mismatch = request; mismatch.cCompiler = VIX_ENGINE_TEST_HOST;
+    auto mismatch = request; mismatch.cCompiler = configuredHostCompiler;
     const auto wrong = engine.build(mismatch);
     require(!wrong.success() && wrong.execution.tasksRun == 0 && wrong.diagnostic.find("targetTriple") != std::string::npos,
         "declared cross target silently used a host driver");
@@ -196,8 +200,8 @@ compile={private={exceptions=false,rtti=false}}
 generated-includes=[{generator="header",visibility="private"}]
 )");
     NativeBuildRequest request; request.projectRoot = root.path; request.target = "app";
-    request.compiler = VIX_ENGINE_TEST_CROSS_CXX; request.cCompiler = VIX_ENGINE_TEST_CROSS_C;
-    request.host.compiler = VIX_ENGINE_TEST_HOST; request.targetTriple = "aarch64-linux-gnu"; request.profile = "debug";
+    request.compiler = configuredCrossCxx; request.cCompiler = configuredCrossC;
+    request.host.compiler = configuredHostCompiler; request.targetTriple = "aarch64-linux-gnu"; request.profile = "debug";
     request.jobs = 2; select(request, "artifact,link-map");
     Engine engine; const auto first = engine.build(request); check(first);
     require(first.preparation.hostArtifacts.size() == 1 && machine(first.preparation.hostArtifacts.front().path) == 62,
@@ -236,7 +240,7 @@ generated-includes=[{generator="header",visibility="private"}]
         std::none_of(updated.preparation.plan.tasks.begin(), updated.preparation.plan.tasks.end(), [](const auto &task) { return task.kind == BuildTaskKind::Compile; }) &&
         std::none_of(updated.plan.tasks.begin(), updated.plan.tasks.end(), [](const auto &task) { return task.id.starts_with("compile:base:"); }),
         "cross generator input change rebuilt its host tool or unrelated C object");
-    auto invalidHost = request; invalidHost.host.compiler = VIX_ENGINE_TEST_CROSS_CXX;
+    auto invalidHost = request; invalidHost.host.compiler = configuredCrossCxx;
     const auto rejected = engine.build(invalidHost);
     require(!rejected.success() && rejected.diagnostic.find("host tool compiler") != std::string::npos,
         "target compiler was accepted for an executable host tool");
@@ -265,14 +269,14 @@ generated-includes=[{generator="header",visibility="private"}]
 int main()
 {
   if (!vix::engine::testing::has_tool_configuration({
-      {"VIX_ENGINE_TEST_CROSS_CXX", VIX_ENGINE_TEST_CROSS_CXX},
-      {"VIX_ENGINE_TEST_CROSS_C", VIX_ENGINE_TEST_CROSS_C},
-      {"VIX_ENGINE_TEST_CROSS_AR", VIX_ENGINE_TEST_CROSS_AR},
-      {"VIX_ENGINE_TEST_HOST", VIX_ENGINE_TEST_HOST}})) return 77;
+      {"VIX_ENGINE_TEST_CROSS_CXX", configuredCrossCxx},
+      {"VIX_ENGINE_TEST_CROSS_C", configuredCrossC},
+      {"VIX_ENGINE_TEST_CROSS_AR", configuredCrossArchiver},
+      {"VIX_ENGINE_TEST_HOST", configuredHostCompiler}})) return 77;
 
   Environment cp("CPATH", ""), ci("C_INCLUDE_PATH", ""), cpp("CPLUS_INCLUDE_PATH", ""), sdk("VIX_SELECTED_SDK_PREFIX", ""),
       cFlags("CFLAGS", ""), cxxFlags("CXXFLAGS", ""), ppFlags("CPPFLAGS", ""), ldFlags("LDFLAGS", ""),
-      ar("AR", VIX_ENGINE_TEST_CROSS_AR);
+      ar("AR", configuredCrossArchiver);
   c_only(); host_generator();
   std::cout << "native AArch64 cross builds and x86-64 host generators passed; target execution was not requested\n";
 }

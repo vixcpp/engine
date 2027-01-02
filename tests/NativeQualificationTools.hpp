@@ -3,11 +3,23 @@
 
 #include <initializer_list>
 #include <iostream>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vix/env/Get.hpp>
 
 namespace vix::engine::testing
 {
+  // Native registrations bind explicit test inputs at execution time. Retain
+  // compile-time values for existing external consumers. This does not search
+  // PATH, install tools or establish their compatibility or identity.
+  inline std::string configured_tool(std::string_view name, std::string_view compiled)
+  {
+    if (!compiled.empty()) return std::string{compiled};
+    if (const auto value = vix::env::get(name)) return value.value();
+    return {};
+  }
+
   // Only configuration presence is checked here. The fixture must still
   // validate the selected tools and produced artifacts through Engine.
   // Missing qualification inputs are not evidence of a passing backend.

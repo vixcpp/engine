@@ -43,6 +43,15 @@ int main()
     require(!vix::engine::testing::has_tool_configuration({{"missing", ""}}) &&
             vix::engine::testing::has_tool_configuration({{"provided", "explicit value"}}),
             "configuration presence was treated as an executed or missing backend");
+    vix::engine::tests::EnvGuard configured("VIX_ENGINE_TEST_EXPLICIT_TOOL");
+    configured.unset();
+    require(vix::engine::testing::configured_tool("VIX_ENGINE_TEST_EXPLICIT_TOOL", "").empty(),
+            "missing explicit tool configuration invented a PATH fallback");
+    configured.set(path);
+    require(vix::engine::testing::configured_tool("VIX_ENGINE_TEST_EXPLICIT_TOOL", "") == path,
+            "native fixture configuration lost its owned path or encoding");
+    require(vix::engine::testing::configured_tool("VIX_ENGINE_TEST_EXPLICIT_TOOL", "compiled fixture") == "compiled fixture",
+            "native configuration replaced an existing external consumer's explicit tool input");
     return 0;
   }
   catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; }

@@ -416,9 +416,8 @@ namespace
 }
 int main()
 {
-  const std::string foreignCompiler = std::string_view{VIX_ENGINE_TEST_FOREIGN_CLANG}.empty()
-      ? n::native_environment_value(nullptr, "VIX_ENGINE_TEST_FOREIGN_CLANG").value_or("")
-      : std::string{VIX_ENGINE_TEST_FOREIGN_CLANG};
+  const auto foreignCompiler = vix::engine::testing::configured_tool(
+      "VIX_ENGINE_TEST_FOREIGN_CLANG", VIX_ENGINE_TEST_FOREIGN_CLANG);
   if (!vix::engine::testing::has_tool_configuration({
       {"VIX_ENGINE_TEST_FOREIGN_CLANG", foreignCompiler}})) return 77;
 
